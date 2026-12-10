@@ -15,7 +15,7 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 - Seguridad: repo descartable, nunca un proyecto de cliente.
 - Criterios de aceptación: `docs/spike.md` dice sí o no a cada punto, con evidencia. Si algo falla, proponer alternativa antes de seguir.
 - Tests: no aplica (es verificación manual).
-- Estado: pendiente
+- Estado: hecho (ver `docs/spike.md`)
 
 ## Fase 1: base del proyecto
 
