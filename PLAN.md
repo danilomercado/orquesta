@@ -26,7 +26,7 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 - Seguridad: CSP estricta en `tauri.conf.json`; capabilities solo las por defecto de la ventana.
 - Criterios de aceptación: `npm run tauri dev` abre la ventana; CI verde en un push.
 - Tests: uno trivial de front y uno de Rust para que el pipeline corra.
-- Estado: pendiente
+- Estado: hecho en local (rama `feat/T1.1-proyecto-tauri`). Lint, formato, tests de front y Rust, clippy y build en verde. Pendiente de Danilo: `npm run tauri dev` abre la ventana y CI verde tras el push.
 
 ### T1.2 Tokens "dos tintas" y layout vacío
 - Objetivo: el esqueleto visual: barra de título, equipo, centro, auditoría, con las dos orientaciones.
