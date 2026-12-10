@@ -1,0 +1,186 @@
+# Plan de Orquesta
+
+MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff con aceptar o rechazar. Lo lindo (voz, avatares, animaciones) va después del flujo de punta a punta.
+
+## Fase 0: verificar lo incierto
+
+### T0.1 Spike manual de Claude Code en Windows
+- Objetivo: confirmar las piezas de las que depende todo, sin escribir código de la app.
+- Archivos: `docs/spike.md` (resultado de cada prueba, con el comando exacto y lo que pasó).
+- Detalle: probar en un repo descartable con al menos un commit:
+  1. `claude --worktree prueba --model sonnet` desde cmd: crea `.claude/worktrees/prueba` y rama `worktree-prueba`.
+  2. `claude --settings <archivo.json>` con un hook `http` en `PostToolUse` y `Stop` hacia un servidor local de prueba: ¿llega el JSON? ¿se pueden mandar headers (para el token)? Si no, probar hook `command` con `curl`.
+  3. `claude --model opus --permission-mode plan` dentro del worktree: confirma que no edita.
+  4. `--version` de Claude Code usado, para anotarlo.
+- Seguridad: repo descartable, nunca un proyecto de cliente.
+- Criterios de aceptación: `docs/spike.md` dice sí o no a cada punto, con evidencia. Si algo falla, proponer alternativa antes de seguir.
+- Tests: no aplica (es verificación manual).
+- Estado: pendiente
+
+## Fase 1: base del proyecto
+
+### T1.1 Proyecto Tauri + herramientas de calidad + CI
+- Objetivo: app vacía que abre una ventana, con lint, formato, tests y CI corriendo.
+- Archivos: scaffold de `create-tauri-app` (React + TS), configs de ESLint/Prettier y Vitest, `.github/workflows/ci.yml`.
+- Detalle: CI en `windows-latest` que corre lint, `cargo fmt --check`, `cargo clippy -D warnings`, tests de front y Rust, y build. Fijar versiones vigentes y anotarlas en CLAUDE.md.
+- Seguridad: CSP estricta en `tauri.conf.json`; capabilities solo las por defecto de la ventana.
+- Criterios de aceptación: `npm run tauri dev` abre la ventana; CI verde en un push.
+- Tests: uno trivial de front y uno de Rust para que el pipeline corra.
+- Estado: pendiente
+
+### T1.2 Tokens "dos tintas" y layout vacío
+- Objetivo: el esqueleto visual: barra de título, equipo, centro, auditoría, con las dos orientaciones.
+- Archivos: `src/shared/tokens.css`, `src/App.tsx`, fuentes en `src/assets/fonts/`.
+- Detalle: tokens y reglas de `DESIGN.md`; Bricolage Grotesque, Geist y Geist Mono empaquetadas (nada de Google Fonts en runtime). Vertical cuando alto > ancho, como en `design/prototype.html`.
+- Criterios de aceptación: se ve igual al prototipo sin datos, en 1920×1080 y 1080×1920.
+- Tests: render del layout en ambas orientaciones.
+- Estado: pendiente
+
+### T1.3 Módulo PTY en Rust
+- Objetivo: crear, escribir, redimensionar y cerrar terminales desde comandos Tauri.
+- Archivos: `src-tauri/src/pty/mod.rs`, registro en `lib.rs`.
+- Detalle: `portable-pty`. La salida se emite al front por evento con el id de la terminal. Solo se puede escribir o cerrar una terminal que la app creó.
+- Seguridad: el programa a lanzar no viene del front (en esta tarea, un `cmd` de prueba fijo).
+- Criterios de aceptación: abrir, escribir `echo hola`, recibir la salida, cerrar.
+- Tests: id inexistente devuelve error; cerrar dos veces no rompe.
+- Estado: pendiente
+
+### T1.4 Terminal xterm.js conectada
+- Objetivo: ver una terminal real en el centro.
+- Archivos: `src/features/terminal/Terminal.tsx`, `src/features/terminal/usePty.ts`.
+- Detalle: xterm.js con fit addon; resize al cambiar tamaño.
+- Criterios de aceptación: escribir en la terminal y ver la salida; redimensionar sin cortar líneas.
+- Tests: el hook llama a resize al cambiar tamaño; limpia al desmontar.
+- Estado: pendiente
+
+## Fase 2: proyecto, equipo y tarea
+
+### T2.1 Abrir proyecto
+- Objetivo: elegir una carpeta y validarla.
+- Archivos: `src-tauri/src/projects/mod.rs`, `src/features/projects/OpenProject.tsx`.
+- Detalle: diálogo del sistema; exige repo git con al menos un commit (si no, ofrecer `git init` + commit inicial con confirmación). Recientes en JSON en la carpeta de datos de la app.
+- Seguridad: canonicalizar la ruta; guardar solo rutas, nunca contenido.
+- Criterios de aceptación: abre un repo válido, rechaza una carpeta sin git con mensaje claro.
+- Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido.
+- Estado: pendiente
+
+### T2.2 Equipo por proyecto (Rust)
+- Objetivo: guardar y validar el equipo.
+- Archivos: `src-tauri/src/projects/team.rs`.
+- Detalle: `TeamMember { id, name, model, role, color }`. Por defecto: Sonnet desarrolla (naranja) y Opus audita (azul). Modelo en lista cerrada; rol en enum; color de la paleta fija de `DESIGN.md`; nombre 1 a 24 caracteres.
+- Criterios de aceptación: CRUD de miembros persistido por proyecto.
+- Tests: modelo inválido, nombre vacío o largo, color fuera de paleta, dos "desarrolla" en la misma tarea rechazado.
+- Estado: pendiente
+
+### T2.3 Panel de equipo y edición
+- Objetivo: ver y editar el equipo como en el prototipo.
+- Archivos: `src/features/team/TeamPanel.tsx`, `src/features/team/EditMemberDialog.tsx`.
+- Detalle: agregar, editar (nombre, modelo, rol, color) y quitar. Nombres siempre como texto (nada de HTML).
+- Criterios de aceptación: los cambios se guardan y sobreviven a reiniciar.
+- Tests: guardar, cancelar, quitar el último miembro bloqueado.
+- Estado: pendiente
+
+### T2.4 Lanzar la tarea (Rust)
+- Objetivo: arrancar el agente que desarrolla en su worktree.
+- Archivos: `src-tauri/src/agents/command.rs`, `src-tauri/src/agents/mod.rs`.
+- Detalle: arma `claude --worktree <slug> --model <modelo>` con el prompt, cwd en la raíz del proyecto. Slug derivado del prompt: minúsculas, `[a-z0-9-]`, máx. 40.
+- Seguridad: argumentos armados en Rust desde datos validados; nunca concatenar texto del usuario a una línea de shell.
+- Criterios de aceptación: la tarea abre una terminal con `claude` trabajando en `.claude/worktrees/<slug>`.
+- Tests: el comando nunca contiene `--dangerously-skip-permissions` ni `bypassPermissions`; slug con tildes, símbolos y vacío; modelo inválido rechazado.
+- Estado: pendiente
+
+### T2.5 Diálogo "Nueva tarea"
+- Objetivo: prompt + elegir quiénes trabajan + arrancar.
+- Archivos: `src/features/tasks/NewTaskDialog.tsx`.
+- Detalle: igual al prototipo, sin micrófono todavía. Ctrl+Enter arranca. Muestra el worktree que se va a crear.
+- Criterios de aceptación: arranca la tarea y el panel muestra al agente trabajando.
+- Tests: botón deshabilitado sin prompt o sin agentes elegidos.
+- Estado: pendiente
+
+## Fase 3: saber qué hace cada agente
+
+### T3.1 Servidor de hooks
+- Objetivo: recibir eventos de Claude Code.
+- Archivos: `src-tauri/src/hooks/server.rs`, `src-tauri/src/hooks/settings.rs`.
+- Detalle: HTTP en `127.0.0.1` con puerto aleatorio; genera el JSON temporal para `--settings` con `PostToolUse`, `Stop` y `PermissionRequest` (según el resultado de T0.1). Emite eventos al front con `session_id`, herramienta y archivo.
+- Seguridad: token por sesión; sin token o token incorrecto → 401 y se descarta. No loguear `tool_input` completo.
+- Criterios de aceptación: al editar un archivo, la app recibe el evento.
+- Tests: token faltante, token incorrecto, JSON inválido, evento válido.
+- Estado: pendiente
+
+### T3.2 Estado en vivo del equipo
+- Objetivo: cada tarjeta muestra trabajando, pidiendo permiso, terminó, y la última acción.
+- Archivos: `src/features/team/useAgentEvents.ts`, ajuste en `TeamPanel.tsx`.
+- Criterios de aceptación: el estado cambia sin recargar.
+- Tests: secuencia de eventos produce los estados esperados.
+- Estado: pendiente
+
+## Fase 4: revisar y decidir
+
+### T4.1 Cambios del worktree (Rust)
+- Objetivo: listar archivos cambiados y sus dos versiones.
+- Archivos: `src-tauri/src/git/changes.rs`.
+- Detalle: `git diff --numstat <base>...HEAD` más los no commiteados; versión base con `git show <base>:<ruta>`.
+- Seguridad: ruta validada dentro del worktree.
+- Tests: en un repo temporal: archivo nuevo, modificado, borrado; ruta con `..` rechazada.
+- Estado: pendiente
+
+### T4.2 Lista de archivos y diff Monaco
+- Objetivo: ver los cambios como en el prototipo.
+- Archivos: `src/features/changes/ChangesList.tsx`, `src/features/diff/DiffView.tsx`.
+- Detalle: Monaco cargado desde el bundle local (`loader.config({ monaco })`); tema con tokens de `DESIGN.md`; J/K para moverse.
+- Tests: seleccionar archivo cambia el diff; atajos ignorados dentro de inputs.
+- Estado: pendiente
+
+### T4.3 Rechazar, aplicar y descartar
+- Objetivo: cerrar el ciclo.
+- Archivos: `src-tauri/src/git/actions.rs`, `src/features/changes/DecisionBar.tsx`.
+- Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
+- Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
+- Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
+- Estado: pendiente
+
+## Fase 5: auditoría
+
+### T5.1 Lanzar el auditor
+- Objetivo: el agente con rol "audita" revisa el diff cuando termina el que desarrolla.
+- Archivos: `src-tauri/src/agents/audit.rs`, botón en `DecisionBar.tsx`.
+- Detalle: `claude --model <modelo> --permission-mode plan` en el mismo worktree, con un prompt fijo de auditoría que pide un bloque JSON final con observaciones (archivo, línea, severidad, texto).
+- Tests: solo se habilita con la tarea de desarrollo terminada; el comando siempre lleva `--permission-mode plan`.
+- Estado: pendiente
+
+### T5.2 Panel de observaciones
+- Objetivo: ver las observaciones y saltar a su línea.
+- Archivos: `src-tauri/src/agents/findings.rs`, `src/features/audit/FindingsPanel.tsx`.
+- Detalle: leer el bloque JSON del último mensaje (transcript del hook `Stop`); si no es válido, mostrar "ver en la terminal".
+- Tests: JSON válido, inválido y vacío.
+- Estado: pendiente
+
+## Fase 6: voz y pulido
+
+### T6.1 Transcripción local con Whisper
+- Objetivo: dictar el prompt sin que el audio salga de la PC.
+- Archivos: `src-tauri/src/voice/mod.rs`.
+- Detalle: captura con `cpal`, transcripción con `whisper-rs` (whisper.cpp), español. Modelo descargado una vez a la carpeta de datos. Confirmar crates y modelo antes de empezar.
+- Seguridad: el audio vive en memoria y se descarta; nunca a disco ni a logs.
+- Tests: sin micrófono devuelve error claro; audio de prueba transcribe texto esperado.
+- Estado: pendiente
+
+### T6.2 Botón de micrófono
+- Archivos: `src/features/voice/MicButton.tsx`, ajuste en `NewTaskDialog.tsx`.
+- Detalle: igual al prototipo (onda mientras escucha, tocar para cortar).
+- Estado: pendiente
+
+### T6.3 Aceptar o rechazar por bloque (hunk)
+- Detalle: decisiones por hunk como en el prototipo; "Aplicar a main" solo con todo decidido.
+- Estado: pendiente
+
+### T6.4 Avatares, logo y animaciones
+- Detalle: foto o iniciales por agente, logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
+- Estado: pendiente
+
+## Fase 7: cierre
+
+### T7.1 Revisión de seguridad e instalador
+- Objetivo: revisar CSP, capabilities, validaciones de rutas y comandos, servidor de hooks, logs; `npm audit` y `cargo audit` en verde; generar el instalador y probarlo con un repo descartable.
+- Estado: pendiente

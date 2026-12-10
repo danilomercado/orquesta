@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Orquesta">
+  <title>Orquesta</title>
+  <defs>
+    <mask id="onA" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#000"/>
+      <circle cx="24" cy="32" r="15" fill="none" stroke="#fff" stroke-width="9"/>
+    </mask>
+  </defs>
+  <circle cx="24" cy="32" r="15" fill="none" stroke="#FF8A3D" stroke-width="9"/>
+  <circle cx="40" cy="32" r="15" fill="none" stroke="#5B7CFF" stroke-width="9"/>
+  <circle cx="40" cy="32" r="15" fill="none" stroke="#C58BFF" stroke-width="9" mask="url(#onA)"/>
+</svg>

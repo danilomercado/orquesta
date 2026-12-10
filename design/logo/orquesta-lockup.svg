@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 72" role="img" aria-label="Orquesta">
+  <title>Orquesta</title>
+  <defs>
+    <mask id="onA" maskUnits="userSpaceOnUse" x="0" y="0" width="72" height="72">
+      <rect width="72" height="72" fill="#000"/>
+      <circle cx="27" cy="36" r="17" fill="none" stroke="#fff" stroke-width="10"/>
+    </mask>
+  </defs>
+  <circle cx="27" cy="36" r="17" fill="none" stroke="#FF8A3D" stroke-width="10"/>
+  <circle cx="45" cy="36" r="17" fill="none" stroke="#5B7CFF" stroke-width="10"/>
+  <circle cx="45" cy="36" r="17" fill="none" stroke="#C58BFF" stroke-width="10" mask="url(#onA)"/>
+  <!-- Pendiente: convertir el texto a trazos con la tipografía final (Bricolage Grotesque, peso 700). -->
+  <text x="88" y="50" font-family="'Bricolage Grotesque','Segoe UI',sans-serif" font-weight="700" font-size="44" letter-spacing="-1.2" fill="#ECE8F5">Orquesta</text>
+</svg>

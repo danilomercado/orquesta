@@ -1,0 +1,55 @@
+# Orquesta
+
+App de escritorio personal (Windows) para orquestar agentes de Claude Code: abrís un proyecto, das un prompt (escrito o por voz) y un equipo configurable trabaja en un worktree propio. Uno desarrolla, otro audita en solo lectura, y Danilo acepta o rechaza los cambios en un diff.
+
+## Stack
+- Tauri 2 (Rust) + React + TypeScript + Vite. Estado con Zustand.
+- Monaco (`@monaco-editor/react`, `DiffEditor`) empaquetado local, sin CDN.
+- Terminales: xterm.js + crate `portable-pty` (ConPTY en Windows), corriendo el `claude` real.
+- Git: el `git` instalado vía `std::process::Command`. Sin libgit2.
+- Persistencia: JSON en la carpeta de datos de la app. Voz: Whisper local (fase 6).
+- Versiones: las fija T1.1 con las vigentes; no subir mayores sin preguntar.
+
+## Comandos
+- Instalar: `npm install`
+- Local: `npm run tauri dev`
+- Tests: `npm test` (Vitest) y `cargo test --manifest-path src-tauri/Cargo.toml`
+- Lint / formato: `npm run lint`, `npm run format`, `cargo clippy -- -D warnings`, `cargo fmt --check`
+- Auditoría de dependencias: `npm audit` y `cargo audit`
+- Build: `npm run tauri build`
+
+## Estructura
+- `src-tauri/src/pty/`: crear, escribir, redimensionar y cerrar terminales.
+- `src-tauri/src/agents/`: armar y lanzar comandos `claude` por rol.
+- `src-tauri/src/hooks/`: servidor HTTP local que recibe los hooks de Claude Code.
+- `src-tauri/src/git/`: cambios del worktree, versiones de archivo, restaurar, aplicar, descartar.
+- `src-tauri/src/projects/`: proyectos recientes, equipos y tareas (JSON).
+- `src/features/<feature>/`: team, terminal, changes, diff, tasks, audit, voice.
+- `src/shared/`: tokens de diseño, cliente de comandos Tauri.
+- `design/`: prototipo y logos. `DESIGN.md`: tokens y reglas visuales.
+
+## Decisiones tomadas
+- El worktree lo crea `claude --worktree <slug>`; la app no reimplementa worktrees.
+- Equipo de N agentes por proyecto (nombre, modelo, rol, color). Por tarea: como máximo un "desarrolla" y un "audita".
+- Modelos: lista cerrada `sonnet | opus | haiku` (alias de `claude --model`).
+- El rol "audita" corre siempre con `--permission-mode plan`.
+- Hooks: se pasan con `--settings` a un archivo temporal; nunca se toca `.claude/` del proyecto del cliente.
+- La lógica vive en Rust; el front solo pide acciones por comandos Tauri y muestra estado.
+
+## Seguridad (propia de esta app)
+- Prohibido `--dangerously-skip-permissions` y `bypassPermissions`. Hay un test que lo verifica. Los permisos los aprueba Danilo en la terminal.
+- El front nunca arma comandos ni rutas: Rust valida contra listas blancas y canonicaliza rutas dentro del proyecto o worktree.
+- Servidor de hooks: solo `127.0.0.1`, puerto aleatorio, token por sesión; sin token se descarta.
+- Tauri: CSP estricta y capabilities mínimas. Sin plugin de shell expuesto al front.
+- Sin telemetría ni red propia. Nada de contenido de archivos, prompts ni audio en logs.
+- "Aplicar a main" y "Descartar worktree" siempre con confirmación explícita.
+
+## Flujo de trabajo
+- Seguí `PLAN.md`. Cada tarea: 1 a 3 archivos y unas 300 líneas como máximo (sin tests, lockfiles ni archivos generados). Si no entra, frená y proponé cómo partirla.
+- Una tarea no está terminada sin tests (caso feliz y casos que fallan) y con tests, lint y build en verde. Al cerrarla, actualizá su estado en `PLAN.md`.
+- Una tarea: rama `feat/T1.2-<tema>`, implementá, probá, informá y frená. Un lote: rama `feat/lote-N-<tema>`, un commit local por tarea (`T2.1: <qué hace>`), sin push.
+- Commits sin `Co-Authored-By` ni ninguna atribución a Claude (configurado en `.claude/settings.json`).
+- Push y merge los hace Danilo. Nada destructivo sin preguntar. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
+
+## Errores frecuentes
+- (vacío)
