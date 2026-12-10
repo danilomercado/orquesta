@@ -1,0 +1,33 @@
+# Node
+node_modules/
+dist/
+.vite/
+coverage/
+*.log
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# Builds de Windows
+*.msi
+*.exe
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Editores
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Claude Code
+.claude/worktrees/
+.claude/settings.local.json
