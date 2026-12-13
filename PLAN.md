@@ -30,10 +30,23 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 
 ### T1.2 Tokens "dos tintas" y layout vacío
 - Objetivo: el esqueleto visual: barra de título, equipo, centro, auditoría, con las dos orientaciones.
-- Archivos: `src/shared/tokens.css`, `src/App.tsx`, fuentes en `src/assets/fonts/`.
 - Detalle: tokens y reglas de `DESIGN.md`; Bricolage Grotesque, Geist y Geist Mono empaquetadas (nada de Google Fonts en runtime). Vertical cuando alto > ancho, como en `design/prototype.html`.
 - Criterios de aceptación: se ve igual al prototipo sin datos, en 1920×1080 y 1080×1920.
-- Tests: render del layout en ambas orientaciones.
+- Partida en tres por tamaño (lote `feat/lote-1-tokens-layout`):
+
+#### T1.2a Tokens y fuentes
+- Archivos: `src/shared/tokens.css`, `src/main.tsx`, fuentes woff2 + licencias OFL en `src/assets/fonts/`.
+- Tests: valores de los tokens, fuentes existentes y nada cargado de la red.
+- Estado: hecho
+
+#### T1.2b Layout horizontal vacío
+- Archivos: `src/App.tsx`, `src/App.css`.
+- Tests: render de las cuatro zonas sin datos; acciones deshabilitadas.
+- Estado: pendiente
+
+#### T1.2c Layout vertical por orientación
+- Archivos: `src/App.tsx`, `src/App.css`.
+- Tests: render en ambas orientaciones y cambio al redimensionar.
 - Estado: pendiente
 
 ### T1.3 Módulo PTY en Rust
