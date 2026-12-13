@@ -74,7 +74,13 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 - Archivos: `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
 - Detalle: la salida va por un `tauri::ipc::Channel<PtyEvent>` que el front pasa a `pty_open` (se quita el evento global `pty-output`). `PtyEvent` es un enum con etiqueta `kind`: `{"kind":"data","data":"..."}` y `{"kind":"exit","code":N}` (aviso cuando el programa termina solo). `close_all` en `RunEvent::Exit`. Topes: rows 1..=500, cols 1..=1000, `pty_write` <= 64 KiB.
 - Tests: topes (en el límite pasa, uno más falla), close concurrente con write, close_all (hijos terminados), aviso de salida, lista exacta de campos del mensaje, e2e con `set /a 31337*2` -> `62674`.
-- Estado: hecho. Resuelve todas las anotaciones de T1.3 (Channel, `RunEvent::Exit`, `62674`, topes, aviso de salida, tests de concurrencia y de cierre del gestor).
+- Estado: hecho. Resuelve todas las anotaciones de T1.3 (Channel, `RunEvent::Exit`, `62674`, topes, aviso de salida, tests de concurrencia y de cierre del gestor). Auditoría (commit ee87126): aprobada con anotaciones, sin bloqueantes.
+- Anotaciones de la auditoría (pendientes):
+  - Media, antes de lanzar `claude` (T2.4): `kill` de portable-pty hace `TerminateProcess` solo sobre `cmd.exe`; los nietos (node de `claude`, servidores MCP, `git`) pueden sobrevivir, sobre todo al salir de la app (`process::exit` llega antes de `ClosePseudoConsole`) o si la app muere sin `RunEvent::Exit`. Arreglo: meter al hijo en un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Necesita `windows-sys` (crate nuevo) o `unsafe` mínimo: decisión de Danilo.
+  - Media: sesiones huérfanas si el front se recarga o se desmonta sin `pty_close` (el error de `on_event.send` se ignora y no hay tope de terminales). Arreglo en Rust: si `send` falla, cerrar la sesión; tope de terminales abiertas (p. ej. 16). En T1.4 el front cierra siempre al desmontar.
+  - Baja: el aviso `exit` depende de una espera de 150 ms; con la PC cargada puede llegar `data` después de `exit`, o `exit` justo después de `close`. Arreglo: que el lector mande `Exit` al ver EOF tras soltar el pseudoconsole, sin `sleep`.
+  - Baja: UTF-8 con un byte inválido y un carácter cortado en el mismo bloque da dos U+FFFD, y el corte multibyte no tiene test. Arreglo: función pura `split_utf8` con tests ("ñ" partida, `0xFF` en el medio).
+  - Baja: tests débiles: el tope de `write` se prueba con un id inexistente (comparar el mensaje), `close_concurrente_con_write` sin `Barrier` y ventana de 600 ms atada a los `sleep` del vigilante.
 
 ### T1.4 Terminal xterm.js conectada
 - Objetivo: ver una terminal real en el centro.
