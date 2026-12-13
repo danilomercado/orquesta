@@ -84,11 +84,13 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 
 ### T1.4 Terminal xterm.js conectada
 - Objetivo: ver una terminal real en el centro.
-- Archivos: `src/features/terminal/Terminal.tsx`, `src/features/terminal/usePty.ts`.
+- Archivos: `src/features/terminal/usePty.ts`, `src/features/terminal/Terminal.tsx`, `src/features/terminal/Terminal.test.tsx`, montaje en `src/App.tsx` (+ estilo en `src/App.css`).
 - Detalle: xterm.js con fit addon; resize al cambiar tamaño.
 - Criterios de aceptación: escribir en la terminal y ver la salida; redimensionar sin cortar líneas.
 - Tests: el hook llama a resize al cambiar tamaño; limpia al desmontar.
-- Estado: pendiente
+- Hecho: `@xterm/xterm` 6.0.0 y `@xterm/addon-fit` 0.11.0 (exactos). El hook abre `pty_open` con el tamaño del fit y un `Channel` (`onmessage` asignado antes de invocar); `data` -> `term.write`, `exit` -> aviso con el código y corta el input. El input previo al id se encola y se envía en orden; pegados grandes se parten en trozos de 16384 para no pasar los 64 KiB. Resize con `ResizeObserver` + `requestAnimationFrame`, recortado a rows 1..500 y cols 1..1000, solo se llama a `pty_resize` si cambia. Al desmontar: `pty_close` (también si el id llega tarde), observer desconectado, dispose de listeners y terminal, Channel ignorado (seguro con StrictMode). Errores de invoke se muestran en la terminal.
+- CSP: xterm.js 6 inyecta `<style>` dinámicos sin nonce; commit previo `T1.4: CSP permite estilos inline para xterm.js` agrega `'unsafe-inline'` a `style-src` de producción y `dangerousDisableAssetCspModification: ["style-src"]`. `script-src` sigue estricto.
+- Estado: hecho (falta prueba visual de Danilo)
 
 ## Fase 2: proyecto, equipo y tarea
 

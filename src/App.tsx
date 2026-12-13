@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import "./App.css";
+import { Terminal } from "./features/terminal/Terminal";
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
 
@@ -92,7 +93,9 @@ function App() {
           </section>
 
           <section className="term" aria-label="Terminales">
-            <div className="pane" />
+            <div className="pane">
+              <Terminal />
+            </div>
             <div className="pane" />
           </section>
         </main>

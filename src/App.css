@@ -257,3 +257,7 @@ kbd {
   border-left: 1px solid var(--line);
   justify-content: flex-end;
 }
+.xterm-host {
+  height: 100%;
+  overflow: hidden;
+}
