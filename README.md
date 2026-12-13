@@ -104,4 +104,4 @@ El código de la app todavía no está en `main`: la base del proyecto (tarea T1
 
 ## Licencia
 
-Pendiente de definir.
+[MIT](LICENSE) © 2026 Danilo Mercado.
