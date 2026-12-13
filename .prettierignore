@@ -1,0 +1,9 @@
+dist
+node_modules
+src-tauri
+package-lock.json
+design
+docs
+.impeccable
+.claude
+*.md

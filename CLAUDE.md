@@ -8,7 +8,10 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 - Terminales: xterm.js + crate `portable-pty` (ConPTY en Windows), corriendo el `claude` real.
 - Git: el `git` instalado vía `std::process::Command`. Sin libgit2.
 - Persistencia: JSON en la carpeta de datos de la app. Voz: Whisper local (fase 6).
-- Versiones: las fija T1.1 con las vigentes; no subir mayores sin preguntar.
+- Versiones (fijadas en T1.1, exactas, sin `^`; no subir mayores sin preguntar):
+  - Herramientas: Node 24.22.3, npm 11.19.1, Rust 1.99.1 (`rust-toolchain.toml`).
+  - Front: React 19.3.1, TypeScript 6.0.3, Vite 8.4.2, `@vitejs/plugin-react` 6.3.1, Vitest 5.1.2, jsdom 31.1.0, Testing Library (react 16.3.3, dom 10.4.2), ESLint 10.16.0, typescript-eslint 8.75.0, Prettier 3.10.2.
+  - Tauri: `@tauri-apps/api` y `@tauri-apps/cli` 2.13.0; crates `tauri` =2.13.0, `tauri-build` =2.8.0, `serde` =1.0.230, `serde_json` =1.0.157 (el resto lo fija `Cargo.lock`).
 
 ## Comandos
 - Instalar: `npm install`
@@ -47,9 +50,15 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 ## Flujo de trabajo
 - Seguí `PLAN.md`. Cada tarea: 1 a 3 archivos y unas 300 líneas como máximo (sin tests, lockfiles ni archivos generados). Si no entra, frená y proponé cómo partirla.
 - Una tarea no está terminada sin tests (caso feliz y casos que fallan) y con tests, lint y build en verde. Al cerrarla, actualizá su estado en `PLAN.md`.
-- Una tarea: rama `feat/T1.2-<tema>`, implementá, probá, informá y frená. Un lote: rama `feat/lote-N-<tema>`, un commit local por tarea (`T2.1: <qué hace>`), sin push.
+- Una tarea: rama `feat/T1.2-<tema>`, implementá, probá, informá y frená. Un lote: rama `feat/lote-N-<tema>`, un commit por tarea (`T2.1: <qué hace>`).
 - Commits sin `Co-Authored-By` ni ninguna atribución a Claude (configurado en `.claude/settings.json`).
-- Push y merge los hace Danilo. Nada destructivo sin preguntar. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
+- El merge a `main` lo hace Danilo. Nada destructivo sin preguntar. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
+
+## Cómo trabajamos
+- La sesión principal corre en Opus (`claude --model opus`) y orquesta: no programa, reparte.
+- Cada tarea la implementa el subagente `desarrollador` (Sonnet, `.claude/agents/`).
+- Después, el subagente `auditor` (Opus, solo lectura) revisa el diff. Si marca algo GRAVE, vuelve al desarrollador y se re-audita.
+- Con tests, lint y build en verde y la auditoría aprobada: commit de la tarea y push de la rama. El merge a `main` lo hace Danilo.
 
 ## Errores frecuentes
 - (vacío)

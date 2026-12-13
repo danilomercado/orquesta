@@ -1,0 +1,94 @@
+/* Tokens "dos tintas" (ver DESIGN.md). Fuentes empaquetadas, sin red en runtime. */
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("../assets/fonts/BricolageGrotesque.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("../assets/fonts/Geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  /* superficies */
+  --ground: #0c0b14;
+  --panel: #12101d;
+  --raised: #1a1728;
+  --line: #2a2640;
+  --line-soft: #201d33;
+  /* texto */
+  --text: #ece8f5;
+  --dim: #a39cbd;
+  --faint: #8f88ab;
+  /* tintas */
+  --ink-x: #c58bff;
+  --ok: #38d39f;
+  --bad: #ff4d6d;
+  --dev: #ff8a3d; /* se pisa en runtime con el color de quien desarrolla */
+  --aud: #5b7cff; /* se pisa en runtime con el color de quien audita */
+  /* paleta fija de agentes */
+  --agent-orange: #ff8a3d;
+  --agent-blue: #5b7cff;
+  --agent-yellow: #f5c84b;
+  --agent-pink: #ff6fb5;
+  --agent-cyan: #4cc9f0;
+  --agent-lime: #b7e35a;
+  /* tipografía */
+  --ui: "Geist", system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, Consolas, monospace;
+  --display: "Bricolage Grotesque", "Geist", sans-serif;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  background: var(--ground);
+  color: var(--text);
+  font: 13px/1.45 var(--ui);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+::selection {
+  background: var(--ink-x);
+  color: #150f22;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--ink-x);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
