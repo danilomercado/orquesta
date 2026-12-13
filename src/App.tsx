@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import "./App.css";
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
@@ -24,9 +25,25 @@ function Mark() {
   );
 }
 
+/** Vertical cuando alto > ancho (DESIGN.md: por orientación, no por breakpoints de ancho). */
+export function esVertical(ancho: number, alto: number): boolean {
+  return alto > ancho;
+}
+
+function useVertical(): boolean {
+  const [vertical, setVertical] = useState(() => esVertical(window.innerWidth, window.innerHeight));
+  useEffect(() => {
+    const onResize = () => setVertical(esVertical(window.innerWidth, window.innerHeight));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return vertical;
+}
+
 function App() {
+  const vertical = useVertical();
   return (
-    <div className="app">
+    <div className={vertical ? "app portrait" : "app"} data-testid="app">
       <header className="titlebar">
         <div className="brand">
           <Mark />

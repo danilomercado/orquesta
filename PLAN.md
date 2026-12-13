@@ -47,7 +47,7 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 #### T1.2c Layout vertical por orientación
 - Archivos: `src/App.tsx`, `src/App.css`.
 - Tests: render en ambas orientaciones y cambio al redimensionar.
-- Estado: pendiente
+- Estado: hecho
 
 ### T1.3 Módulo PTY en Rust
 - Objetivo: crear, escribir, redimensionar y cerrar terminales desde comandos Tauri.

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import App from "./App";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import App, { esVertical } from "./App";
+
+function ventana(ancho: number, alto: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: alto });
+}
 
 afterEach(cleanup);
 
@@ -32,5 +37,40 @@ describe("App (layout vacío)", () => {
   it("no muestra datos sintéticos del prototipo", () => {
     render(<App />);
     expect(screen.queryByText(/JWT|gigot/i)).toBeNull();
+  });
+});
+
+describe("orientación", () => {
+  it("es vertical solo si el alto supera al ancho", () => {
+    expect(esVertical(1080, 1920)).toBe(true);
+    expect(esVertical(1920, 1080)).toBe(false);
+    expect(esVertical(1000, 1000)).toBe(false);
+  });
+
+  it("en 1920×1080 usa el layout horizontal", () => {
+    ventana(1920, 1080);
+    render(<App />);
+    expect(screen.getByTestId("app").classList.contains("portrait")).toBe(false);
+  });
+
+  it("en 1080×1920 usa el layout vertical", () => {
+    ventana(1080, 1920);
+    render(<App />);
+    expect(screen.getByTestId("app").classList.contains("portrait")).toBe(true);
+  });
+
+  it("cambia de layout al redimensionar la ventana", () => {
+    ventana(1920, 1080);
+    render(<App />);
+    act(() => {
+      ventana(1080, 1920);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("app").classList.contains("portrait")).toBe(true);
+    act(() => {
+      ventana(1920, 1080);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("app").classList.contains("portrait")).toBe(false);
   });
 });
