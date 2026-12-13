@@ -62,18 +62,19 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 ### T1.3 Módulo PTY en Rust
 - Objetivo: crear, escribir, redimensionar y cerrar terminales desde comandos Tauri.
 - Archivos: `src-tauri/src/pty/mod.rs`, registro en `lib.rs`.
-- Detalle: `portable-pty`. La salida se emite al front por evento con el id de la terminal. Solo se puede escribir o cerrar una terminal que la app creó.
+- Detalle: `portable-pty`. La salida se emite al front (en T1.3b pasó a un `Channel`). Solo se puede escribir o cerrar una terminal que la app creó.
 - Seguridad: el programa a lanzar no viene del front (en esta tarea, un `cmd` de prueba fijo).
 - Criterios de aceptación: abrir, escribir `echo hola`, recibir la salida, cerrar.
 - Tests: id inexistente devuelve error; cerrar dos veces no rompe.
 - Estado: hecho. `PtyManager` (portable-pty =0.9.0) testeable con callback, más comandos async `pty_open/write/resize/close` (I/O fuera del hilo principal) y evento `pty-output`; programa fijo `cmd.exe`; cerrar es idempotente. Auditoría (commit 2fcd0f8): aprobada con anotaciones, sin bloqueantes.
-- Anotaciones de la auditoría (pendientes):
-  - Media, antes de lanzar `claude`: cerrar todas las terminales en `RunEvent::Exit`; el `Drop` no corre al salir (el `AppHandle` del hilo lector mantiene vivo el `Arc` y Windows sale con `process::exit`).
-  - Media, en T1.4: la salida llega antes de que el front conozca el id (y ConPTY espera la respuesta a `ESC[6n`). Usar un `tauri::ipc::Channel` por terminal o guardar en buffer los ids desconocidos.
-  - Media: el test busca "42", que puede aparecer en el banner de versión de Windows. Usar un resultado que no aparezca por azar (`set /a 31337*2` → `62674`).
-  - Baja: tope a rows/cols (p. ej. 500×1000) y a `data` de `pty_write` (p. ej. 64 KiB).
-  - Baja: evento `pty-exit` cuando el programa termina solo.
-  - Baja: tests de `close` concurrente con `write` y de cerrar el gestor con terminales abiertas.
+- Anotaciones de la auditoría: todas resueltas en T1.3b (ver abajo).
+
+### T1.3b Arreglos de la auditoría de T1.3
+- Objetivo: resolver las anotaciones de la auditoría de T1.3 antes de conectar el front.
+- Archivos: `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
+- Detalle: la salida va por un `tauri::ipc::Channel<PtyEvent>` que el front pasa a `pty_open` (se quita el evento global `pty-output`). `PtyEvent` es un enum con etiqueta `kind`: `{"kind":"data","data":"..."}` y `{"kind":"exit","code":N}` (aviso cuando el programa termina solo). `close_all` en `RunEvent::Exit`. Topes: rows 1..=500, cols 1..=1000, `pty_write` <= 64 KiB.
+- Tests: topes (en el límite pasa, uno más falla), close concurrente con write, close_all (hijos terminados), aviso de salida, lista exacta de campos del mensaje, e2e con `set /a 31337*2` -> `62674`.
+- Estado: hecho. Resuelve todas las anotaciones de T1.3 (Channel, `RunEvent::Exit`, `62674`, topes, aviso de salida, tests de concurrencia y de cierre del gestor).
 
 ### T1.4 Terminal xterm.js conectada
 - Objetivo: ver una terminal real en el centro.
