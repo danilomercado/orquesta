@@ -1,0 +1,327 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
+
+type Fn = (...a: unknown[]) => unknown;
+interface FakeTerm {
+  rows: number;
+  cols: number;
+  write: Mock<(d: string) => void>;
+  dispose: Mock<Fn>;
+  handler: (d: string) => void;
+  listener: { dispose: Mock<Fn> };
+  opts: { theme: { background: string } };
+}
+interface FakeChannel {
+  onmessage: (m: unknown) => void;
+}
+interface FakeObserver {
+  cb: () => void;
+  disconnect: Mock<Fn>;
+}
+
+const h = vi.hoisted(() => ({
+  invoke: vi.fn<(...a: unknown[]) => Promise<string | void>>(),
+  terms: [] as FakeTerm[],
+  fits: [] as { fit: Mock<Fn> }[],
+  channels: [] as FakeChannel[],
+  observers: [] as FakeObserver[],
+}));
+
+vi.mock("@tauri-apps/api/core", () => {
+  class Channel {
+    onmessage: (m: unknown) => void = () => {};
+    constructor() {
+      h.channels.push(this);
+    }
+  }
+  return { Channel, invoke: (...a: unknown[]) => h.invoke(...a) };
+});
+
+vi.mock("@xterm/xterm", () => {
+  class Terminal {
+    rows = 24;
+    cols = 80;
+    write = vi.fn();
+    dispose = vi.fn();
+    loadAddon = vi.fn();
+    open = vi.fn();
+    handler: (d: string) => void = () => {};
+    listener = { dispose: vi.fn() };
+    onData(fn: (d: string) => void) {
+      this.handler = fn;
+      return this.listener;
+    }
+    constructor(public opts: unknown) {
+      h.terms.push(this as unknown as FakeTerm);
+    }
+  }
+  return { Terminal };
+});
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit = vi.fn();
+    constructor() {
+      h.fits.push(this);
+    }
+  },
+}));
+vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
+
+import { Terminal } from "./Terminal";
+
+class FakeRO {
+  disconnect = vi.fn();
+  observe = vi.fn();
+  constructor(public cb: () => void) {
+    h.observers.push(this);
+  }
+}
+
+let abrir: (id: string) => void;
+let fallar: (e: unknown) => void;
+
+const llamadas = (nombre: string) =>
+  h.invoke.mock.calls.filter((c) => c[0] === nombre) as [string, { id: string; data: string }][];
+const term = () => h.terms[h.terms.length - 1];
+const canal = () => h.channels[h.channels.length - 1];
+const obs = () => h.observers[h.observers.length - 1];
+const tick = () => act(async () => {});
+
+beforeEach(() => {
+  h.terms.length = 0;
+  h.fits.length = 0;
+  h.channels.length = 0;
+  h.observers.length = 0;
+  h.invoke.mockReset();
+  h.invoke.mockImplementation((cmd: unknown) => {
+    if (cmd === "pty_open") {
+      return new Promise<string>((res, rej) => {
+        abrir = res;
+        fallar = rej;
+      });
+    }
+    return Promise.resolve();
+  });
+  vi.stubGlobal("ResizeObserver", FakeRO);
+  vi.stubGlobal("requestAnimationFrame", (cb: (t: number) => void) => {
+    cb(0);
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function montarConId() {
+  const r = render(<Terminal />);
+  abrir("t1");
+  await tick();
+  return r;
+}
+
+describe("terminal", () => {
+  it("abre con el tamaño del fit y pasa el Channel; data va a term.write", async () => {
+    render(<Terminal />);
+    expect(h.invoke).toHaveBeenCalledWith("pty_open", { rows: 24, cols: 80, onEvent: canal() });
+    abrir("t1");
+    await tick();
+    canal().onmessage({ kind: "data", data: "hola" });
+    expect(term().write).toHaveBeenCalledWith("hola");
+  });
+
+  it("onData se reenvía a pty_write con el id", async () => {
+    await montarConId();
+    term().handler("ls\r");
+    await tick();
+    expect(h.invoke).toHaveBeenCalledWith("pty_write", { id: "t1", data: "ls\r" });
+  });
+
+  it("el input anterior al id se manda en orden cuando llega", async () => {
+    render(<Terminal />);
+    term().handler("a");
+    term().handler("b");
+    expect(llamadas("pty_write")).toHaveLength(0);
+    abrir("t1");
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a", "b"]);
+  });
+
+  it("divide un pegado enorme en trozos bajo el tope, en orden y completo", async () => {
+    await montarConId();
+    const original = "x".repeat(40000);
+    term().handler(original);
+    await tick();
+    const w = llamadas("pty_write");
+    expect(w.length).toBe(3);
+    expect(w.every((c) => c[1].data.length <= 16384)).toBe(true);
+    expect(w.map((c) => c[1].data).join("")).toBe(original);
+  });
+
+  it("no parte un par sustituto entre dos trozos", async () => {
+    await montarConId();
+    const original = "x".repeat(16383) + "😀" + "y".repeat(20000);
+    term().handler(original);
+    await tick();
+    const trozos = llamadas("pty_write").map((c) => c[1].data);
+    for (const t of trozos) {
+      const u = t.charCodeAt(t.length - 1);
+      expect(u >= 0xd800 && u <= 0xdbff).toBe(false);
+    }
+    expect(trozos.join("")).toBe(original);
+  });
+
+  it("serializa los writes: el segundo no sale hasta que se resuelve el primero", async () => {
+    const resolvers: (() => void)[] = [];
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" ? new Promise<void>((res) => resolvers.push(res)) : base(cmd, ...r),
+    );
+    await montarConId();
+    term().handler("a");
+    term().handler("b");
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a"]);
+    resolvers[0]();
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a", "b"]);
+  });
+
+  it("un write que falla no corta la cadena", async () => {
+    const base = h.invoke.getMockImplementation()!;
+    let n = 0;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" && n++ === 0 ? Promise.reject("x") : base(cmd, ...r),
+    );
+    await montarConId();
+    term().handler("a");
+    term().handler("b");
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a", "b"]);
+  });
+
+  it("un resize antes del id se aplica cuando llega", async () => {
+    render(<Terminal />);
+    term().rows = 30;
+    obs().cb();
+    expect(llamadas("pty_resize")).toHaveLength(0);
+    abrir("t1");
+    await tick();
+    expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 30, cols: 80 });
+  });
+
+  it("resize: cambia el tamaño -> pty_resize; mismo tamaño -> no llama", async () => {
+    await montarConId();
+    obs().cb();
+    expect(llamadas("pty_resize")).toHaveLength(0);
+    term().rows = 30;
+    term().cols = 100;
+    obs().cb();
+    expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 30, cols: 100 });
+    obs().cb();
+    expect(llamadas("pty_resize")).toHaveLength(1);
+  });
+
+  it("resize: recorta a los topes", async () => {
+    await montarConId();
+    term().rows = 9999;
+    term().cols = 99999;
+    obs().cb();
+    expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 500, cols: 1000 });
+  });
+
+  it("desmontar cierra el PTY, desconecta el observer y libera xterm", async () => {
+    const { unmount } = await montarConId();
+    const t = term();
+    const o = obs();
+    const c = canal();
+    unmount();
+    expect(h.invoke).toHaveBeenCalledWith("pty_close", { id: "t1" });
+    expect(o.disconnect).toHaveBeenCalled();
+    expect(t.listener.dispose).toHaveBeenCalled();
+    expect(t.dispose).toHaveBeenCalled();
+    c.onmessage({ kind: "data", data: "tarde" });
+    expect(t.write).not.toHaveBeenCalled();
+  });
+
+  it("desmontar antes de tener el id cierra igual cuando llega", async () => {
+    const { unmount } = render(<Terminal />);
+    term().handler("a");
+    unmount();
+    expect(llamadas("pty_close")).toHaveLength(0);
+    abrir("t9");
+    await tick();
+    expect(h.invoke).toHaveBeenCalledWith("pty_close", { id: "t9" });
+    expect(llamadas("pty_write")).toHaveLength(0);
+  });
+
+  it("StrictMode: cada terminal abierta queda cerrada salvo la última", async () => {
+    const { StrictMode } = await import("react");
+    const ids: string[] = [];
+    h.invoke.mockImplementation((cmd: unknown) => {
+      if (cmd === "pty_open") {
+        const id = `s${ids.length + 1}`;
+        ids.push(id);
+        return Promise.resolve(id);
+      }
+      return Promise.resolve();
+    });
+    render(
+      <StrictMode>
+        <Terminal />
+      </StrictMode>,
+    );
+    await tick();
+    expect(ids).toEqual(["s1", "s2"]);
+    expect(llamadas("pty_close").map((c) => c[1].id)).toEqual(["s1"]);
+  });
+
+  it("exit muestra aviso con el código y corta el input", async () => {
+    await montarConId();
+    canal().onmessage({ kind: "exit", code: 3 });
+    expect(term().write.mock.calls.some((c: string[]) => c[0].includes("código 3"))).toBe(true);
+    term().handler("x");
+    expect(llamadas("pty_write")).toHaveLength(0);
+  });
+
+  it("pty_open que falla: mensaje en la terminal y sin llamadas con id indefinido", async () => {
+    const { unmount } = render(<Terminal />);
+    term().handler("x");
+    fallar("sin permisos");
+    await tick();
+    expect(term().write.mock.calls.some((c: string[]) => c[0].includes("sin permisos"))).toBe(true);
+    obs().cb();
+    term().rows = 40;
+    obs().cb();
+    unmount();
+    for (const n of ["pty_write", "pty_resize", "pty_close"]) expect(llamadas(n)).toHaveLength(0);
+  });
+
+  it("el color del tema llega sin espacios", () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      () => ({ getPropertyValue: () => " #12101d " }) as unknown as CSSStyleDeclaration,
+    );
+    render(<Terminal />);
+    expect(term().opts.theme.background).toBe("#12101d");
+    vi.restoreAllMocks();
+  });
+
+  it("al cargar las fuentes vuelve a ajustar y avisa a Rust si cambia el tamaño", async () => {
+    let listas!: () => void;
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { ready: new Promise<void>((r) => (listas = r)) },
+    });
+    await montarConId();
+    const fit = h.fits[h.fits.length - 1].fit;
+    const antes = fit.mock.calls.length;
+    term().cols = 60;
+    await act(async () => {
+      listas();
+    });
+    expect(fit.mock.calls.length).toBe(antes + 1);
+    expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 24, cols: 60 });
+    Reflect.deleteProperty(document, "fonts");
+  });
+});

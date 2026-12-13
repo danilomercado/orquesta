@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import App, { esVertical } from "./App";
+
+vi.mock("./features/terminal/Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
 
 function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });

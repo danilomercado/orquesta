@@ -62,26 +62,53 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 ### T1.3 Módulo PTY en Rust
 - Objetivo: crear, escribir, redimensionar y cerrar terminales desde comandos Tauri.
 - Archivos: `src-tauri/src/pty/mod.rs`, registro en `lib.rs`.
-- Detalle: `portable-pty`. La salida se emite al front por evento con el id de la terminal. Solo se puede escribir o cerrar una terminal que la app creó.
+- Detalle: `portable-pty`. La salida se emite al front (en T1.3b pasó a un `Channel`). Solo se puede escribir o cerrar una terminal que la app creó.
 - Seguridad: el programa a lanzar no viene del front (en esta tarea, un `cmd` de prueba fijo).
 - Criterios de aceptación: abrir, escribir `echo hola`, recibir la salida, cerrar.
 - Tests: id inexistente devuelve error; cerrar dos veces no rompe.
 - Estado: hecho. `PtyManager` (portable-pty =0.9.0) testeable con callback, más comandos async `pty_open/write/resize/close` (I/O fuera del hilo principal) y evento `pty-output`; programa fijo `cmd.exe`; cerrar es idempotente. Auditoría (commit 2fcd0f8): aprobada con anotaciones, sin bloqueantes.
+- Anotaciones de la auditoría: todas resueltas en T1.3b (ver abajo).
+
+### T1.3b Arreglos de la auditoría de T1.3
+- Objetivo: resolver las anotaciones de la auditoría de T1.3 antes de conectar el front.
+- Archivos: `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
+- Detalle: la salida va por un `tauri::ipc::Channel<PtyEvent>` que el front pasa a `pty_open` (se quita el evento global `pty-output`). `PtyEvent` es un enum con etiqueta `kind`: `{"kind":"data","data":"..."}` y `{"kind":"exit","code":N}` (aviso cuando el programa termina solo). `close_all` en `RunEvent::Exit`. Topes: rows 1..=500, cols 1..=1000, `pty_write` <= 64 KiB.
+- Tests: topes (en el límite pasa, uno más falla), close concurrente con write, close_all (hijos terminados), aviso de salida, lista exacta de campos del mensaje, e2e con `set /a 31337*2` -> `62674`.
+- Estado: hecho. Resuelve todas las anotaciones de T1.3 (Channel, `RunEvent::Exit`, `62674`, topes, aviso de salida, tests de concurrencia y de cierre del gestor). Auditoría (commit ee87126): aprobada con anotaciones, sin bloqueantes.
 - Anotaciones de la auditoría (pendientes):
-  - Media, antes de lanzar `claude`: cerrar todas las terminales en `RunEvent::Exit`; el `Drop` no corre al salir (el `AppHandle` del hilo lector mantiene vivo el `Arc` y Windows sale con `process::exit`).
-  - Media, en T1.4: la salida llega antes de que el front conozca el id (y ConPTY espera la respuesta a `ESC[6n`). Usar un `tauri::ipc::Channel` por terminal o guardar en buffer los ids desconocidos.
-  - Media: el test busca "42", que puede aparecer en el banner de versión de Windows. Usar un resultado que no aparezca por azar (`set /a 31337*2` → `62674`).
-  - Baja: tope a rows/cols (p. ej. 500×1000) y a `data` de `pty_write` (p. ej. 64 KiB).
-  - Baja: evento `pty-exit` cuando el programa termina solo.
-  - Baja: tests de `close` concurrente con `write` y de cerrar el gestor con terminales abiertas.
+  - Media, antes de lanzar `claude` (T2.4) [aprobado, a implementar antes de T2.4: Danilo aprobó el crate `windows-sys`, versión exacta a fijar al implementarlo]: `kill` de portable-pty hace `TerminateProcess` solo sobre `cmd.exe`; los nietos (node de `claude`, servidores MCP, `git`) pueden sobrevivir, sobre todo al salir de la app (`process::exit` llega antes de `ClosePseudoConsole`) o si la app muere sin `RunEvent::Exit`. Arreglo: meter al hijo en un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Necesita `windows-sys` (crate nuevo) o `unsafe` mínimo: decisión de Danilo.
+  - Media: sesiones huérfanas si el front se recarga o se desmonta sin `pty_close` (el error de `on_event.send` se ignora y no hay tope de terminales). Arreglo en Rust: si `send` falla, cerrar la sesión; tope de terminales abiertas (p. ej. 16). En T1.4 el front cierra siempre al desmontar.
+  - Baja: el aviso `exit` depende de una espera de 150 ms; con la PC cargada puede llegar `data` después de `exit`, o `exit` justo después de `close`. Arreglo: que el lector mande `Exit` al ver EOF tras soltar el pseudoconsole, sin `sleep`.
+  - Baja: UTF-8 con un byte inválido y un carácter cortado en el mismo bloque da dos U+FFFD, y el corte multibyte no tiene test. Arreglo: función pura `split_utf8` con tests ("ñ" partida, `0xFF` en el medio).
+  - Baja: tests débiles: el tope de `write` se prueba con un id inexistente (comparar el mensaje), `close_concurrente_con_write` sin `Barrier` y ventana de 600 ms atada a los `sleep` del vigilante.
 
 ### T1.4 Terminal xterm.js conectada
 - Objetivo: ver una terminal real en el centro.
-- Archivos: `src/features/terminal/Terminal.tsx`, `src/features/terminal/usePty.ts`.
+- Archivos: `src/features/terminal/usePty.ts`, `src/features/terminal/Terminal.tsx`, `src/features/terminal/Terminal.test.tsx`, montaje en `src/App.tsx` (+ estilo en `src/App.css`).
 - Detalle: xterm.js con fit addon; resize al cambiar tamaño.
 - Criterios de aceptación: escribir en la terminal y ver la salida; redimensionar sin cortar líneas.
 - Tests: el hook llama a resize al cambiar tamaño; limpia al desmontar.
-- Estado: pendiente
+- Hecho: `@xterm/xterm` 6.0.0 y `@xterm/addon-fit` 0.11.0 (exactos). El hook abre `pty_open` con el tamaño del fit y un `Channel` (`onmessage` asignado antes de invocar); `data` -> `term.write`, `exit` -> aviso con el código y corta el input. El input previo al id se encola y se envía en orden; pegados grandes se parten en trozos de 16384 para no pasar los 64 KiB. Resize con `ResizeObserver` + `requestAnimationFrame`, recortado a rows 1..500 y cols 1..1000, solo se llama a `pty_resize` si cambia. Al desmontar: `pty_close` (también si el id llega tarde), observer desconectado, dispose de listeners y terminal, Channel ignorado (seguro con StrictMode). Errores de invoke se muestran en la terminal.
+- Padding: 8px en `.xterm-host .xterm` (no en el contenedor: el fit addon descuenta el padding del elemento `.xterm`; en el padre la terminal se desbordaría) con fondo `var(--panel)`, igual al tema de xterm. `box-sizing: border-box` para que el padding no se sume al 100 % de alto; fondo `--panel` también en `.xterm-viewport` (absoluto, cubría el padding en negro); reajuste con `document.fonts.ready` porque el primer `fit()` mide con la fuente de respaldo antes de que cargue Geist Mono.
+- CSP: xterm.js 6 inyecta `<style>` dinámicos sin nonce; commit previo `T1.4: CSP permite estilos inline para xterm.js` agrega `'unsafe-inline'` a `style-src` de producción y `dangerousDisableAssetCspModification: ["style-src"]`. `script-src` sigue estricto.
+- Estado: hecho. Prueba visual sobre el build de producción en 1920 y 390 (`62674`, sin violaciones de CSP, sin procesos vivos al cerrar). Auditoría: CSP (c56ca60) aprobada; terminal requirió cambios (writes serializados con cadena de promesas, resize antes del id, no partir pares sustitutos) y tras el amend (dbcba79) aprobada con anotaciones. Padding (235f28e): aprobado con anotaciones.
+- Anotaciones de la auditoría (pendientes):
+  - Media (Rust, sube de prioridad): PTY huérfano al recargar el webview (F5 o recarga completa de Vite; `App.tsx` exporta `esVertical`, así que cada edición recarga la página). Ver la anotación de T1.3b: cerrar la sesión si `on_event.send` falla, o `pty_close_all` al cargar el front.
+  - Baja: un `requestAnimationFrame` puede quedar vivo tras desmontar (`programado` se pone en false en el `ajustar()` directo). Ya inofensivo: `ajustar` empieza con `if (!activo) return` (235f28e). Falta: no tocar `programado` dentro de `ajustar` (callback propio del frame) y cancelar `frame` siempre en el cleanup.
+  - Media: falta test del guard `if (!activo) return`: resolver `document.fonts.ready` después de desmontar y comprobar que no hay `fit` ni `pty_resize`. Si se borra el guard, hoy ningún test falla.
+  - Baja: en los tests "color del tema" y "al cargar las fuentes", `vi.restoreAllMocks()` y el borrado de `document.fonts` van al final del test y no en `afterEach`/`finally`; si un `expect` falla, el mock contamina los tests siguientes.
+  - Baja: falta test de que un write encolado se descarta si llega `exit` o se desmonta con otro write pendiente (el código ya lo hace).
+  - Baja: si el PTY muere antes del `exit`, un pegado de N trozos muestra N avisos de error.
+  - Baja: 4 archivos de producción en vez de 1 a 3 (usePty.ts, Terminal.tsx, +3 en App.tsx, +4 en App.css; ~154 líneas).
+  - Baja: el bundle JS pasó de 223 kB a 559 kB (154 kB gzip) y Vite avisa del chunk > 500 kB (resuelto en T1.5).
+  - Decisión de Danilo: la terminal queda sin botón de reabrir tras `exit` hasta T2.4.
+
+### T1.5 Build sin warnings
+- Objetivo: `npm run build` y `tauri build` sin avisos.
+- Archivos: `src-tauri/tauri.conf.json`, `vite.config.ts`.
+- Detalle: `identifier` pasa de `com.orquesta.app` a `com.orquesta.desktop` (terminar en `.app` choca con la extensión de bundle de macOS; el identificador define la carpeta de datos de la app y todavía no se persiste nada, T2.1 no empezó). `build.chunkSizeWarningLimit: 700` en Vite (app de escritorio, el bundle se carga del disco; xterm.js lleva el chunk a ~560 kB).
+- Decisiones de Danilo: aprobado el crate `windows-sys` (versión exacta a fijar al implementarlo) para un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, requisito antes de T2.4 (ver anotación Media de T1.3b); la terminal queda sin botón de reabrir tras `exit` hasta T2.4.
+- Estado: hecho (falta `tauri build` de Danilo).
 
 ## Fase 2: proyecto, equipo y tarea
 

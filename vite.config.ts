@@ -15,6 +15,11 @@ export default defineConfig({
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
     watch: { ignored: ["**/src-tauri/**"] },
   },
+  build: {
+    // App de escritorio: el bundle se carga del disco local, no por red.
+    // xterm.js lleva el chunk a ~560 kB; el aviso por defecto (500 kB) no aplica.
+    chunkSizeWarningLimit: 700,
+  },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
