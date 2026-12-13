@@ -90,7 +90,14 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 - Tests: el hook llama a resize al cambiar tamaño; limpia al desmontar.
 - Hecho: `@xterm/xterm` 6.0.0 y `@xterm/addon-fit` 0.11.0 (exactos). El hook abre `pty_open` con el tamaño del fit y un `Channel` (`onmessage` asignado antes de invocar); `data` -> `term.write`, `exit` -> aviso con el código y corta el input. El input previo al id se encola y se envía en orden; pegados grandes se parten en trozos de 16384 para no pasar los 64 KiB. Resize con `ResizeObserver` + `requestAnimationFrame`, recortado a rows 1..500 y cols 1..1000, solo se llama a `pty_resize` si cambia. Al desmontar: `pty_close` (también si el id llega tarde), observer desconectado, dispose de listeners y terminal, Channel ignorado (seguro con StrictMode). Errores de invoke se muestran en la terminal.
 - CSP: xterm.js 6 inyecta `<style>` dinámicos sin nonce; commit previo `T1.4: CSP permite estilos inline para xterm.js` agrega `'unsafe-inline'` a `style-src` de producción y `dangerousDisableAssetCspModification: ["style-src"]`. `script-src` sigue estricto.
-- Estado: hecho (falta prueba visual de Danilo)
+- Estado: hecho (falta prueba visual de Danilo). Auditoría: CSP (c56ca60) aprobada; terminal requirió cambios (writes serializados con cadena de promesas, resize antes del id, no partir pares sustitutos) y tras el amend (dbcba79) aprobada con anotaciones.
+- Anotaciones de la auditoría (pendientes):
+  - Media (Rust, sube de prioridad): PTY huérfano al recargar el webview (F5 o recarga completa de Vite; `App.tsx` exporta `esVertical`, así que cada edición recarga la página). Ver la anotación de T1.3b: cerrar la sesión si `on_event.send` falla, o `pty_close_all` al cargar el front.
+  - Baja: un `requestAnimationFrame` puede quedar vivo tras desmontar (`programado` se pone en false en el `ajustar()` directo). Arreglo: cancelar `frame` siempre en el cleanup y `if (!activo) return` al principio de `ajustar`.
+  - Baja: falta test de que un write encolado se descarta si llega `exit` o se desmonta con otro write pendiente (el código ya lo hace).
+  - Baja: si el PTY muere antes del `exit`, un pegado de N trozos muestra N avisos de error.
+  - Baja: 4 archivos de producción en vez de 1 a 3 (usePty.ts, Terminal.tsx, +3 en App.tsx, +4 en App.css; ~154 líneas).
+  - Baja: el bundle JS pasó de 223 kB a 559 kB (154 kB gzip) y Vite avisa del chunk > 500 kB.
 
 ## Fase 2: proyecto, equipo y tarea
 
