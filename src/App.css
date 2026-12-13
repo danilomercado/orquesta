@@ -1,0 +1,220 @@
+/* Esqueleto de la pantalla principal; copia la estructura de design/prototype.html. */
+.app {
+  display: grid;
+  grid-template-rows: 40px minmax(0, 1fr);
+  height: 100%;
+  background: var(--ground);
+  overflow: hidden;
+}
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 700 17px var(--display);
+  letter-spacing: -0.02em;
+}
+.brand svg {
+  width: 24px;
+  height: 24px;
+}
+.crumb {
+  color: var(--dim);
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: nowrap;
+  font: 12px var(--mono);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: clamp(260px, 15vw, 320px) minmax(0, 1fr) clamp(320px, 19vw, 400px);
+  min-height: 0;
+}
+.rail,
+.audit {
+  background: var(--panel);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rail {
+  border-right: 1px solid var(--line);
+}
+.audit {
+  border-left: 1px solid var(--line);
+}
+.sec {
+  padding: 14px 14px 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.agents {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: auto;
+}
+.empty {
+  padding: 24px 16px;
+  color: var(--faint);
+}
+.empty b {
+  display: block;
+  color: var(--dim);
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.railbtns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 14px 14px;
+}
+.btn {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.btn.ghost {
+  background: none;
+  border-style: dashed;
+  color: var(--dim);
+}
+.btn.pri {
+  background: var(--ink-x);
+  border-color: var(--ink-x);
+  color: #150f22;
+  font-weight: 600;
+}
+.btn:disabled {
+  background: var(--raised);
+  border-color: var(--line);
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.center {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) clamp(200px, 22vh, 300px);
+  min-width: 0;
+  min-height: 0;
+}
+.task {
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: flex-end;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+.task > div:first-child {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.task h1 {
+  font: 700 clamp(19px, 1.25vw, 24px) / 1.15 var(--display);
+  letter-spacing: -0.02em;
+}
+.task p {
+  color: var(--dim);
+  margin-top: 3px;
+}
+.steps {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 112px;
+}
+.step .bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.review {
+  display: grid;
+  grid-template-columns: clamp(200px, 12vw, 260px) minmax(0, 1fr);
+  min-height: 0;
+}
+.files {
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.diffwrap {
+  overflow: auto;
+  min-width: 0;
+}
+.term {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  min-height: 0;
+}
+.pane {
+  background: var(--panel);
+  min-width: 0;
+  min-height: 0;
+}
+.pane + .pane {
+  border-left: 1px solid var(--line);
+}
+.audit h2 {
+  font: 700 15px var(--display);
+  letter-spacing: -0.01em;
+  padding: 14px 16px 4px;
+}
+.finds {
+  flex: 1;
+  overflow: auto;
+}
+.decide {
+  border-top: 1px solid var(--line);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.decide .row {
+  display: flex;
+  gap: 8px;
+}
+.decide .btn {
+  flex: 1;
+}
+.hint {
+  color: var(--faint);
+  font-size: 11.5px;
+  text-align: center;
+}
+kbd {
+  font: 11px var(--mono);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 5px;
+  color: var(--dim);
+}

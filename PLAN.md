@@ -42,7 +42,7 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 #### T1.2b Layout horizontal vacío
 - Archivos: `src/App.tsx`, `src/App.css`.
 - Tests: render de las cuatro zonas sin datos; acciones deshabilitadas.
-- Estado: pendiente
+- Estado: hecho
 
 #### T1.2c Layout vertical por orientación
 - Archivos: `src/App.tsx`, `src/App.css`.
