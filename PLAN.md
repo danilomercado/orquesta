@@ -76,7 +76,7 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 - Tests: topes (en el límite pasa, uno más falla), close concurrente con write, close_all (hijos terminados), aviso de salida, lista exacta de campos del mensaje, e2e con `set /a 31337*2` -> `62674`.
 - Estado: hecho. Resuelve todas las anotaciones de T1.3 (Channel, `RunEvent::Exit`, `62674`, topes, aviso de salida, tests de concurrencia y de cierre del gestor). Auditoría (commit ee87126): aprobada con anotaciones, sin bloqueantes.
 - Anotaciones de la auditoría (pendientes):
-  - Media, antes de lanzar `claude` (T2.4): `kill` de portable-pty hace `TerminateProcess` solo sobre `cmd.exe`; los nietos (node de `claude`, servidores MCP, `git`) pueden sobrevivir, sobre todo al salir de la app (`process::exit` llega antes de `ClosePseudoConsole`) o si la app muere sin `RunEvent::Exit`. Arreglo: meter al hijo en un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Necesita `windows-sys` (crate nuevo) o `unsafe` mínimo: decisión de Danilo.
+  - Media, antes de lanzar `claude` (T2.4) [aprobado, a implementar antes de T2.4: Danilo aprobó el crate `windows-sys`, versión exacta a fijar al implementarlo]: `kill` de portable-pty hace `TerminateProcess` solo sobre `cmd.exe`; los nietos (node de `claude`, servidores MCP, `git`) pueden sobrevivir, sobre todo al salir de la app (`process::exit` llega antes de `ClosePseudoConsole`) o si la app muere sin `RunEvent::Exit`. Arreglo: meter al hijo en un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Necesita `windows-sys` (crate nuevo) o `unsafe` mínimo: decisión de Danilo.
   - Media: sesiones huérfanas si el front se recarga o se desmonta sin `pty_close` (el error de `on_event.send` se ignora y no hay tope de terminales). Arreglo en Rust: si `send` falla, cerrar la sesión; tope de terminales abiertas (p. ej. 16). En T1.4 el front cierra siempre al desmontar.
   - Baja: el aviso `exit` depende de una espera de 150 ms; con la PC cargada puede llegar `data` después de `exit`, o `exit` justo después de `close`. Arreglo: que el lector mande `Exit` al ver EOF tras soltar el pseudoconsole, sin `sleep`.
   - Baja: UTF-8 con un byte inválido y un carácter cortado en el mismo bloque da dos U+FFFD, y el corte multibyte no tiene test. Arreglo: función pura `split_utf8` con tests ("ñ" partida, `0xFF` en el medio).
@@ -97,7 +97,15 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
   - Baja: falta test de que un write encolado se descarta si llega `exit` o se desmonta con otro write pendiente (el código ya lo hace).
   - Baja: si el PTY muere antes del `exit`, un pegado de N trozos muestra N avisos de error.
   - Baja: 4 archivos de producción en vez de 1 a 3 (usePty.ts, Terminal.tsx, +3 en App.tsx, +4 en App.css; ~154 líneas).
-  - Baja: el bundle JS pasó de 223 kB a 559 kB (154 kB gzip) y Vite avisa del chunk > 500 kB.
+  - Baja: el bundle JS pasó de 223 kB a 559 kB (154 kB gzip) y Vite avisa del chunk > 500 kB (resuelto en T1.5).
+  - Decisión de Danilo: la terminal queda sin botón de reabrir tras `exit` hasta T2.4.
+
+### T1.5 Build sin warnings
+- Objetivo: `npm run build` y `tauri build` sin avisos.
+- Archivos: `src-tauri/tauri.conf.json`, `vite.config.ts`.
+- Detalle: `identifier` pasa de `com.orquesta.app` a `com.orquesta.desktop` (terminar en `.app` choca con la extensión de bundle de macOS; el identificador define la carpeta de datos de la app y todavía no se persiste nada, T2.1 no empezó). `build.chunkSizeWarningLimit: 700` en Vite (app de escritorio, el bundle se carga del disco; xterm.js lleva el chunk a ~560 kB).
+- Decisiones de Danilo: aprobado el crate `windows-sys` (versión exacta a fijar al implementarlo) para un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, requisito antes de T2.4 (ver anotación Media de T1.3b); la terminal queda sin botón de reabrir tras `exit` hasta T2.4.
+- Estado: hecho (falta `tauri build` de Danilo).
 
 ## Fase 2: proyecto, equipo y tarea
 
