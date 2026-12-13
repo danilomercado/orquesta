@@ -19,6 +19,10 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 - Tests: no aplica (es verificación manual).
 - Estado: hecho (ver `docs/spike.md`)
 
+### T0.2 Flujo de agentes
+- Objetivo: prompts fijos del desarrollador y del auditor (`docs/AGENTES.md`) y reglas de trabajo alineadas con el playbook de Danilo en `CLAUDE.md` y `.claude/agents/`.
+- Estado: hecho
+
 ## Fase 1: base del proyecto
 
 ### T1.1 Proyecto Tauri + herramientas de calidad + CI
