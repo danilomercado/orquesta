@@ -1,0 +1,10 @@
+# Fin de línea LF en todo el repo, sin importar core.autocrlf.
+* text=auto eol=lf
+
+# Binarios
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+*.ttf binary
