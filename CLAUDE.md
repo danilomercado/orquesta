@@ -50,15 +50,19 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 ## Flujo de trabajo
 - Seguí `PLAN.md`. Cada tarea: 1 a 3 archivos y unas 300 líneas como máximo (sin tests, lockfiles ni archivos generados). Si no entra, frená y proponé cómo partirla.
 - Una tarea no está terminada sin tests (caso feliz y casos que fallan) y con tests, lint y build en verde. Al cerrarla, actualizá su estado en `PLAN.md`.
-- Una tarea: rama `feat/T1.2-<tema>`, implementá, probá, informá y frená. Un lote: rama `feat/lote-N-<tema>`, un commit por tarea (`T2.1: <qué hace>`).
+- Un lote: rama `feat/lote-N-<tema>` (o `feat/T#-<tema>` si es una sola tarea), un commit por tarea (`T2.1: <qué hace>`). Cada cambio en Rust va en su propio commit y el dev frena para la auditoría; lo que es solo pantalla va de corrido.
+- Archivos con fin de línea LF.
 - Commits sin `Co-Authored-By` ni ninguna atribución a Claude (configurado en `.claude/settings.json`).
-- El merge a `main` lo hace Danilo. Nada destructivo sin preguntar. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
+- Nada de push, merge ni acciones destructivas sin el OK explícito de Danilo para ESE lote. Con el OK: push de la rama, merge `--no-ff` a `main` y push de `main`. No se borran ramas. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
 
 ## Cómo trabajamos
 - La sesión principal corre en Opus (`claude --model opus`) y orquesta: no programa, reparte.
 - Cada tarea la implementa el subagente `desarrollador` (Sonnet, `.claude/agents/`).
-- Después, el subagente `auditor` (Opus, solo lectura) revisa el diff. Si marca algo GRAVE, vuelve al desarrollador y se re-audita.
-- Con tests, lint y build en verde y la auditoría aprobada: commit de la tarea y push de la rama. El merge a `main` lo hace Danilo.
+- Los encargos usan las plantillas de `docs/AGENTES.md`: el subagente no ve la conversación, así que el encargo lleva rama, tareas, qué leer, decisiones tomadas y qué no puede hacer.
+- El desarrollador commitea cada tarea y frena. El subagente `auditor` (Opus, solo lectura) audita cada commit que toque lógica, datos persistidos, permisos, procesos o concurrencia (no estilos, textos ni layout). Devuelve hallazgos Alta/Media/Baja, bloqueantes y anotables, y un veredicto.
+- Lo bloqueante lo arregla el desarrollador (`git commit --amend` si es el último commit; si no, `<T#>: arreglos de la auditoría`) y el auditor re-audita solo el arreglo. Lo anotable va al plan, sin código.
+- Las decisiones de producto las toma Danilo: se le llevan en una tabla con recomendación. Si dice "hacé lo recomendado", el orquestador elige lo más simple y seguro y le cuenta qué eligió.
+- Al cerrar el lote, el orquestador corre los controles completos (build sin warnings, formato, lint, typecheck, todos los tests) y, si hay pantallas, prueba visual en 1920 y 390. Después pide el OK para push y merge.
 - Al cerrar cada tarea, el informe a Danilo incluye una explicación didáctica de qué se hizo y por qué: los conceptos nuevos (qué son, para qué sirven), cómo fluye el código paso a paso, las decisiones tomadas y sus alternativas, y qué mirar en el código para entenderlo. Danilo es técnico universitario en programación y quiere seguir aprendiendo la lógica, no solo recibir código.
 
 ## Errores frecuentes
