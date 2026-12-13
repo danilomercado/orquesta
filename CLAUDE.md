@@ -44,6 +44,7 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 - El front nunca arma comandos ni rutas: Rust valida contra listas blancas y canonicaliza rutas dentro del proyecto o worktree.
 - Servidor de hooks: solo `127.0.0.1`, puerto aleatorio, token por sesión; sin token se descarta.
 - Tauri: CSP estricta y capabilities mínimas. Sin plugin de shell expuesto al front.
+  - Excepción consciente: xterm.js 6 inyecta `<style>` dinámicos sin nonce, por eso `style-src` permite `'unsafe-inline'` y `dangerousDisableAssetCspModification: ["style-src"]`. `script-src` sigue estricto; no aflojar más sin preguntar.
 - Sin telemetría ni red propia. Nada de contenido de archivos, prompts ni audio en logs.
 - "Aplicar a main" y "Descartar worktree" siempre con confirmación explícita.
 
