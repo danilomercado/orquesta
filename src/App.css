@@ -261,3 +261,14 @@ kbd {
   height: 100%;
   overflow: hidden;
 }
+/* El fit addon mide el padding de .xterm, no el del contenedor: va acá. */
+.xterm-host .xterm {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 8px;
+  background: var(--panel);
+}
+/* xterm pinta el viewport de negro y taparía el padding. */
+.xterm-host .xterm .xterm-viewport {
+  background-color: var(--panel);
+}

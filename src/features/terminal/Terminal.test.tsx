@@ -9,6 +9,7 @@ interface FakeTerm {
   dispose: Mock<Fn>;
   handler: (d: string) => void;
   listener: { dispose: Mock<Fn> };
+  opts: { theme: { background: string } };
 }
 interface FakeChannel {
   onmessage: (m: unknown) => void;
@@ -21,6 +22,7 @@ interface FakeObserver {
 const h = vi.hoisted(() => ({
   invoke: vi.fn<(...a: unknown[]) => Promise<string | void>>(),
   terms: [] as FakeTerm[],
+  fits: [] as { fit: Mock<Fn> }[],
   channels: [] as FakeChannel[],
   observers: [] as FakeObserver[],
 }));
@@ -49,7 +51,7 @@ vi.mock("@xterm/xterm", () => {
       this.handler = fn;
       return this.listener;
     }
-    constructor() {
+    constructor(public opts: unknown) {
       h.terms.push(this as unknown as FakeTerm);
     }
   }
@@ -58,6 +60,9 @@ vi.mock("@xterm/xterm", () => {
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit = vi.fn();
+    constructor() {
+      h.fits.push(this);
+    }
   },
 }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
@@ -84,6 +89,7 @@ const tick = () => act(async () => {});
 
 beforeEach(() => {
   h.terms.length = 0;
+  h.fits.length = 0;
   h.channels.length = 0;
   h.observers.length = 0;
   h.invoke.mockReset();
@@ -290,5 +296,32 @@ describe("terminal", () => {
     obs().cb();
     unmount();
     for (const n of ["pty_write", "pty_resize", "pty_close"]) expect(llamadas(n)).toHaveLength(0);
+  });
+
+  it("el color del tema llega sin espacios", () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      () => ({ getPropertyValue: () => " #12101d " }) as unknown as CSSStyleDeclaration,
+    );
+    render(<Terminal />);
+    expect(term().opts.theme.background).toBe("#12101d");
+    vi.restoreAllMocks();
+  });
+
+  it("al cargar las fuentes vuelve a ajustar y avisa a Rust si cambia el tamaño", async () => {
+    let listas!: () => void;
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { ready: new Promise<void>((r) => (listas = r)) },
+    });
+    await montarConId();
+    const fit = h.fits[h.fits.length - 1].fit;
+    const antes = fit.mock.calls.length;
+    term().cols = 60;
+    await act(async () => {
+      listas();
+    });
+    expect(fit.mock.calls.length).toBe(antes + 1);
+    expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 24, cols: 60 });
+    Reflect.deleteProperty(document, "fonts");
   });
 });

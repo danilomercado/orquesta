@@ -108,6 +108,7 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
 
     const ajustar = () => {
       programado = false;
+      if (!activo) return;
       fit.fit();
       const rows = acotar(term.rows, MAX_ROWS);
       const cols = acotar(term.cols, MAX_COLS);
@@ -122,6 +123,9 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
       frame = requestAnimationFrame(ajustar);
     });
     observer.observe(el);
+    // Las fuentes web cargan después del primer fit: sin esto las columnas quedan medidas
+    // con la fuente de respaldo y el contenedor no cambia de tamaño, así que nadie reajusta.
+    document.fonts?.ready.then(ajustar, () => {});
 
     invoke<string>("pty_open", { rows: enviado.rows, cols: enviado.cols, onEvent: canal })
       .then((nuevo) => {
