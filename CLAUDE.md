@@ -50,9 +50,15 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 ## Flujo de trabajo
 - Seguí `PLAN.md`. Cada tarea: 1 a 3 archivos y unas 300 líneas como máximo (sin tests, lockfiles ni archivos generados). Si no entra, frená y proponé cómo partirla.
 - Una tarea no está terminada sin tests (caso feliz y casos que fallan) y con tests, lint y build en verde. Al cerrarla, actualizá su estado en `PLAN.md`.
-- Una tarea: rama `feat/T1.2-<tema>`, implementá, probá, informá y frená. Un lote: rama `feat/lote-N-<tema>`, un commit local por tarea (`T2.1: <qué hace>`), sin push.
+- Una tarea: rama `feat/T1.2-<tema>`, implementá, probá, informá y frená. Un lote: rama `feat/lote-N-<tema>`, un commit por tarea (`T2.1: <qué hace>`).
 - Commits sin `Co-Authored-By` ni ninguna atribución a Claude (configurado en `.claude/settings.json`).
-- Push y merge los hace Danilo. Nada destructivo sin preguntar. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
+- El merge a `main` lo hace Danilo. Nada destructivo sin preguntar. No cambies decisiones de arquitectura ni sumes librerías sin preguntar.
+
+## Cómo trabajamos
+- La sesión principal corre en Opus (`claude --model opus`) y orquesta: no programa, reparte.
+- Cada tarea la implementa el subagente `desarrollador` (Sonnet, `.claude/agents/`).
+- Después, el subagente `auditor` (Opus, solo lectura) revisa el diff. Si marca algo GRAVE, vuelve al desarrollador y se re-audita.
+- Con tests, lint y build en verde y la auditoría aprobada: commit de la tarea y push de la rama. El merge a `main` lo hace Danilo.
 
 ## Errores frecuentes
 - (vacío)
