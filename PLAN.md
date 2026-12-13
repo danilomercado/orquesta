@@ -2,6 +2,8 @@
 
 MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff con aceptar o rechazar. Lo lindo (voz, avatares, animaciones) va después del flujo de punta a punta.
 
+Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y por qué (conceptos nuevos, flujo del código paso a paso, decisiones y alternativas, qué mirar en el código). Ver "Cómo trabajamos" en `CLAUDE.md`.
+
 ## Fase 0: verificar lo incierto
 
 ### T0.1 Spike manual de Claude Code en Windows
@@ -56,7 +58,7 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 - Seguridad: el programa a lanzar no viene del front (en esta tarea, un `cmd` de prueba fijo).
 - Criterios de aceptación: abrir, escribir `echo hola`, recibir la salida, cerrar.
 - Tests: id inexistente devuelve error; cerrar dos veces no rompe.
-- Estado: pendiente
+- Estado: hecho. `PtyManager` (portable-pty =0.9.0) testeable con callback, más comandos async `pty_open/write/resize/close` (I/O fuera del hilo principal) y evento `pty-output`; programa fijo `cmd.exe`; cerrar es idempotente. Auditoría aprobada.
 
 ### T1.4 Terminal xterm.js conectada
 - Objetivo: ver una terminal real en el centro.

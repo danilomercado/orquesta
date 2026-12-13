@@ -59,6 +59,7 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 - Cada tarea la implementa el subagente `desarrollador` (Sonnet, `.claude/agents/`).
 - Después, el subagente `auditor` (Opus, solo lectura) revisa el diff. Si marca algo GRAVE, vuelve al desarrollador y se re-audita.
 - Con tests, lint y build en verde y la auditoría aprobada: commit de la tarea y push de la rama. El merge a `main` lo hace Danilo.
+- Al cerrar cada tarea, el informe a Danilo incluye una explicación didáctica de qué se hizo y por qué: los conceptos nuevos (qué son, para qué sirven), cómo fluye el código paso a paso, las decisiones tomadas y sus alternativas, y qué mirar en el código para entenderlo. Danilo es técnico universitario en programación y quiere seguir aprendiendo la lógica, no solo recibir código.
 
 ## Errores frecuentes
 - (vacío)
