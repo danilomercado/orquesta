@@ -2,6 +2,8 @@
 
 MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff con aceptar o rechazar. Lo lindo (voz, avatares, animaciones) va después del flujo de punta a punta.
 
+Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y por qué (conceptos nuevos, flujo del código paso a paso, decisiones y alternativas, qué mirar en el código). Ver "Cómo trabajamos" en `CLAUDE.md`.
+
 ## Fase 0: verificar lo incierto
 
 ### T0.1 Spike manual de Claude Code en Windows
@@ -56,7 +58,14 @@ MVP: un proyecto, un equipo (por defecto Sonnet desarrolla y Opus audita), diff 
 - Seguridad: el programa a lanzar no viene del front (en esta tarea, un `cmd` de prueba fijo).
 - Criterios de aceptación: abrir, escribir `echo hola`, recibir la salida, cerrar.
 - Tests: id inexistente devuelve error; cerrar dos veces no rompe.
-- Estado: pendiente
+- Estado: hecho. `PtyManager` (portable-pty =0.9.0) testeable con callback, más comandos async `pty_open/write/resize/close` (I/O fuera del hilo principal) y evento `pty-output`; programa fijo `cmd.exe`; cerrar es idempotente. Auditoría (commit 2fcd0f8): aprobada con anotaciones, sin bloqueantes.
+- Anotaciones de la auditoría (pendientes):
+  - Media, antes de lanzar `claude`: cerrar todas las terminales en `RunEvent::Exit`; el `Drop` no corre al salir (el `AppHandle` del hilo lector mantiene vivo el `Arc` y Windows sale con `process::exit`).
+  - Media, en T1.4: la salida llega antes de que el front conozca el id (y ConPTY espera la respuesta a `ESC[6n`). Usar un `tauri::ipc::Channel` por terminal o guardar en buffer los ids desconocidos.
+  - Media: el test busca "42", que puede aparecer en el banner de versión de Windows. Usar un resultado que no aparezca por azar (`set /a 31337*2` → `62674`).
+  - Baja: tope a rows/cols (p. ej. 500×1000) y a `data` de `pty_write` (p. ej. 64 KiB).
+  - Baja: evento `pty-exit` cuando el programa termina solo.
+  - Baja: tests de `close` concurrente con `write` y de cerrar el gestor con terminales abiertas.
 
 ### T1.4 Terminal xterm.js conectada
 - Objetivo: ver una terminal real en el centro.
