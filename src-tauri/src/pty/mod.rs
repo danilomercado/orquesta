@@ -3,6 +3,12 @@
 //! conecta a un `Channel` por terminal.
 //! Nunca se loguea ni la salida ni lo escrito.
 
+#[cfg(not(windows))]
+compile_error!("Orquesta solo compila en Windows");
+
+#[cfg(windows)]
+mod job;
+
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -34,6 +40,9 @@ struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
+    /// Job Object del árbol de procesos. Soltarlo (`take`) mata a todos.
+    #[cfg(windows)]
+    job: Mutex<Option<job::Job>>,
     /// La app la cerró: el vigilante no avisa de salida.
     closed: AtomicBool,
 }
@@ -72,6 +81,21 @@ impl PtyManager {
     where
         F: Fn(PtyEvent) + Send + Sync + 'static,
     {
+        self.open_with(rows, cols, on_event, attach_job)
+    }
+
+    /// `open` con la asignación al job inyectable (para probar el error).
+    fn open_with<F, A>(
+        &self,
+        rows: u16,
+        cols: u16,
+        on_event: F,
+        attach: A,
+    ) -> Result<String, String>
+    where
+        F: Fn(PtyEvent) + Send + Sync + 'static,
+        A: FnOnce(&job::Job, &(dyn Child + Send + Sync)) -> Result<(), String>,
+    {
         let on_event: Callback = Arc::new(on_event);
         let pair = native_pty_system()
             .openpty(size(rows, cols)?)
@@ -85,17 +109,32 @@ impl PtyManager {
             .master
             .take_writer()
             .map_err(|e| format!("no se pudo escribir en la terminal: {e}"))?;
-        let child = pair
+        // El job se crea antes de lanzar: si falla, no hay hijo que matar.
+        #[cfg(windows)]
+        let job = job::Job::new()?;
+        let mut child = pair
             .slave
             .spawn_command(test_program())
             .map_err(|e| format!("no se pudo lanzar el programa: {e}"))?;
         drop(pair.slave);
+        // Hay una ventana mínima entre el spawn y la asignación: portable-pty
+        // llama a CreateProcessW sin CREATE_SUSPENDED, así que el hijo corre
+        // un instante fuera del job. Con cmd.exe es inocuo (no lanza nada
+        // hasta recibir input y el front aún no tiene el id). Con `claude`
+        // (T2.4) hay que verificar con un test que los procesos de arranque
+        // quedan dentro del job.
+        #[cfg(windows)]
+        let attached = attach(&job, &*child);
+        #[cfg(windows)]
+        abort_on_err(&mut child, attached)?;
 
         let id = format!("pty-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let session = Arc::new(Session {
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
+            #[cfg(windows)]
+            job: Mutex::new(Some(job)),
             closed: AtomicBool::new(false),
         });
         self.lock().insert(id.clone(), session.clone());
@@ -197,8 +236,33 @@ impl PtyManager {
     }
 }
 
+/// Asigna el hijo al job con el handle de proceso que da portable-pty.
+#[cfg(windows)]
+fn attach_job(job: &job::Job, child: &(dyn Child + Send + Sync)) -> Result<(), String> {
+    child
+        .as_raw_handle()
+        .ok_or_else(|| "el programa no tiene handle".to_string())
+        .and_then(|h| job.assign_handle(h))
+}
+
+/// Si la asignación falló, mata y espera al hijo para no dejarlo vivo.
+#[cfg(windows)]
+fn abort_on_err(
+    child: &mut Box<dyn Child + Send + Sync>,
+    r: Result<(), String>,
+) -> Result<(), String> {
+    if r.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    r
+}
+
 fn kill(s: &Session) {
     s.closed.store(true, Ordering::SeqCst);
+    // Cierra el job: Windows mata el árbol entero (hijo y nietos).
+    #[cfg(windows)]
+    drop(lock(&s.job).take());
     let mut child = lock(&s.child);
     let _ = child.kill();
     let _ = child.wait();
@@ -274,6 +338,25 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Instant;
+
+    /// Lanza un proceso largo en segundo plano y devuelve los PIDs del job
+    /// que no son el hijo directo (los nietos).
+    #[cfg(windows)]
+    fn lanzar_nieto(m: &PtyManager, id: &str, s: &Session) -> Vec<u32> {
+        // ConPTY espera la respuesta al pedido de posición del cursor para arrancar.
+        m.write(id, "\x1b[1;1R").unwrap();
+        m.write(id, "start /b ping -n 30 127.0.0.1 >nul\r\n")
+            .unwrap();
+        let hijo = lock(&s.child).process_id().unwrap();
+        let mut nietos = Vec::new();
+        let hay = job::wait_until(|| {
+            let pids = lock(&s.job).as_ref().unwrap().process_ids().unwrap();
+            nietos = pids.into_iter().filter(|p| *p != hijo).collect();
+            !nietos.is_empty()
+        });
+        assert!(hay, "el nieto no apareció en el job");
+        nietos
+    }
 
     fn open_with_channel(m: &PtyManager) -> (String, mpsc::Receiver<PtyEvent>) {
         let (tx, rx) = mpsc::channel();
@@ -400,6 +483,89 @@ mod tests {
             assert!(lock(&s.child).try_wait().unwrap().is_some(), "hijo vivo");
         }
         assert!(m.lock().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cerrar_la_terminal_mata_al_nieto() {
+        let m = PtyManager::default();
+        let (id, _rx) = open_with_channel(&m);
+        let s = m.get(&id).unwrap();
+        let nietos = lanzar_nieto(&m, &id, &s);
+        assert!(nietos.iter().all(|p| job::process_alive(*p)));
+        m.close(&id).unwrap();
+        for p in nietos {
+            assert!(job::wait_until(|| !job::process_alive(p)), "nieto {p} vivo");
+        }
+    }
+
+    #[cfg(windows)]
+    fn ping_boxed() -> (u32, Box<dyn Child + Send + Sync>) {
+        let c = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("lanzar ping");
+        (c.id(), Box::new(c))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn abort_on_err_mata_al_hijo_si_hubo_error() {
+        let (pid, mut child) = ping_boxed();
+        assert!(job::process_alive(pid));
+        let r = abort_on_err(&mut child, Err("falló".into()));
+        assert_eq!(r.unwrap_err(), "falló");
+        // Sin esperas: la función ya hizo kill y wait.
+        assert!(!job::process_alive(pid), "hijo vivo");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn abort_on_err_deja_vivo_al_hijo_si_todo_salio_bien() {
+        let (pid, mut child) = ping_boxed();
+        assert!(abort_on_err(&mut child, Ok(())).is_ok());
+        assert!(job::process_alive(pid), "hijo muerto");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn si_falla_la_asignacion_el_hijo_muere_y_no_hay_sesion() {
+        let m = PtyManager::default();
+        let pid = std::cell::Cell::new(0);
+        let r = m.open_with(
+            24,
+            80,
+            |_| {},
+            |_, child| {
+                pid.set(child.process_id().unwrap());
+                Err("fallo inyectado".into())
+            },
+        );
+        assert_eq!(r.unwrap_err(), "fallo inyectado");
+        assert_ne!(pid.get(), 0);
+        assert!(m.lock().is_empty(), "sesión registrada");
+        assert!(
+            job::wait_until(|| !job::process_alive(pid.get())),
+            "hijo vivo"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn close_all_mata_a_los_nietos() {
+        let m = PtyManager::default();
+        let (a, _ra) = open_with_channel(&m);
+        let (b, _rb) = open_with_channel(&m);
+        let (sa, sb) = (m.get(&a).unwrap(), m.get(&b).unwrap());
+        let mut nietos = lanzar_nieto(&m, &a, &sa);
+        nietos.extend(lanzar_nieto(&m, &b, &sb));
+        m.close_all();
+        for p in nietos {
+            assert!(job::wait_until(|| !job::process_alive(p)), "nieto {p} vivo");
+        }
     }
 
     #[test]

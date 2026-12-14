@@ -118,7 +118,11 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/Cargo.toml`, `src-tauri/src/pty/job.rs` (nuevo), `src-tauri/src/pty/mod.rs`.
 - Detalle: crate `windows-sys` (aprobado por Danilo; versión exacta, preferir una que ya esté en `Cargo.lock`, solo las features necesarias) solo en `[target.'cfg(windows)'.dependencies]`. Un Job Object por terminal con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; el hijo se asigna al job apenas se lanza; el handle del job vive en la sesión y se cierra al cerrarla (eso mata el árbol). `unsafe` mínimo, encapsulado en `job.rs` con un tipo dueño del handle (`Drop` cierra) y comentario `// SAFETY:` en cada bloque.
 - Tests: cerrar la terminal mata a un nieto (p. ej. `cmd /c start /b ping -n 30 127.0.0.1` y comprobar por PID que ya no existe); `close_all` idem; error al crear el job se informa sin dejar el hijo vivo.
-- Estado: pendiente
+- Estado: hecho (`windows-sys` =0.61.2, features `Win32_Foundation`, `Win32_Security`, `Win32_System_JobObjects`, `Win32_System_Threading`; ya estaba en `Cargo.lock`, sin duplicar). Job creado antes del spawn; si asignar falla se mata al hijo y `open` devuelve error. Arreglos de la auditoría: la asignación usa el handle de portable-pty (`as_raw_handle`, sin reabrir por PID), el camino de error de `open` es `open_with` con asignación inyectable y tiene test, `process_ids` usa `offset_of!`, y el comentario de la ventana spawn→asignación aclara que no hay `CREATE_SUSPENDED` y que en T2.4 se verifica con `claude`.
+- Anotaciones de la auditoría (pendientes):
+  - Media, en T2.4: portable-pty llama a `CreateProcessW` sin `CREATE_SUSPENDED`; lo que `claude` lance antes de `assign_handle` queda fuera del job. Al cambiar a `claude`, test con `process_ids()` de que los procesos de arranque quedan en el job; si escapan, evaluar un wrapper que se autoasigne antes de lanzar `claude`.
+  - Baja, decisión de producto de Danilo en T2.4: `KILL_ON_JOB_CLOSE` también cierra navegadores o editores lanzados desde la terminal (`claude /login`, `start https://...`, `code .`) si no estaban abiertos.
+  - Solo Windows: `compile_error!` fuera de Windows (ya puesto en `pty/mod.rs`).
 
 #### T1.7 Sesiones huérfanas y tope de terminales
 - Objetivo: ningún PTY queda vivo sin un front que lo escuche.
