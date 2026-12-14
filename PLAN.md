@@ -241,6 +241,31 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Seguridad: argumentos armados en Rust desde datos validados; nunca concatenar texto del usuario a una línea de shell.
 - Criterios de aceptación: la tarea abre una terminal con `claude` trabajando en `.claude/worktrees/<slug>`.
 - Tests: el comando nunca contiene `--dangerously-skip-permissions` ni `bypassPermissions`; slug con tildes, símbolos y vacío; modelo inválido rechazado.
+- Decisiones de Danilo (2026-12-14):
+  - Sin tarea las terminales quedan vacías ("Sin tarea"); al arrancar, la de la izquierda corre `claude` en el worktree. Se deja de abrir `cmd.exe` solo.
+  - La app agrega `.claude/worktrees/` a `.git/info/exclude` del proyecto (local, no se commitea). No toca `.gitignore` ni `.claude/`.
+  - Se mantiene `KILL_ON_JOB_CLOSE`: al cerrar la terminal o la app se cierra todo lo que lanzó, incluido un navegador o editor que abra `claude`.
+- Decisiones técnicas del orquestador:
+  - Solo se ejecuta `claude.exe` (instalador nativo, buscado en `PATH`), nunca `claude.cmd`/`.bat`: con un `.cmd` Windows pasa los argumentos por `cmd.exe` y un prompt con `&`, `|` o `%` podría ejecutar comandos (clase de fallo "BatBadBut").
+  - El rol libre va con `--append-system-prompt`; el prompt va último, después de `--`, para que un prompt que empieza con `-` no se lea como opción.
+  - Prompt de 1 a 8000 caracteres, sin NUL (el límite de la línea de comandos de Windows es 32767).
+  - Si el slug ya existe (carpeta en `.claude/worktrees/` o rama `worktree-<slug>`), se agrega `-2`, `-3`…
+- Partida en tres:
+
+#### T2.4a Armar el comando (Rust)
+- Archivos: `src-tauri/src/agents/command.rs`, `src-tauri/src/agents/mod.rs` (+ `team.rs` para la anotación Media de invisibles).
+- Detalle: función pura que recibe el miembro (de `pick_for_task`), el prompt y el slug y devuelve programa + lista de argumentos; `audita` agrega `--permission-mode plan`. Slug desde el prompt. Búsqueda de `claude.exe`. Antes: sumar a `is_invisible` los rangos de la anotación Media de T2.2.
+- Tests: los de arriba, más prompt vacío/largo/con NUL, prompt que empieza con `-` queda después de `--`, rol con caracteres de etiqueta rechazado, `.cmd` rechazado.
+- Estado: pendiente
+
+#### T2.4b Lanzar `claude` en una terminal (Rust)
+- Archivos: `src-tauri/src/agents/mod.rs` (comando `task_start`), `src-tauri/src/pty/mod.rs` (abrir con un programa armado en Rust), `src-tauri/src/agents/exclude.rs`.
+- Detalle: `task_start(path, prompt, dev_id)` re-valida el proyecto, carga el equipo, `pick_for_task`, slug único, `.git/info/exclude`, abre el PTY con `claude.exe` en la raíz y devuelve `{ pty_id, slug }`. Verificar que los procesos de arranque quedan en el Job Object (anotación Media de T1.6).
+- Estado: pendiente
+
+#### T2.4c Terminales sin tarea (pantalla)
+- Archivos: `src/features/terminal/Terminal.tsx`, `src/App.tsx`.
+- Detalle: sin tarea, terminal vacía ("Sin tarea") y sin `cmd.exe`; con tarea, se conecta al `pty_id` que devolvió `task_start`. Se reinicia al cambiar de proyecto (anotación de T2.1c).
 - Estado: pendiente
 
 ### T2.5 Diálogo "Nueva tarea"
