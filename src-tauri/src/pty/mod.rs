@@ -8,6 +8,7 @@ compile_error!("Orquesta solo compila en Windows");
 
 #[cfg(windows)]
 mod job;
+mod utf8;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::State;
 use tauri::ipc::Channel;
+use utf8::split_utf8;
 
 const MAX_ROWS: u16 = 500;
 const MAX_COLS: u16 = 1000;
@@ -39,16 +41,67 @@ type Callback = Arc<dyn Fn(PtyEvent) -> bool + Send + Sync>;
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
+/// Compuerta de salida de eventos. `kill` marca `closed` con `emit` tomado:
+/// así, cuando `close` vuelve, ningún evento está en vuelo ni saldrá después.
+struct Gate {
+    closed: AtomicBool,
+    emit: Mutex<()>,
+}
+
+enum Delivery {
+    Sent,
+    /// La app cerró la sesión: no se entrega nada más.
+    Closed,
+    /// El front ya no escucha.
+    Failed,
+}
+
+/// Entrega un evento bajo la compuerta. `seal`: marca la sesión como cerrada
+/// en el mismo turno (lo usa `Exit`: nada puede salir después).
+///
+/// IMPORTANTE: el callback corre con `gate.emit` tomado y puede tardar (el
+/// `Channel::send` de Tauri puede esperar al hilo de UI, p. ej. con la
+/// feature `tauri/tracing`, que evalúa JS). Por eso nada que corra en el hilo
+/// de UI puede esperar esa compuerta: `on_page_load` usa
+/// `close_all_detached` (mata en otro hilo) y `RunEvent::Exit` usa
+/// `close_all_on_exit` (solo suelta el job). `close_all`/`close` toman la
+/// compuerta y son para hilos que pueden esperar (Drop, comandos, tests).
+fn emit(gate: &Gate, cb: &Callback, ev: PtyEvent, seal: bool) -> Delivery {
+    let _turn = lock(&gate.emit);
+    if gate.closed.load(Ordering::SeqCst) {
+        Delivery::Closed
+    } else {
+        if seal {
+            gate.closed.store(true, Ordering::SeqCst);
+        }
+        if cb(ev) {
+            Delivery::Sent
+        } else {
+            Delivery::Failed
+        }
+    }
+}
+
+/// Texto de los bytes que quedaron cortados al EOF: un único U+FFFD.
+fn flush_pending(pending: &[u8]) -> String {
+    String::from_utf8_lossy(pending).into_owned()
+}
+
+/// Máximo que el vigilante espera el EOF del lector tras soltar el pseudoconsole
+/// (red de seguridad contra un cuelgue; en el camino normal no se agota).
+const EOF_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Cada parte tiene su propio lock: el lock global solo protege el mapa.
 struct Session {
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// `None` cuando el programa terminó: se suelta el pseudoconsole para que el lector vea EOF.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     /// Job Object del árbol de procesos. Soltarlo (`take`) mata a todos.
     #[cfg(windows)]
     job: Mutex<Option<job::Job>>,
-    /// La app la cerró: el vigilante no avisa de salida.
-    closed: AtomicBool,
+    /// Estado de cierre y orden de los eventos.
+    gate: Arc<Gate>,
 }
 
 pub struct PtyManager {
@@ -189,12 +242,15 @@ impl PtyManager {
 
         let id = format!("pty-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let session = Arc::new(Session {
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
             #[cfg(windows)]
             job: Mutex::new(Some(job)),
-            closed: AtomicBool::new(false),
+            gate: Arc::new(Gate {
+                closed: AtomicBool::new(false),
+                emit: Mutex::new(()),
+            }),
         });
         // Registrar y liberar la reserva con el lock tomado: la cuenta
         // (mapa + reservas) nunca queda por debajo de lo real.
@@ -214,32 +270,39 @@ impl PtyManager {
         let out = on_event.clone();
         let sessions = self.sessions.clone();
         let reader_id = id.clone();
-        let watcher_sessions = self.sessions.clone();
-        let watcher_id = id.clone();
+        let reader_gate = session.gate.clone();
+        // Canal de aviso "el lector terminó": el lector es dueño del `Sender` y
+        // lo suelta al terminar (EOF, error o front ido). El vigilante espera
+        // en el `Receiver`, que se despierta con `Disconnected`.
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
+            let _done = done_tx;
             let mut buf = [0u8; 4096];
             let mut pending: Vec<u8> = Vec::new();
             let mut orphan = false;
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
-                    break;
+                    break; // EOF: ya no queda salida por leer
                 }
                 pending.extend_from_slice(&buf[..n]);
-                // Si el final es un carácter incompleto, se espera al próximo bloque.
-                let valid = match std::str::from_utf8(&pending) {
-                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
-                    _ => pending.len(),
-                };
-                if valid > 0 {
-                    let delivered = out(PtyEvent::Data {
-                        data: String::from_utf8_lossy(&pending[..valid]).into_owned(),
-                    });
-                    pending.drain(..valid);
-                    if !delivered {
+                let (text, rest) = split_utf8(&pending);
+                pending = rest;
+                if text.is_empty() {
+                    continue;
+                }
+                match emit(&reader_gate, &out, PtyEvent::Data { data: text }, false) {
+                    Delivery::Sent => {}
+                    Delivery::Closed => break,
+                    Delivery::Failed => {
                         orphan = true;
                         break;
                     }
                 }
+            }
+            // Un carácter que quedó cortado en el EOF se entrega como U+FFFD.
+            if !pending.is_empty() && !orphan {
+                let data = flush_pending(&pending);
+                let _ = emit(&reader_gate, &out, PtyEvent::Data { data }, false);
             }
             // Nadie escucha: se cierra la sesión (idempotente) con el reader ya
             // soltado. El lector solo conoce el mapa y su id.
@@ -248,29 +311,40 @@ impl PtyManager {
                 close_session(&sessions, &reader_id);
             }
         });
-        // Vigilante: en Windows el lector puede no ver EOF al salir el hijo,
-        // así que se consulta el estado del proceso.
+        // Vigilante: en Windows el lector no ve EOF mientras el pseudoconsole
+        // siga abierto, así que se consulta el estado del proceso. Al terminar:
+        // 1. suelta el master (ClosePseudoConsole): ConPTY vuelca lo pendiente y cierra;
+        // 2. espera a que el lector llegue al EOF y entregue toda la salida;
+        // 3. recién entonces manda `Exit` y cierra la sesión (cupo y job).
+        // No puede trabarse: el lector sigue leyendo mientras se suelta el master,
+        // y la espera tiene tope.
+        let watcher_sessions = self.sessions.clone();
+        let watcher_id = id.clone();
         std::thread::spawn(move || {
-            while !session.closed.load(Ordering::SeqCst) {
+            while !session.gate.closed.load(Ordering::SeqCst) {
                 let status = lock(&session.child).try_wait();
                 match status {
                     Ok(Some(st)) => {
-                        // Deja que el lector entregue lo último que escribió el programa.
-                        std::thread::sleep(Duration::from_millis(150));
-                        if !session.closed.load(Ordering::SeqCst) {
-                            let _ = on_event(PtyEvent::Exit {
-                                code: st.exit_code(),
-                            });
-                            // Terminó solo: se libera el cupo y el job (mata
-                            // lo que haya dejado). `close` posterior es inofensivo.
-                            close_session(&watcher_sessions, &watcher_id);
-                        }
+                        // Sin el lock del master tomado durante ClosePseudoConsole.
+                        let master = lock(&session.master).take();
+                        drop(master);
+                        // Si salta el timeout la salida queda truncada; igual `Exit`
+                        // sella la sesión en su turno, así ninguna `Data` sale después.
+                        let _ = done_rx.recv_timeout(EOF_TIMEOUT);
+                        let code = st.exit_code();
+                        let _ = emit(&session.gate, &on_event, PtyEvent::Exit { code }, true);
+                        // Terminó solo: se libera el cupo y el job (mata lo que
+                        // haya dejado). `close` posterior es inofensivo.
+                        close_session(&watcher_sessions, &watcher_id);
                         return;
                     }
                     Ok(None) => {}
-                    Err(_) => return,
+                    Err(_) => {
+                        close_session(&watcher_sessions, &watcher_id);
+                        return;
+                    }
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(50));
             }
         });
         Ok(id)
@@ -299,6 +373,8 @@ impl PtyManager {
         let new_size = size(rows, cols)?;
         let s = self.get(id)?;
         lock(&s.master)
+            .as_ref()
+            .ok_or_else(|| "la terminal ya terminó".to_string())?
             .resize(new_size)
             .map_err(|e| format!("no se pudo redimensionar: {e}"))
     }
@@ -310,17 +386,41 @@ impl PtyManager {
         Ok(())
     }
 
-    /// Cierra todas las terminales (al salir de la app).
+    /// Cierra todas las terminales (al salir de la app): el kill es sincrónico.
     pub fn close_all(&self) {
-        let all: Vec<Arc<Session>> = {
-            let mut map = self.lock();
-            // La época sube con el lock tomado: un `open` en curso lo detecta al registrarse.
-            self.epoch.fetch_add(1, Ordering::SeqCst);
-            map.drain().map(|(_, s)| s).collect()
-        };
-        for s in all {
+        for s in self.drain_all() {
             kill(&s);
         }
+    }
+
+    /// Para `RunEvent::Exit` (hilo de UI): vacía el mapa y suelta solo el job
+    /// de cada sesión; `KILL_ON_JOB_CLOSE` mata el árbol. No toma la compuerta
+    /// de eventos ni espera a ningún proceso.
+    pub fn close_all_on_exit(&self) {
+        for s in self.drain_all() {
+            drop(lock(&s.job).take());
+        }
+    }
+
+    /// Para el hilo de UI (`on_page_load`): solo vacía el mapa y sube la
+    /// época (rápido, bajo el lock del mapa); el kill corre en otro hilo.
+    pub fn close_all_detached(&self) {
+        let all = self.drain_all();
+        if all.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for s in all {
+                kill(&s);
+            }
+        });
+    }
+
+    fn drain_all(&self) -> Vec<Arc<Session>> {
+        let mut map = self.lock();
+        // La época sube con el lock tomado: un `open` en curso lo detecta al registrarse.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        map.drain().map(|(_, s)| s).collect()
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Session>>> {
@@ -360,7 +460,11 @@ fn abort_on_err(
 }
 
 fn kill(s: &Session) {
-    s.closed.store(true, Ordering::SeqCst);
+    {
+        // Con `emit` tomado: no hay evento en vuelo y los siguientes se descartan.
+        let _turn = lock(&s.gate.emit);
+        s.gate.closed.store(true, Ordering::SeqCst);
+    }
     // Cierra el job: Windows mata el árbol entero (hijo y nietos).
     #[cfg(windows)]
     drop(lock(&s.job).take());
@@ -468,6 +572,23 @@ mod tests {
         let tx = Mutex::new(tx);
         let id = m
             .open(24, 80, move |ev| lock(&tx).send(ev).is_ok())
+            .expect("abrir");
+        (id, rx)
+    }
+
+    /// Como `open_with_channel`, pero con un consumidor lento: cada bloque de
+    /// datos tarda en entregarse (simula un front ocupado). El lector queda
+    /// muy detrás del programa, que termina mucho antes.
+    fn open_lento(m: &PtyManager) -> (String, mpsc::Receiver<PtyEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let id = m
+            .open(24, 80, move |ev| {
+                if matches!(ev, PtyEvent::Data { .. }) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                lock(&tx).send(ev).is_ok()
+            })
             .expect("abrir");
         (id, rx)
     }
@@ -680,10 +801,20 @@ mod tests {
     fn tope_de_escritura_en_el_limite() {
         let m = PtyManager::default();
         let (id, _rx) = open_with_channel(&m);
+        let exceso = "texto demasiado largo";
         assert!(m.write(&id, &"a".repeat(MAX_WRITE_BYTES)).is_ok());
-        assert!(m.write(&id, &"a".repeat(MAX_WRITE_BYTES + 1)).is_err());
-        // Fuera de tope falla aunque el id no exista, sin tocar nada.
-        assert!(m.write("nope", &"a".repeat(MAX_WRITE_BYTES + 1)).is_err());
+        assert_eq!(
+            m.write(&id, &"a".repeat(MAX_WRITE_BYTES + 1)).unwrap_err(),
+            exceso
+        );
+        // Fuera de tope falla por el tope aunque el id no exista, sin tocar nada.
+        assert_eq!(
+            m.write("nope", &"a".repeat(MAX_WRITE_BYTES + 1))
+                .unwrap_err(),
+            exceso
+        );
+        // Dentro del tope, un id inexistente falla por otra causa.
+        assert_eq!(m.write("nope", "x").unwrap_err(), "terminal inexistente");
         m.close(&id).unwrap();
     }
 
@@ -701,10 +832,13 @@ mod tests {
     fn close_concurrente_con_write() {
         let m = Arc::new(PtyManager::default());
         let (id, _rx) = open_with_channel(&m);
+        // 4 escritores + el que cierra arrancan juntos.
+        let barrier = Arc::new(std::sync::Barrier::new(5));
         let writers: Vec<_> = (0..4)
             .map(|_| {
-                let (m, id) = (m.clone(), id.clone());
+                let (m, id, b) = (m.clone(), id.clone(), barrier.clone());
                 std::thread::spawn(move || {
+                    b.wait();
                     for _ in 0..50 {
                         let _ = m.write(&id, "x");
                     }
@@ -712,8 +846,11 @@ mod tests {
             })
             .collect();
         let closer = {
-            let (m, id) = (m.clone(), id.clone());
-            std::thread::spawn(move || m.close(&id))
+            let (m, id, b) = (m.clone(), id.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                b.wait();
+                m.close(&id)
+            })
         };
         for w in writers {
             w.join().expect("write sin pánico");
@@ -830,17 +967,160 @@ mod tests {
         m.close(&id).unwrap();
     }
 
-    #[test]
-    fn cerrar_no_avisa_salida() {
-        let m = PtyManager::default();
-        let (id, rx) = open_with_channel(&m);
-        m.close(&id).unwrap();
-        let until = Instant::now() + Duration::from_millis(600);
-        while Instant::now() < until {
-            if let Ok(PtyEvent::Exit { .. }) = rx.recv_timeout(Duration::from_millis(100)) {
-                panic!("Exit tras close");
-            }
+    /// Espera (con tope) a que el canal se desconecte; falla si llega algo.
+    fn assert_sin_mas_eventos(rx: &mpsc::Receiver<PtyEvent>) {
+        // Desconectado (lo normal) o tope de 5 s: ambos son "sin más eventos".
+        if let Ok(ev) = rx.recv_timeout(Duration::from_secs(5)) {
+            panic!("evento inesperado: {ev:?}");
         }
+    }
+
+    #[test]
+    fn nada_llega_despues_de_close() {
+        let m = PtyManager::default();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let cerrado = Arc::new(AtomicBool::new(false));
+        let violacion = Arc::new(AtomicBool::new(false));
+        let (c, v) = (cerrado.clone(), violacion.clone());
+        let id = m
+            .open(24, 80, move |ev| {
+                // Cualquier evento con la sesión ya cerrada es una falla.
+                if c.load(Ordering::SeqCst) {
+                    v.store(true, Ordering::SeqCst);
+                }
+                lock(&tx).send(ev).is_ok()
+            })
+            .unwrap();
+        m.write(&id, "for /l %i in (1,1,200000) do @echo xxxxxxxx\r\n")
+            .unwrap();
+        let (out, code) = pump(&m, &id, &rx, |o| o.contains("xxxxxxxx"));
+        assert!(code.is_none() && out.contains("xxxxxxxx"), "{out:?}");
+        m.close(&id).unwrap();
+        // `close` garantiza que nada se emite después de volver.
+        cerrado.store(true, Ordering::SeqCst);
+        // Espera a que terminen los hilos (el canal se desconecta) para dar
+        // chance a un evento tardío.
+        while rx.recv_timeout(Duration::from_secs(5)).is_ok() {}
+        assert!(!violacion.load(Ordering::SeqCst), "evento tras close");
+    }
+
+    #[test]
+    fn flush_de_un_caracter_cortado_en_eof_da_un_solo_reemplazo() {
+        let e = "😀".as_bytes();
+        for n in 1..4 {
+            assert_eq!(flush_pending(&e[..n]), "\u{FFFD}", "{n} bytes");
+        }
+        assert_eq!(flush_pending(&[]), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn close_all_on_exit_vuelve_con_un_callback_trabado_y_mata_el_arbol() {
+        let m = Arc::new(PtyManager::default());
+        let (entro_tx, entro_rx) = mpsc::channel::<()>();
+        let entro_tx = Mutex::new(entro_tx);
+        let (suelta_tx, suelta_rx) = mpsc::channel::<()>();
+        let suelta_rx = Mutex::new(suelta_rx);
+        let id = m
+            .open(24, 80, move |ev| {
+                if matches!(ev, PtyEvent::Data { .. }) {
+                    let _ = lock(&entro_tx).send(());
+                    let _ = lock(&suelta_rx).recv_timeout(Duration::from_secs(10));
+                }
+                true
+            })
+            .unwrap();
+        let s = m.get(&id).unwrap();
+        entro_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("el callback no se ejecutó");
+        // Un nieto en el job (se escribe sin pasar por la compuerta).
+        m.write(&id, "\x1b[1;1R").unwrap();
+        m.write(&id, "start /b ping -n 30 127.0.0.1 >nul\r\n")
+            .unwrap();
+        let hijo = lock(&s.child).process_id().unwrap();
+        let mut nietos = Vec::new();
+        assert!(job::wait_until(|| {
+            let pids = lock(&s.job).as_ref().unwrap().process_ids().unwrap();
+            nietos = pids.into_iter().filter(|p| *p != hijo).collect();
+            !nietos.is_empty()
+        }));
+        let (fin_tx, fin_rx) = mpsc::channel();
+        let m2 = m.clone();
+        std::thread::spawn(move || {
+            m2.close_all_on_exit();
+            let _ = fin_tx.send(());
+        });
+        let volvio = fin_rx.recv_timeout(Duration::from_secs(3)).is_ok();
+        let _ = suelta_tx.send(());
+        assert!(volvio, "close_all_on_exit quedó esperando al callback");
+        assert!(m.lock().is_empty());
+        for p in nietos.iter().chain([&hijo]) {
+            assert!(job::wait_until(|| !job::process_alive(*p)), "{p} vivo");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn close_all_detached_vuelve_aunque_un_callback_este_trabado() {
+        let m = Arc::new(PtyManager::default());
+        let (entro_tx, entro_rx) = mpsc::channel::<()>();
+        let entro_tx = Mutex::new(entro_tx);
+        let (suelta_tx, suelta_rx) = mpsc::channel::<()>();
+        let suelta_rx = Mutex::new(suelta_rx);
+        let id = m
+            .open(24, 80, move |ev| {
+                if matches!(ev, PtyEvent::Data { .. }) {
+                    // Avisa que entró (con la compuerta tomada) y se traba.
+                    let _ = lock(&entro_tx).send(());
+                    let _ = lock(&suelta_rx).recv_timeout(Duration::from_secs(10));
+                }
+                true
+            })
+            .unwrap();
+        let s = m.get(&id).unwrap();
+        entro_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("el callback no se ejecutó");
+        // Desde otro hilo, con tope: si `close_all_detached` esperara a la
+        // compuerta, nunca vuelve.
+        let (fin_tx, fin_rx) = mpsc::channel();
+        let m2 = m.clone();
+        std::thread::spawn(move || {
+            m2.close_all_detached();
+            let _ = fin_tx.send(());
+        });
+        let volvio = fin_rx.recv_timeout(Duration::from_secs(3)).is_ok();
+        let _ = suelta_tx.send(()); // libera el callback pase lo que pase
+        assert!(volvio, "close_all_detached quedó esperando al callback");
+        assert!(m.lock().is_empty());
+        assert!(job::wait_until(|| lock(&s.child)
+            .try_wait()
+            .unwrap()
+            .is_some()));
+    }
+
+    #[test]
+    fn exit_llega_despues_de_toda_la_data_y_sin_esperas() {
+        let m = PtyManager::default();
+        let (id, rx) = open_lento(&m);
+        // 62674 solo aparece si el shell evaluó la cuenta (el eco dice 31337*2).
+        m.write(
+            &id,
+            "for /l %i in (1,1,1500) do @echo relleno_%i\r\nset /a 31337*2\r\nexit\r\n",
+        )
+        .unwrap();
+        let inicio = Instant::now();
+        let (out, code) = pump(&m, &id, &rx, |_| false);
+        assert_eq!(code, Some(0), "salida: {out:?}");
+        assert!(out.contains("relleno_1500"), "falta el relleno");
+        assert!(out.contains("62674"), "la data quedó después del exit");
+        // El EOF llegó de verdad: no se agotó la espera de seguridad.
+        assert!(inicio.elapsed() < EOF_TIMEOUT, "esperó al timeout");
+        // Y no llega nada después del Exit.
+        assert_sin_mas_eventos(&rx);
+        assert!(job::wait_until(|| m.lock().is_empty()));
     }
 
     #[test]

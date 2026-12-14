@@ -133,18 +133,22 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Anotaciones de la auditoría (pendientes):
   - Baja: `opens_concurrentes_nunca_superan_el_tope` es test de humo; sin el lock pasaría casi siempre (la ventana chequeo→`fetch_add` es de ns). Si se quiere determinista, hook de pausa solo para tests.
   - Baja: el cierre por "send falló" casi solo se activa al cerrar la app; la protección real ante F5 es `on_page_load` + la época.
+  - Baja (pasa a T1.9, front): aviso falso "No se pudo enviar/redimensionar" si un `write`/`resize` en vuelo llega después de que el vigilante cerró la sesión por exit; arreglo: no avisar si `terminado` ya es true.
+  - Baja (resuelta en T1.8): `close_session` por fin del programa debe ocurrir después de que el lector entregó toda la salida (EOF), no por tiempo.
 
 #### T1.8 Aviso de salida sin `sleep` y UTF-8 partido
 - Objetivo: orden garantizado (`data` siempre antes de `exit`, nada después de `close`) y decodificación correcta.
 - Archivos: `src-tauri/src/pty/mod.rs` (y `src-tauri/src/pty/utf8.rs` si conviene separar).
 - Detalle: el lector manda `Exit` al ver EOF, sin las esperas de 150/100 ms. Función pura `split_utf8(&[u8]) -> (String, Vec<u8>)` que devuelve el texto válido y los bytes de un carácter cortado al final; un byte inválido en el medio da un solo U+FFFD. Tests débiles de T1.3b: el tope de `write` contra una sesión real comparando el mensaje, `close_concurrente_con_write` con `Barrier`, sin ventanas atadas a `sleep`.
 - Tests: "ñ" partida entre dos bloques, `0xFF` en el medio, emoji de 4 bytes cortado en cada posición, bloque vacío; `exit` llega después de toda la `data`.
-- Estado: pendiente
+- Estado: hecho. El vigilante, al ver terminar al hijo, suelta el master (ClosePseudoConsole), espera el EOF del lector (canal que se desconecta cuando el lector termina; tope de seguridad 5 s), manda `Exit` y recién entonces cierra la sesión. `Gate` (`closed` + lock de emisión) garantiza que nada sale después de `close`. `split_utf8` en `pty/utf8.rs`. Tests débiles de T1.3b reforzados (mensaje exacto del tope, `Barrier`, sin ventanas con `sleep`). Arreglos de la auditoría: `close_all_detached` (kill en otro hilo) para `on_page_load` por el riesgo de deadlock con el hilo de UI (p. ej. `tauri/tracing`), `RunEvent::Exit` usa `close_all_on_exit` (suelta solo el job) y `close_all` sincrónico queda para Drop y tests; carácter cortado en EOF da un solo U+FFFD; el timeout sella la sesión con `Exit` en su turno; el master se suelta fuera de su lock; tests más estrictos. Segunda ronda: `close_all_on_exit` (suelta solo el job, sin compuerta ni espera) para `RunEvent::Exit`; el vigilante cierra la sesión también si `try_wait` da error.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: `nada_llega_despues_de_close` no vigila el intervalo entre que `close` vuelve y `cerrado.store(true)`; sirve para mutaciones gruesas del Gate.
 
 #### T1.9 Tests pendientes de la terminal (front)
 - Objetivo: cerrar las anotaciones Media/Baja de T1.4 que son del front.
 - Archivos: `src/features/terminal/usePty.ts`, `src/features/terminal/Terminal.test.tsx`.
-- Detalle: no tocar `programado` dentro de `ajustar` y cancelar siempre el frame en el cleanup; test del guard `if (!activo) return` (fuentes que cargan después de desmontar: sin `fit` ni `pty_resize`); mocks restaurados en `afterEach`; test de write encolado descartado tras `exit` o al desmontar; un solo aviso de error si un pegado de N trozos falla.
+- Detalle: no tocar `programado` dentro de `ajustar` y cancelar siempre el frame en el cleanup; test del guard `if (!activo) return` (fuentes que cargan después de desmontar: sin `fit` ni `pty_resize`); mocks restaurados en `afterEach`; test de write encolado descartado tras `exit` o al desmontar; un solo aviso de error si un pegado de N trozos falla. No avisar "No se pudo enviar/redimensionar" si `terminado` ya es true (write/resize en vuelo tras el cierre por exit; anotación Baja de T1.7).
 - Estado: pendiente
 
 ## Fase 2: proyecto, equipo y tarea
