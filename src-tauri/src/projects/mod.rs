@@ -5,6 +5,7 @@
 pub mod init;
 pub mod pick;
 mod recent;
+pub mod team;
 
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -44,6 +45,11 @@ pub enum ProjectError {
     GitError {
         message: String,
     },
+    /// El equipo no cumple las reglas; `reason` es un código fijo (nunca texto
+    /// del usuario).
+    InvalidTeam {
+        reason: team::TeamReason,
+    },
     Io {
         message: String,
     },
@@ -52,6 +58,10 @@ pub enum ProjectError {
 /// Serializa leer-modificar-escribir de `recent.json` (estado de Tauri).
 #[derive(Default)]
 pub struct RecentLock(Mutex<()>);
+
+/// Serializa leer-modificar-escribir de `teams.json` (estado de Tauri).
+#[derive(Default)]
+pub struct TeamLock(Mutex<()>);
 
 /// Valida la FORMA de la ruta sin tocar el disco: solo UTF-8, absoluta y con
 /// letra de unidad (`C:\` o `\\?\C:\`). Una ruta UNC (`\\srv\share`) haría que
@@ -197,7 +207,7 @@ pub fn validate(path: &str) -> Result<Project, ProjectError> {
         let err = String::from_utf8_lossy(&out.stderr);
         // La decisión no depende del texto de git (salvo el aviso de confianza,
         // que solo cambia el mensaje). Si `--git-dir` funciona, la carpeta está
-        // dentro de un repo (p. ej. `repo\.git`, `repo\.gitefs` o un repo bare,
+        // dentro de un repo (p. ej. `repo\.git`, `repo\.git\refs` o un repo bare,
         // que no tiene carpeta de trabajo): `not_root`, nunca `git init` ahí.
         // Sin `.git` y sin repo alrededor, no es un repo; con `.git` pero git
         // falla (roto, huérfano) es un error, tampoco `git init`.

@@ -203,15 +203,36 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: `TeamMember { id, name, model, role, color }`. Por defecto: Sonnet desarrolla (naranja) y Opus audita (azul). Modelo en lista cerrada; rol en enum; color de la paleta fija de `DESIGN.md`; nombre 1 a 24 caracteres.
 - Criterios de aceptación: CRUD de miembros persistido por proyecto.
 - Tests: modelo inválido, nombre vacío o largo, color fuera de paleta, dos "desarrolla" en la misma tarea rechazado.
-- Estado: pendiente
+- Decisiones de Danilo (2026-12-14):
+  - Cada agente tiene un **tipo** fijo (`desarrolla` | `audita`) que define permisos (el que audita siempre en modo plan) y un **rol** libre escrito por Danilo (ej. "escribe tests", "documenta"), que se le pasa como instrucción. El rol nunca decide permisos.
+  - Puede haber varios `desarrolla` (y varios `audita`) en el equipo: cada uno trabaja en tareas distintas. Por tarea: como máximo un `desarrolla` y un `audita`.
+  - Colores únicos dentro del equipo; eso deja el equipo en máximo 6 (la paleta).
+  - Tareas en paralelo: después de la fase 4 (ver T4.4).
+- Decisiones técnicas del orquestador: persistido en `teams.json` en la carpeta de datos de la app (nunca en el proyecto del cliente), por ruta canónica del proyecto; el front manda la ruta y Rust la re-valida con `validate`; guardado de la lista completa (ids creados por Rust); sin equipo guardado se devuelve el de por defecto (Sonnet desarrolla naranja, Opus audita azul) sin escribir; nombres únicos sin distinguir mayúsculas; mínimo un miembro.
+- Estado: hecho. `team.rs`: `TeamMember { id, name, model, kind, role, color }` (enums cerrados `Model`, `Kind`, `Color` con la paleta como hex), `load`/`save` por ruta canónica, `team_get`/`team_save` (re-validan con `validate`), `pick_for_task` para T2.4, `ProjectError::InvalidTeam { reason }` con códigos fijos (`empty`, `too_many`, `name`, `name_duplicate`, `role`, `color_duplicate`, `unknown_id`, `id_duplicate`). Reglas: 1 a 6 miembros, nombre 1 a 24 y rol 0 a 60 caracteres sin control, nombres y colores únicos. Formato de `teams.json` v1: `{ "version": 1, "teams": [ { "path": "<ruta canónica>", "next_id": 3, "members": [ { "id", "name", "model", "kind", "role", "color" } ] } ] }`. `next_id` nunca baja (ids `a<n>` no se reutilizan; el default arranca en 3). Lectura tolerante: cada entrada se lee por separado, una ilegible se ve como default y se conserva al guardar otro proyecto; si el archivo entero no se puede leer, `team_save` da `Io` y no lo pisa. Nombre y rol rechazan también caracteres invisibles y separadores Unicode. Escritura atómica compartida con `recent.rs` (`atomic_write`) y `TeamLock`.
+- Auditoría: 7eaf137 aprobada con anotaciones; las Media (archivo que borraba todos los equipos, ids reutilizados, invisibles) y dos Baja se arreglaron por amend (5faeddf, re-auditado: aprobado con anotaciones). 26e6c34 quita un CR suelto en un comentario de `validate`.
+- Anotaciones de la auditoría (pendientes):
+  - Media (antes de usar `role` en T2.4): `is_invisible` no frena los caracteres de etiqueta U+E0000..=U+E007F ("ASCII smuggling": texto invisible que el modelo sí lee), U+061C, U+180E, U+206A..=U+206F, U+FFF9..=U+FFFB ni los selectores de variación U+FE00..=U+FE0F y U+E0100..=U+E01EF. Sumarlos con test.
+  - Baja (T2.3): si `teams.json` queda ilegible, `team_get` muestra el default y todo `team_save` da `Io` hasta borrar el archivo a mano; la pantalla debe mostrar el error claro. Opcional: renombrar a `teams.json.bad` cuando el contenido no se puede interpretar.
+  - Baja (T2.4): si la entrada de una ruta queda inválida y se guarda esa ruta, se parte del default con `next_id` 3 y se pueden repetir ids viejos; tomar el `next_id` más alto legible de esa ruta.
+  - Baja: falta un test de "entrada inválida de la misma ruta, se guarda esa ruta, queda una sola entrada".
+  - Baja: normalización NFC de nombres (ñ compuesta vs descompuesta) requiere el crate `unicode-normalization`; no se suma sin preguntar.
+  - Baja: tamaño, `team.rs` quedó en unas 400 líneas de producción (regla ~300).
 
 ### T2.3 Panel de equipo y edición
 - Objetivo: ver y editar el equipo como en el prototipo.
 - Archivos: `src/features/team/TeamPanel.tsx`, `src/features/team/EditMemberDialog.tsx`.
-- Detalle: agregar, editar (nombre, modelo, rol, color) y quitar. Nombres siempre como texto (nada de HTML).
+- Detalle: agregar, editar (nombre, modelo, tipo, rol libre, color) y quitar. Nombres y roles siempre como texto (nada de HTML). Colores ya usados por otro agente no se ofrecen; con 6 agentes no se puede agregar.
 - Criterios de aceptación: los cambios se guardan y sobreviven a reiniciar.
 - Tests: guardar, cancelar, quitar el último miembro bloqueado.
-- Estado: pendiente
+- Estado: hecho. `teamApi.ts` (cliente tipado, paleta, mensajes fijos por `kind` y `reason`), `TeamPanel.tsx` (riel con `key` por proyecto: lo que llega tarde del anterior se descarta; guarda siempre la lista completa y muestra lo que devuelve Rust) y `EditMemberDialog.tsx` (rol dialog, foco, Escape, trampa de Tab, colores libres como radios). Quitar el último agente y agregar con 6 están bloqueados. Sin confirmación al quitar (pendiente de decidir). "Nueva tarea" sigue deshabilitado (T2.5).
+- Auditoría: 922500d requirió cambios (se podía guardar antes de que llegara `team_get` y Rust reemplazaba el equipo entero; foco que se escapaba del modal hacia la terminal). Arreglos en eb2e92d (`members` en `null` hasta cargar, Escape/Tab escuchados en `document`, largos medidos como Rust, mensajes de git propios, foco tras quitar): re-auditado, aprobado con anotaciones.
+- Prueba visual (2026-12-14): build de producción con `invoke` simulado, 1920 y 390. A 390 el riel se rompía (tarjetas aplastadas sin nombre); arreglado en 8e625b0 (fila de agentes a todo el ancho con scroll propio y botones debajo). Sin scroll horizontal de la página.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: en desarrollo, `StrictMode` lanza dos `team_get` y el segundo, si llega después de un guardado, pisa la pantalla. No pasa en producción. Arreglo: flag `activo` local en el efecto.
+  - Baja: el clic en el fondo del diálogo probablemente deja el foco en `body` en WebView2 (falta `e.preventDefault()` en el `mousedown`); Tab y Escape igual funcionan.
+  - Baja: tras un error al guardar con Enter, el foco queda en la caja del diálogo y no en el campo de nombre.
+  - Baja: tamaño, unas 450 líneas de TS de producción y 190 de CSS en 3 archivos (regla ~300).
 
 ### T2.4 Lanzar la tarea (Rust)
 - Objetivo: arrancar el agente que desarrolla en su worktree.
@@ -271,6 +292,11 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
+- Estado: pendiente
+
+### T4.4 Tareas en paralelo
+- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).
+- Detalle: a definir al cerrar la fase 4 (lista de tareas activas, terminales por tarea, cambiar de tarea en el centro). Probablemente se parte en varias.
 - Estado: pendiente
 
 ## Fase 5: auditoría

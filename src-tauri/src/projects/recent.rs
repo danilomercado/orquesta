@@ -99,14 +99,18 @@ fn write(dir: &Path, list: &[Entry]) -> Result<(), String> {
         projects: list.to_vec(),
     };
     let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    let guardar = || -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(json.as_bytes())?;
-        f.sync_all()
-    };
-    guardar().map_err(|e| format!("no se pudo guardar recientes: {e}"))?;
-    std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| format!("no se pudo guardar recientes: {e}"))
+    atomic_write(dir, FILE, &json).map_err(|e| format!("no se pudo guardar recientes: {e}"))
+}
+
+/// Escribe `dir/file` de forma atómica (tmp + `sync_all` + rename). Compartido
+/// con `team.rs`. La carpeta debe existir.
+pub(super) fn atomic_write(dir: &Path, file: &str, json: &str) -> std::io::Result<()> {
+    let tmp = dir.join(format!("{file}.tmp"));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(json.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join(file))
 }
 
 #[cfg(test)]

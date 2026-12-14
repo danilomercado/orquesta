@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import "./App.css";
+import { TeamPanel } from "./features/team/TeamPanel";
 import { Terminal } from "./features/terminal/Terminal";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import { projectOpen, projectRecent, type Project } from "./features/projects/projectsApi";
@@ -89,22 +90,7 @@ function App() {
       )}
 
       <div className="body">
-        <aside className="rail" aria-label="Equipo">
-          <div className="sec">Equipo</div>
-          <div className="agents">
-            <div className="empty">
-              <b>Sin agentes.</b>Abrí un proyecto para armar el equipo.
-            </div>
-          </div>
-          <div className="railbtns">
-            <button type="button" className="btn ghost" disabled>
-              Agregar agente
-            </button>
-            <button type="button" className="btn pri" disabled>
-              Nueva tarea
-            </button>
-          </div>
-        </aside>
+        <TeamPanel project={project} />
 
         {project === null ? (
           <main className="center vacio">
