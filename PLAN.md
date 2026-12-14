@@ -165,19 +165,37 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/projects/mod.rs`, `src-tauri/src/projects/recent.rs`, registro en `lib.rs`.
 - Detalle: comando que recibe una ruta, la canonicaliza y exige repo git con al menos un commit (`git rev-parse`). Recientes en JSON en la carpeta de datos de la app (formato con `version`), máx. 10, sin duplicados, los que ya no existen se descartan al leer.
 - Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido, JSON corrupto, duplicados, tope.
-- Estado: pendiente
+- Estado: hecho. Comandos `project_open(path) -> Project {path, name}` y `project_recent()`; error `ProjectError` etiquetado por `kind` (`not_found`, `not_dir`, `no_repo`, `no_commits`, `git_missing`, `unsupported`, `not_root`, `worktree`, `git_error{message}`, `io{message}`). Decisiones de Danilo (2026-12-14): se rechaza la carpeta que no es la raíz del repo (`not_root`, sin devolver la ruta del padre) y los worktrees enlazados (`worktree`). Exige HEAD. Forma de ruta validada ANTES de tocar el disco: solo UTF-8 absoluta con letra de unidad (`C:\` o `\\?\C:\`); UNC (`\\srv\x`), `\\.\pipe`, relativas y no UTF-8 son `unsupported` (evita SMB/NTLM); el mismo filtro se aplica a `recent.json` al leer. `no_repo` = git falla y no hay `.git` en la carpeta (no depende del idioma); con `.git` roto es `git_error`. Un solo constructor de git: sin variables `GIT_*` heredadas, `core.fsmonitor=false`, `core.hooksPath=NUL`. Si guardar recientes falla, `project_open` igual devuelve el proyecto. Arreglos de la auditoría aplicados. Primer formato persistido: `recent.json` en la carpeta de datos, `{ "version": 1, "projects": [ { "path", "opened_at" (segundos Unix) } ] }`; máx. 10, sin duplicados sin distinguir mayúsculas (también al leer), escritura atómica (`.tmp` + `sync_all` + rename), corrupto o versión desconocida = lista vacía.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: git sin timeout (un `.git` con gitdir UNC o include UNC puede colgar git y filtrar NTLM a ese host; inherente a correr git sobre repos ajenos). A futuro: timeout con wait+kill al crear `src-tauri/src/git/`.
+  - Baja (resuelta en T2.1b): `core.hooksPath=NUL` en Windows era una ruta relativa; ahora las lecturas no lo setean y `commit` usa una carpeta vacía absoluta (`<app_data>\empty-hooks`).
+  - Baja: un symlink de directorio a una UNC elegido a mano hace que `canonicalize` abra SMB; mismo caso que una unidad de red mapeada.
+  - Baja: un repo normal con `core.bare=true` o `core.worktree` inválido en su config da `not_root` aunque se eligió la raíz; mensaje confuso pero seguro (nunca ofrece git init).
+  - Nota: T2.1a quedó en ~350 líneas de producción por los arreglos de la auditoría.
 
 #### T2.1b Inicializar repo con confirmación (Rust)
-- Archivos: `src-tauri/src/projects/init.rs`.
+- Archivos: `src-tauri/src/projects/init.rs` (+ registro en `lib.rs`, mínimo en `projects/mod.rs`).
 - Detalle: si la carpeta no es repo o no tiene commits, comando aparte `git init` + commit inicial vacío (`--allow-empty`), solo sobre una ruta ya validada y con confirmación explícita en la UI.
 - Tests: carpeta sin git queda con un commit; repo con commits rechazado; ruta no validada rechazada.
-- Estado: pendiente
+- Estado: hecho. `project_init(path) -> Project`: re-valida con `validate`; solo actúa con `no_repo` (`git init` + commit) o `no_commits` (solo commit); válido = `already_initialized`; otro error se devuelve tal cual sin tocar nada. El commit inicial NO usa `git commit` (en un `.git` ajeno ejecutaría la firma `gpg.program` de la config local, filtros `clean` de `.gitattributes` al refrescar el índice, incluiría lo que hubiera en el índice y podría lanzar gc) sino plumbing: `hash-object -w -t tree --stdin` (árbol vacío), `commit-tree --no-gpg-sign -m "Commit inicial"` y `update-ref HEAD <sha> ""` (valor viejo vacío = solo crea; si falla y HEAD ya existe, `already_initialized`). El commit inicial NO se firma: decisión técnica por seguridad (commit vacío en un repo potencialmente ajeno). Identidad ANTES de tocar nada: `git var GIT_COMMITTER_IDENT` y `GIT_AUTHOR_IDENT` (código de salida, no texto); sin ella = `git_identity` y no queda `.git` creado; las variables `GIT_AUTHOR_*`/`GIT_COMMITTER_*` del entorno se ignoran (`git_command` las quita): la identidad debe estar en la config. Hooks: los tres comandos corren con `-c core.hooksPath=<app_data>\empty-hooks` (carpeta vacía creada por la app, verificada vacía con `read_dir`, pasada por parámetro; si no = `io`). Rama por defecto de la config del usuario. Se agrega a recientes como `project_open`.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: la identidad del commit inicial puede venir de la config local del repo ajeno (user.name/email definidos ahí); es lo mismo que haría `git commit` y el commit es vacío. Si se quiere forzar la de Danilo: leer `git config --global` y pasarla con `-c`.
+  - Baja: `objects/info/alternates` apuntando a una UNC hace que `hash-object -w` toque SMB (NTLM); mismo caso que la anotación de timeout/UNC de T2.1a.
+  - Baja: la verificación de `hooks_dir` vacía es TOCTOU; requiere un atacante local con escritura en app_data.
 
 #### T2.1c Pantalla "Abrir proyecto"
 - Archivos: `src/features/projects/OpenProject.tsx` (+ test).
 - Detalle: botón que abre el diálogo nativo, lista de recientes, mensaje claro si falla y confirmación para `git init`.
 - Tests: error mostrado como texto, confirmación cancelable, reciente que abre.
-- Estado: pendiente
+- Decisión de Danilo (2026-12-14): el selector se abre desde Rust (`project_pick() -> Option<String>` en `src-tauri/src/projects/pick.rs`, opciones fijas: solo carpetas, una, título fijo, sin carpeta inicial), sin permisos de `dialog` en el front. Motivo: con `dialog:allow-open` el front controla `defaultPath` y un front comprometido podría abrir el selector en una UNC (hash NTLM aunque se cancele), y el comando `open` del plugin agrega la carpeta a los scopes de asset/fs. Por eso NO hay paquete npm `@tauri-apps/plugin-dialog` y la capability queda en `core:default`. Archivos reales de la parte Rust: `Cargo.toml` (crate `tauri-plugin-dialog =2.9.0`), `lib.rs` (`.plugin(...)` y registro del comando), `capabilities/default.json` (sin cambios de permisos), `projects/pick.rs`. `project_pick` no valida: el front pasa la ruta a `project_open`.
+- Anotación Baja: si algún día se activa el asset protocol o se registra `tauri-plugin-fs`, revisar los scopes. Hoy `tauri-plugin-fs` entra solo como dependencia transitiva del plugin de diálogo y no se registra.
+- Estado: hecho. `projectsApi.ts` (cliente tipado de `project_pick/open/recent/init`), `OpenProject.tsx` (hook `useOpenFlow`, estado vacío `OpenProject`, `ProjectMenu` en la barra y `OpenStatus`), montaje en `App.tsx`/`App.css`. Estado con `useState` en App. Sin proyecto el centro es el estado vacío (botón y recientes); con proyecto, terminal como antes y menú en la barra. Al iniciar reabre el último reciente con `project_open`; si falla, sin proyecto y sin error. Mensajes fijos por `kind`, como texto (el `message` de git_error/io nunca se muestra). Botones deshabilitados mientras hay una operación en curso.
+- Prueba visual (2026-12-14): build de producción en el navegador con `invoke` simulado, 1920 y 390: estado vacío con recientes, confirmación de `git init`, error, proyecto abierto y menú de la barra; sin scroll horizontal. Ajustes en `T2.1c: ajustes de la prueba visual` (menú dentro del ancho a 390, chevron ▾). Falta la prueba en la app real (selector nativo modal).
+- Anotación de la prueba visual (pendiente, fuera de este lote): a 390 el panel de Auditoría del layout vertical (T1.2c) queda muy angosto y corta los textos.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: en T2.4 la terminal debe reiniciarse al cambiar de proyecto (`key={project.path}` o cerrar/abrir la sesión) y verificar que el desmontaje cierre el PTY.
+  - Baja: el banner de error no se puede cerrar (queda hasta la próxima acción).
+  - Baja: tamaño de la tarea, unas 330 líneas de TS y 136 de CSS en 5 archivos de producción.
 
 ### T2.2 Equipo por proyecto (Rust)
 - Objetivo: guardar y validar el equipo.

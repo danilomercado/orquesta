@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod projects;
 mod pty;
 
 /// Nombre de la app, expuesto al front.
@@ -11,7 +12,10 @@ fn app_name() -> &'static str {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(pty::PtyManager::default()))
+        .manage(projects::RecentLock::default())
+        .manage(projects::pick::PickBusy::default())
         // Hoy hay una sola ventana: se cierran todas las terminales. Con más
         // webviews habría que cerrar solo las de `webview.label()`. Esto corre en el
         // hilo de UI: no puede esperar a la compuerta de eventos (ver `emit`).
@@ -27,7 +31,11 @@ pub fn run() {
             pty::pty_open,
             pty::pty_write,
             pty::pty_resize,
-            pty::pty_close
+            pty::pty_close,
+            projects::project_open,
+            projects::project_recent,
+            projects::init::project_init,
+            projects::pick::project_pick
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

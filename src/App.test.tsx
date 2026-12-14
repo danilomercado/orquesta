@@ -1,6 +1,28 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App, { esVertical } from "./App";
+
+const api = vi.hoisted(() => ({
+  projectPick: vi.fn(),
+  projectOpen: vi.fn(),
+  projectInit: vi.fn(),
+  projectRecent: vi.fn(),
+}));
+vi.mock("./features/projects/projectsApi", async (orig) => ({
+  ...(await orig<typeof import("./features/projects/projectsApi")>()),
+  ...api,
+}));
+
+const P = { path: String.raw`C:\proy\demo`, name: "demo" };
+
+/** App con proyecto reabierto al iniciar (es lo que muestra las cuatro zonas). */
+async function renderConProyecto() {
+  api.projectRecent.mockResolvedValue([P]);
+  api.projectOpen.mockResolvedValue(P);
+  const r = render(<App />);
+  await screen.findByRole("button", { name: "demo" });
+  return r;
+}
 
 vi.mock("./features/terminal/Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
 
@@ -9,11 +31,15 @@ function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: alto });
 }
 
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.projectRecent.mockResolvedValue([]);
+});
 afterEach(cleanup);
 
 describe("App (layout vacío)", () => {
-  it("muestra la marca y las cuatro zonas", () => {
-    render(<App />);
+  it("muestra la marca y las cuatro zonas", async () => {
+    await renderConProyecto();
     expect(screen.getByText("Orquesta")).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Equipo" })).toBeTruthy();
     expect(screen.getByRole("main")).toBeTruthy();
@@ -21,24 +47,72 @@ describe("App (layout vacío)", () => {
     expect(screen.getByRole("region", { name: "Terminales" })).toBeTruthy();
   });
 
-  it("muestra los tres tramos del progreso", () => {
-    render(<App />);
+  it("muestra los tres tramos del progreso", async () => {
+    await renderConProyecto();
     const steps = within(screen.getByLabelText("Progreso"));
     for (const step of ["Desarrollo", "Auditoría", "Tu revisión"]) {
       expect(steps.getByText(step)).toBeTruthy();
     }
   });
 
-  it("sin proyecto, ninguna acción está habilitada", () => {
+  it("sin proyecto, solo se puede abrir uno: el resto está deshabilitado", async () => {
     render(<App />);
+    expect(screen.getByText("Sin proyecto")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Abrir carpeta…" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Terminales" })).toBeNull();
     for (const name of ["Agregar agente", "Nueva tarea", "Descartar worktree", "Aplicar a main"]) {
       expect(screen.getByRole("button", { name }).hasAttribute("disabled"), name).toBe(true);
     }
   });
 
-  it("no muestra datos sintéticos del prototipo", () => {
-    render(<App />);
+  it("no muestra datos sintéticos del prototipo", async () => {
+    await renderConProyecto();
     expect(screen.queryByText(/JWT|gigot/i)).toBeNull();
+  });
+});
+
+describe("reapertura al iniciar", () => {
+  it("reabre el último reciente y muestra su nombre y la terminal", async () => {
+    await renderConProyecto();
+    expect(api.projectOpen).toHaveBeenCalledWith(P.path);
+    expect(screen.getByTestId("terminal")).toBeTruthy();
+  });
+
+  it("si project_open falla, queda sin proyecto y sin error", async () => {
+    api.projectRecent.mockResolvedValue([P]);
+    api.projectOpen.mockRejectedValue({ kind: "not_found" });
+    render(<App />);
+    await waitFor(() => expect(api.projectOpen).toHaveBeenCalled());
+    expect(screen.getByText("Sin proyecto")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Abrir carpeta…" })).toBeTruthy();
+  });
+
+  it("si project_recent falla, arranca sin proyecto", async () => {
+    api.projectRecent.mockRejectedValue({ kind: "io" });
+    render(<App />);
+    await waitFor(() => expect(api.projectRecent).toHaveBeenCalled());
+    expect(screen.getByText("Sin proyecto")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("reapertura vs elección del usuario", () => {
+  it("si el usuario abre B mientras project_open(A) está pendiente, queda B", async () => {
+    const B = { path: String.raw`C:\proy\otro`, name: "otro" };
+    let resolverA!: (p: typeof P) => void;
+    api.projectRecent.mockResolvedValue([P]);
+    api.projectOpen.mockImplementation((path: string) =>
+      path === P.path ? new Promise((r) => (resolverA = r)) : Promise.resolve(B),
+    );
+    api.projectPick.mockResolvedValue(B.path);
+    render(<App />);
+    await waitFor(() => expect(api.projectOpen).toHaveBeenCalledWith(P.path));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await screen.findByRole("button", { name: "otro" });
+    await act(async () => resolverA(P));
+    expect(screen.getByRole("button", { name: "otro" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "demo" })).toBeNull();
   });
 });
 

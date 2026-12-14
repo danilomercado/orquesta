@@ -11,7 +11,7 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr√
 - Versiones (fijadas en T1.1, exactas, sin `^`; no subir mayores sin preguntar):
   - Herramientas: Node 24.22.3, npm 11.19.1, Rust 1.99.1 (`rust-toolchain.toml`).
   - Front: React 19.3.1, TypeScript 6.0.3, Vite 8.4.2, `@vitejs/plugin-react` 6.3.1, Vitest 5.1.2, jsdom 31.1.0, Testing Library (react 16.3.3, dom 10.4.2), ESLint 10.16.0, typescript-eslint 8.75.0, Prettier 3.10.2.
-  - Tauri: `@tauri-apps/api` y `@tauri-apps/cli` 2.13.0; crates `tauri` =2.13.0, `tauri-build` =2.8.0, `serde` =1.0.230, `serde_json` =1.0.157 (el resto lo fija `Cargo.lock`).
+  - Tauri: `@tauri-apps/api` y `@tauri-apps/cli` 2.13.0; crates `tauri` =2.13.0, `tauri-plugin-dialog` =2.9.0, `tauri-build` =2.8.0, `serde` =1.0.230, `serde_json` =1.0.157 (el resto lo fija `Cargo.lock`).
 
 ## Comandos
 - Instalar: `npm install`

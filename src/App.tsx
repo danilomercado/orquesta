@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./App.css";
 import { Terminal } from "./features/terminal/Terminal";
+import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
+import { projectOpen, projectRecent, type Project } from "./features/projects/projectsApi";
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
 
@@ -43,6 +45,33 @@ function useVertical(): boolean {
 
 function App() {
   const vertical = useVertical();
+  const [project, setProject] = useState<Project | null>(null);
+  const [recientes, setRecientes] = useState<Project[]>([]);
+
+  const alAbrir = useCallback((p: Project) => {
+    setProject(p);
+    projectRecent().then(setRecientes, () => {});
+  }, []);
+  const flow = useOpenFlow(alAbrir);
+
+  // Al iniciar: lista de recientes y reapertura del último si sigue siendo válido
+  // (project_open lo re-valida). Si falla, se arranca sin proyecto y sin error.
+  useEffect(() => {
+    let vivo = true;
+    projectRecent()
+      .then(async (lista) => {
+        if (!vivo) return;
+        setRecientes(lista);
+        if (lista.length === 0) return;
+        const p = await projectOpen(lista[0].path);
+        if (vivo) setProject((actual) => actual ?? p); // no pisar lo que el usuario ya abrió
+      })
+      .catch(() => {});
+    return () => {
+      vivo = false;
+    };
+  }, []);
+
   return (
     <div className={vertical ? "app portrait" : "app"} data-testid="app">
       <header className="titlebar">
@@ -50,8 +79,14 @@ function App() {
           <Mark />
           Orquesta
         </div>
-        <span className="crumb">Sin proyecto</span>
+        <ProjectMenu project={project} flow={flow} recientes={recientes} />
       </header>
+
+      {project !== null && (
+        <div className="open-banner">
+          <OpenStatus flow={flow} />
+        </div>
+      )}
 
       <div className="body">
         <aside className="rail" aria-label="Equipo">
@@ -71,34 +106,40 @@ function App() {
           </div>
         </aside>
 
-        <main className="center">
-          <section className="task" aria-label="Tarea">
-            <div>
-              <h1>Sin tarea</h1>
-              <p>Cuando arranques una tarea, el progreso aparece acá.</p>
-            </div>
-            <div className="steps" aria-label="Progreso">
-              {STEPS.map((step) => (
-                <div className="step" key={step}>
-                  <div className="bar" />
-                  <span>{step}</span>
-                </div>
-              ))}
-            </div>
-          </section>
+        {project === null ? (
+          <main className="center vacio">
+            <OpenProject flow={flow} recientes={recientes} />
+          </main>
+        ) : (
+          <main className="center">
+            <section className="task" aria-label="Tarea">
+              <div>
+                <h1>Sin tarea</h1>
+                <p>Cuando arranques una tarea, el progreso aparece acá.</p>
+              </div>
+              <div className="steps" aria-label="Progreso">
+                {STEPS.map((step) => (
+                  <div className="step" key={step}>
+                    <div className="bar" />
+                    <span>{step}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
 
-          <section className="review" aria-label="Cambios">
-            <nav className="files" aria-label="Archivos cambiados" />
-            <div className="diffwrap" />
-          </section>
+            <section className="review" aria-label="Cambios">
+              <nav className="files" aria-label="Archivos cambiados" />
+              <div className="diffwrap" />
+            </section>
 
-          <section className="term" aria-label="Terminales">
-            <div className="pane">
-              <Terminal />
-            </div>
-            <div className="pane" />
-          </section>
-        </main>
+            <section className="term" aria-label="Terminales">
+              <div className="pane">
+                <Terminal />
+              </div>
+              <div className="pane" />
+            </section>
+          </main>
+        )}
 
         <aside className="audit" aria-label="Auditoría">
           <h2>Auditoría</h2>
