@@ -189,7 +189,11 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Tests: error mostrado como texto, confirmación cancelable, reciente que abre.
 - Decisión de Danilo (2026-12-14): el selector se abre desde Rust (`project_pick() -> Option<String>` en `src-tauri/src/projects/pick.rs`, opciones fijas: solo carpetas, una, título fijo, sin carpeta inicial), sin permisos de `dialog` en el front. Motivo: con `dialog:allow-open` el front controla `defaultPath` y un front comprometido podría abrir el selector en una UNC (hash NTLM aunque se cancele), y el comando `open` del plugin agrega la carpeta a los scopes de asset/fs. Por eso NO hay paquete npm `@tauri-apps/plugin-dialog` y la capability queda en `core:default`. Archivos reales de la parte Rust: `Cargo.toml` (crate `tauri-plugin-dialog =2.9.0`), `lib.rs` (`.plugin(...)` y registro del comando), `capabilities/default.json` (sin cambios de permisos), `projects/pick.rs`. `project_pick` no valida: el front pasa la ruta a `project_open`.
 - Anotación Baja: si algún día se activa el asset protocol o se registra `tauri-plugin-fs`, revisar los scopes. Hoy `tauri-plugin-fs` entra solo como dependencia transitiva del plugin de diálogo y no se registra.
-- Estado: pendiente
+- Estado: hecho. `projectsApi.ts` (cliente tipado de `project_pick/open/recent/init`), `OpenProject.tsx` (hook `useOpenFlow`, estado vacío `OpenProject`, `ProjectMenu` en la barra y `OpenStatus`), montaje en `App.tsx`/`App.css`. Estado con `useState` en App. Sin proyecto el centro es el estado vacío (botón y recientes); con proyecto, terminal como antes y menú en la barra. Al iniciar reabre el último reciente con `project_open`; si falla, sin proyecto y sin error. Mensajes fijos por `kind`, como texto (el `message` de git_error/io nunca se muestra). Botones deshabilitados mientras hay una operación en curso.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: en T2.4 la terminal debe reiniciarse al cambiar de proyecto (`key={project.path}` o cerrar/abrir la sesión) y verificar que el desmontaje cierre el PTY.
+  - Baja: el banner de error no se puede cerrar (queda hasta la próxima acción).
+  - Baja: tamaño de la tarea, unas 330 líneas de TS y 136 de CSS en 5 archivos de producción.
 
 ### T2.2 Equipo por proyecto (Rust)
 - Objetivo: guardar y validar el equipo.

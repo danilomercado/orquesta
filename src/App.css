@@ -272,3 +272,139 @@ kbd {
 .xterm-host .xterm .xterm-viewport {
   background-color: var(--panel);
 }
+
+/* Abrir proyecto */
+.app {
+  position: relative;
+}
+.open-banner {
+  position: absolute;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: min(520px, calc(100% - 32px));
+}
+.open-banner .open-error {
+  padding: 8px 12px;
+  border: 1px solid var(--bad);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.center.vacio {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+.open-project {
+  width: min(520px, 100%);
+  padding: 24px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.open-project h1 {
+  margin: 0;
+  font: 700 22px var(--display);
+}
+.open-project p {
+  margin: 0;
+  color: var(--dim);
+}
+.open-error {
+  margin: 0;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+.open-confirm {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.open-confirm code {
+  font: 12px var(--mono);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.open-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.recents {
+  width: 100%;
+  margin-top: 8px;
+}
+.recents .sec {
+  padding-left: 0;
+}
+.recents ul,
+.menu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.recents li button,
+.menu button {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.recents li button:hover:not(:disabled),
+.menu button:hover:not(:disabled) {
+  background: var(--raised);
+}
+.recents li button:disabled,
+.menu button:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+.recents b,
+.menu b {
+  font-weight: 500;
+}
+.recents span,
+.menu span {
+  font: 12px var(--mono);
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.crumb-menu {
+  position: relative;
+  min-width: 0;
+}
+button.crumb {
+  background: none;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: min(420px, 90vw);
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
