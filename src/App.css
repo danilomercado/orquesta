@@ -227,18 +227,35 @@ kbd {
 .app.portrait .rail {
   border-right: 0;
   border-bottom: 1px solid var(--line);
-  flex-direction: row;
+  min-width: 0;
 }
 .app.portrait .rail > .sec {
   display: none;
 }
 .app.portrait .agents {
+  flex: none;
   flex-direction: row;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.app.portrait .agent {
+  flex: none;
+  min-width: 200px;
+  max-width: 280px;
+  border-top: 0;
+  border-right: 1px solid var(--line-soft);
+}
+.app.portrait .empty {
+  padding: 12px 16px;
 }
 .app.portrait .railbtns {
+  flex-direction: row;
   margin: 10px 14px;
   flex: none;
-  width: 200px;
+}
+.app.portrait .railbtns .btn {
+  flex: 1;
 }
 .app.portrait .center {
   grid-template-rows: auto minmax(0, 1fr) minmax(240px, 30%);
