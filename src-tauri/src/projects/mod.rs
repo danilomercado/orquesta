@@ -2,6 +2,7 @@
 //! menos un commit, no es un worktree enlazado) y llevar la lista de recientes.
 //! Nada de contenido de archivos.
 
+pub mod init;
 mod recent;
 
 use serde::Serialize;
@@ -35,6 +36,10 @@ pub enum ProjectError {
     NotRoot,
     /// Worktree enlazado (`git worktree add`): no se abre como proyecto.
     Worktree,
+    /// `project_init` sobre un proyecto que ya es válido.
+    AlreadyInitialized,
+    /// git no tiene `user.name`/`user.email` para hacer el commit inicial.
+    GitIdentity,
     GitError {
         message: String,
     },
@@ -106,10 +111,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// las nuestras: `LC_ALL=C` (mensajes en inglés) y `GIT_TERMINAL_PROMPT=0` (no
 /// pedir datos). La config global del usuario sí se lee.
 ///
-/// Se desactivan `fsmonitor` y, en la práctica, los hooks del repo ajeno (código
-/// que podría querer ejecutar). Ojo: `NUL` en `core.hooksPath` es una ruta
-/// relativa al worktree en Windows, no un dispositivo; hoy `rev-parse` no corre
-/// hooks. Al crear `git/` usar una carpeta vacía absoluta.
+/// Se desactiva `fsmonitor` (puede lanzar un proceso según la config del repo).
+/// Los comandos de lectura (`rev-parse`) no corren hooks. Los que sí pueden
+/// (`commit`) usan `init::write_git`, que además apunta `core.hooksPath` a una
+/// carpeta vacía.
 fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (k, _) in std::env::vars_os() {
@@ -119,7 +124,7 @@ fn git_command(dir: &Path) -> Command {
     }
     cmd.arg("-C")
         .arg(dir)
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL"])
+        .args(["-c", "core.fsmonitor=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
     #[cfg(windows)]
@@ -131,16 +136,18 @@ fn git_command(dir: &Path) -> Command {
     cmd
 }
 
+/// Lanza el comando y distingue "git no está instalado" del resto.
+fn run(cmd: &mut Command) -> Result<std::process::Output, ProjectError> {
+    cmd.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ProjectError::GitMissing,
+        _ => ProjectError::GitError {
+            message: "no se pudo ejecutar git".into(),
+        },
+    })
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, ProjectError> {
-    git_command(dir)
-        .args(args)
-        .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => ProjectError::GitMissing,
-            _ => ProjectError::GitError {
-                message: "no se pudo ejecutar git".into(),
-            },
-        })
+    run(git_command(dir).args(args))
 }
 
 fn git_error(message: &str) -> ProjectError {
@@ -255,12 +262,16 @@ fn now_secs() -> u64 {
 /// para probarlo con una carpeta de datos temporal.
 fn open_in(data_dir: &Path, lock: &RecentLock, path: &str) -> Result<Project, ProjectError> {
     let project = validate(path)?;
+    remember(data_dir, lock, &project);
+    Ok(project)
+}
+
+fn remember(data_dir: &Path, lock: &RecentLock, project: &Project) {
     let _g = lock.0.lock().unwrap_or_else(|e| e.into_inner());
     // Si no se puede guardar recientes se ignora el error a propósito: el
     // proyecto es válido y abrirlo es lo que pidió el usuario; la lista de
     // recientes es una comodidad (y no hay log donde dejar el motivo sin rutas).
     let _ = recent::add(data_dir, &project.path, now_secs());
-    Ok(project)
 }
 
 fn recent_in(data_dir: &Path, lock: &RecentLock) -> Vec<Project> {
@@ -614,6 +625,8 @@ C:/a/.git
             (ProjectError::Unsupported, "unsupported"),
             (ProjectError::NotRoot, "not_root"),
             (ProjectError::Worktree, "worktree"),
+            (ProjectError::AlreadyInitialized, "already_initialized"),
+            (ProjectError::GitIdentity, "git_identity"),
         ];
         for (e, kind) in simples {
             let v = serde_json::to_value(e).unwrap();

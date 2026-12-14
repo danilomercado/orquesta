@@ -31,7 +31,8 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_close,
             projects::project_open,
-            projects::project_recent
+            projects::project_recent,
+            projects::init::project_init
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
