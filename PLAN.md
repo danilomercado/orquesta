@@ -149,7 +149,9 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Objetivo: cerrar las anotaciones Media/Baja de T1.4 que son del front.
 - Archivos: `src/features/terminal/usePty.ts`, `src/features/terminal/Terminal.test.tsx`.
 - Detalle: no tocar `programado` dentro de `ajustar` y cancelar siempre el frame en el cleanup; test del guard `if (!activo) return` (fuentes que cargan después de desmontar: sin `fit` ni `pty_resize`); mocks restaurados en `afterEach`; test de write encolado descartado tras `exit` o al desmontar; un solo aviso de error si un pegado de N trozos falla. No avisar "No se pudo enviar/redimensionar" si `terminado` ya es true (write/resize en vuelo tras el cierre por exit; anotación Baja de T1.7).
-- Estado: pendiente
+- Estado: hecho. `programado` lo baja el callback del frame (no `ajustar`) y el cleanup siempre cancela el frame; guard `activo` de fuentes con test; mocks restaurados en `afterEach`; writes encolados descartados tras `exit`/desmontaje; un solo aviso por pegado fallido; sin avisos de envío/resize fallido si `terminado`.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: el test de rAF no distingue el cancel incondicional del viejo `if (programado)` (al desmontar `programado` está en true); el cancel incondicional queda como defensa.
 
 ## Fase 2: proyecto, equipo y tarea
 
