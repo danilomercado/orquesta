@@ -1,0 +1,247 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { TeamPanel } from "./TeamPanel";
+import type { MemberInput, TeamMember } from "./teamApi";
+
+const api = vi.hoisted(() => ({
+  teamGet: vi.fn<(p: string) => Promise<TeamMember[]>>(),
+  teamSave: vi.fn<(p: string, m: MemberInput[]) => Promise<TeamMember[]>>(),
+}));
+vi.mock("./teamApi", async (orig) => ({
+  ...(await orig<typeof import("./teamApi")>()),
+  ...api,
+}));
+
+const PA = { path: String.raw`C:\proy\a`, name: "a" };
+const PB = { path: String.raw`C:\proy\b`, name: "b" };
+
+const COLORES = ["#FF8A3D", "#5B7CFF", "#F5C84B", "#FF6FB5", "#4CC9F0", "#B7E35A"];
+const miembro = (n: number, extra: Partial<TeamMember> = {}): TeamMember => ({
+  id: `a${n}`,
+  name: `Agente${n}`,
+  model: "sonnet",
+  kind: "desarrolla",
+  role: "",
+  color: COLORES[n - 1],
+  ...extra,
+});
+const DEFAULT = [miembro(1, { name: "Sonnet" }), miembro(2, { name: "Opus", kind: "audita" })];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.teamGet.mockResolvedValue(DEFAULT);
+});
+afterEach(cleanup);
+
+async function cargado(project = PA) {
+  const r = render(<TeamPanel project={project} />);
+  await screen.findByText("Sonnet");
+  return r;
+}
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const dialogo = () => screen.getByRole("dialog");
+const escribirNombre = (v: string) =>
+  fireEvent.change(within(dialogo()).getByLabelText("Nombre"), { target: { value: v } });
+
+describe("TeamPanel", () => {
+  it("sin proyecto: riel vacío y botones deshabilitados", () => {
+    render(<TeamPanel project={null} />);
+    expect(screen.getByText("Sin agentes.")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Nueva tarea" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(api.teamGet).not.toHaveBeenCalled();
+  });
+
+  it("carga y lista el equipo del proyecto", async () => {
+    await cargado();
+    expect(api.teamGet).toHaveBeenCalledWith(PA.path);
+    expect(screen.getByText("Opus")).toBeTruthy();
+    expect(screen.getByText("Audita")).toBeTruthy();
+  });
+
+  it("agrega: manda la lista completa con el nuevo sin id y muestra lo devuelto", async () => {
+    await cargado();
+    api.teamSave.mockResolvedValue([
+      ...DEFAULT,
+      miembro(3, { name: "Devuelto", color: COLORES[2] }),
+    ]);
+    click("Agregar agente");
+    escribirNombre("Nuevo");
+    fireEvent.change(within(dialogo()).getByLabelText("Rol (opcional)"), {
+      target: { value: "escribe tests" },
+    });
+    fireEvent.click(within(dialogo()).getByRole("radio", { name: "Amarillo" }));
+    click("Guardar");
+    await screen.findByText("Devuelto");
+    const [path, lista] = api.teamSave.mock.calls[0];
+    expect(path).toBe(PA.path);
+    expect(lista).toHaveLength(3);
+    expect(lista[0].id).toBe("a1");
+    expect(lista[2]).toEqual({
+      id: undefined,
+      name: "Nuevo",
+      model: "sonnet",
+      kind: "desarrolla",
+      role: "escribe tests",
+      color: "#F5C84B",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("edita un agente existente conservando su id", async () => {
+    await cargado();
+    api.teamSave.mockResolvedValue([miembro(1, { name: "Renombrado" }), DEFAULT[1]]);
+    click("Editar Sonnet");
+    escribirNombre("Renombrado");
+    click("Guardar");
+    await screen.findByText("Renombrado");
+    const lista = api.teamSave.mock.calls[0][1];
+    expect(lista[0]).toMatchObject({ id: "a1", name: "Renombrado" });
+    expect(lista[1]).toMatchObject({ id: "a2", name: "Opus" });
+  });
+
+  it("cancelar no llama a team_save", async () => {
+    await cargado();
+    click("Editar Sonnet");
+    escribirNombre("Otro");
+    click("Cancelar");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.teamSave).not.toHaveBeenCalled();
+    expect(screen.getByText("Sonnet")).toBeTruthy();
+  });
+
+  it("Escape cierra el diálogo y el foco vuelve al botón que lo abrió", async () => {
+    await cargado();
+    const editar = screen.getByRole("button", { name: "Editar Sonnet" });
+    editar.focus();
+    fireEvent.click(editar);
+    expect(document.activeElement).toBe(within(dialogo()).getByLabelText("Nombre"));
+    fireEvent.keyDown(dialogo(), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(editar);
+    expect(api.teamSave).not.toHaveBeenCalled();
+  });
+
+  it("quita un agente mandando la lista sin él", async () => {
+    await cargado();
+    api.teamSave.mockResolvedValue([DEFAULT[0]]);
+    click("Editar Opus");
+    click("Quitar del equipo");
+    await waitFor(() => expect(screen.queryByText("Opus")).toBeNull());
+    expect(api.teamSave.mock.calls[0][1].map((m) => m.id)).toEqual(["a1"]);
+  });
+
+  it("quitar el último agente está bloqueado", async () => {
+    api.teamGet.mockResolvedValue([DEFAULT[0]]);
+    await cargado();
+    click("Editar Sonnet");
+    const quitar = screen.getByRole("button", { name: "Quitar del equipo" }) as HTMLButtonElement;
+    expect(quitar.disabled).toBe(true);
+    fireEvent.click(quitar);
+    expect(api.teamSave).not.toHaveBeenCalled();
+  });
+
+  it("con 6 agentes, Agregar agente queda deshabilitado", async () => {
+    api.teamGet.mockResolvedValue([1, 2, 3, 4, 5, 6].map((n) => miembro(n)));
+    render(<TeamPanel project={PA} />);
+    await screen.findByText("Agente6");
+    expect(
+      (screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("no ofrece los colores de otros agentes, pero sí el propio", async () => {
+    await cargado();
+    click("Agregar agente");
+    let radios = within(dialogo())
+      .getAllByRole("radio")
+      .map((r) => r.getAttribute("aria-label"));
+    expect(radios).toEqual(["Amarillo", "Rosa", "Celeste", "Lima"]);
+    click("Cancelar");
+    click("Editar Sonnet");
+    radios = within(dialogo())
+      .getAllByRole("radio")
+      .map((r) => r.getAttribute("aria-label"));
+    expect(radios).toEqual(["Naranja", "Amarillo", "Rosa", "Celeste", "Lima"]);
+  });
+
+  it("Guardar deshabilitado con nombre vacío, largo o rol largo", async () => {
+    await cargado();
+    click("Agregar agente");
+    const guardar = screen.getByRole("button", { name: "Guardar" }) as HTMLButtonElement;
+    expect(guardar.disabled).toBe(true);
+    escribirNombre("x".repeat(25));
+    expect(guardar.disabled).toBe(true);
+    escribirNombre("ok");
+    expect(guardar.disabled).toBe(false);
+    fireEvent.change(within(dialogo()).getByLabelText("Rol (opcional)"), {
+      target: { value: "r".repeat(61) },
+    });
+    expect(guardar.disabled).toBe(true);
+  });
+
+  it("invalid_team muestra el mensaje fijo y no el texto crudo", async () => {
+    await cargado();
+    api.teamSave.mockRejectedValue({
+      kind: "invalid_team",
+      reason: "name_duplicate",
+      message: "CRUDO",
+    });
+    click("Agregar agente");
+    escribirNombre("Opus");
+    click("Guardar");
+    const alerta = await screen.findByRole("alert");
+    expect(alerta.textContent).toBe("Ya hay un agente con ese nombre.");
+    expect(screen.queryByText(/CRUDO/)).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("io muestra un mensaje fijo sobre el archivo de equipos y no el message", async () => {
+    await cargado();
+    api.teamSave.mockRejectedValue({ kind: "io", message: "C:\\secreto\\teams.json denegado" });
+    click("Agregar agente");
+    escribirNombre("Nuevo");
+    click("Guardar");
+    const alerta = await screen.findByRole("alert");
+    expect(alerta.textContent).toContain("No se pudo guardar el equipo");
+    expect(alerta.textContent).toContain("archivo de equipos");
+    expect(document.body.textContent).not.toContain("secreto");
+  });
+
+  it("un nombre con HTML se muestra como texto", async () => {
+    api.teamGet.mockResolvedValue([miembro(1, { name: "<b>x</b>", role: "<i>y</i>" })]);
+    const { container } = render(<TeamPanel project={PA} />);
+    await screen.findByText(/<b>x<\/b>/);
+    expect(screen.getByText(/<i>y<\/i>/)).toBeTruthy();
+    expect(container.querySelector(".agents b, .agents i:not(:only-child)")).toBeNull();
+    expect(container.querySelector(".nm b")).toBeNull();
+  });
+
+  it("la respuesta tardía del proyecto anterior no pisa la del nuevo", async () => {
+    let resolverA!: (l: TeamMember[]) => void;
+    api.teamGet.mockImplementation((p) =>
+      p === PA.path
+        ? new Promise<TeamMember[]>((r) => (resolverA = r))
+        : Promise.resolve([miembro(1, { name: "DeB" })]),
+    );
+    const { rerender } = render(<TeamPanel project={PA} />);
+    rerender(<TeamPanel project={PB} />);
+    await screen.findByText("DeB");
+    resolverA([miembro(1, { name: "DeA" })]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByText("DeA")).toBeNull();
+    expect(screen.getByText("DeB")).toBeTruthy();
+  });
+
+  it("error al leer el equipo muestra un mensaje fijo", async () => {
+    api.teamGet.mockRejectedValue({ kind: "io", message: "SECRETO" });
+    render(<TeamPanel project={PA} />);
+    await screen.findByText(/No se pudo leer el equipo/);
+    expect(document.body.textContent).not.toContain("SECRETO");
+  });
+});

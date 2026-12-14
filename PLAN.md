@@ -225,7 +225,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: agregar, editar (nombre, modelo, tipo, rol libre, color) y quitar. Nombres y roles siempre como texto (nada de HTML). Colores ya usados por otro agente no se ofrecen; con 6 agentes no se puede agregar.
 - Criterios de aceptación: los cambios se guardan y sobreviven a reiniciar.
 - Tests: guardar, cancelar, quitar el último miembro bloqueado.
-- Estado: pendiente
+- Estado: hecho. `teamApi.ts` (cliente tipado, paleta, mensajes fijos por `kind` y `reason`), `TeamPanel.tsx` (riel con `key` por proyecto: lo que llega tarde del anterior se descarta; guarda siempre la lista completa y muestra lo que devuelve Rust) y `EditMemberDialog.tsx` (rol dialog, foco, Escape, trampa de Tab, colores libres como radios). Quitar el último agente y agregar con 6 están bloqueados. Sin confirmación al quitar (pendiente de decidir). "Nueva tarea" sigue deshabilitado (T2.5).
 
 ### T2.4 Lanzar la tarea (Rust)
 - Objetivo: arrancar el agente que desarrolla en su worktree.

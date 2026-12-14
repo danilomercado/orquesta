@@ -13,6 +13,11 @@ vi.mock("./features/projects/projectsApi", async (orig) => ({
   ...api,
 }));
 
+vi.mock("./features/team/teamApi", async (orig) => ({
+  ...(await orig<typeof import("./features/team/teamApi")>()),
+  teamGet: vi.fn().mockResolvedValue([]),
+}));
+
 const P = { path: String.raw`C:\proy\demo`, name: "demo" };
 
 /** App con proyecto reabierto al iniciar (es lo que muestra las cuatro zonas). */
