@@ -15,6 +15,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(pty::PtyManager::default()))
         .manage(projects::RecentLock::default())
+        .manage(projects::TeamLock::default())
         .manage(projects::pick::PickBusy::default())
         // Hoy hay una sola ventana: se cierran todas las terminales. Con más
         // webviews habría que cerrar solo las de `webview.label()`. Esto corre en el
@@ -34,6 +35,8 @@ pub fn run() {
             pty::pty_close,
             projects::project_open,
             projects::project_recent,
+            projects::team::team_get,
+            projects::team::team_save,
             projects::init::project_init,
             projects::pick::project_pick
         ])

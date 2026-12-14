@@ -5,6 +5,7 @@
 pub mod init;
 pub mod pick;
 mod recent;
+pub mod team;
 
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -44,6 +45,11 @@ pub enum ProjectError {
     GitError {
         message: String,
     },
+    /// El equipo no cumple las reglas; `reason` es un código fijo (nunca texto
+    /// del usuario).
+    InvalidTeam {
+        reason: team::TeamReason,
+    },
     Io {
         message: String,
     },
@@ -52,6 +58,10 @@ pub enum ProjectError {
 /// Serializa leer-modificar-escribir de `recent.json` (estado de Tauri).
 #[derive(Default)]
 pub struct RecentLock(Mutex<()>);
+
+/// Serializa leer-modificar-escribir de `teams.json` (estado de Tauri).
+#[derive(Default)]
+pub struct TeamLock(Mutex<()>);
 
 /// Valida la FORMA de la ruta sin tocar el disco: solo UTF-8, absoluta y con
 /// letra de unidad (`C:\` o `\\?\C:\`). Una ruta UNC (`\\srv\share`) haría que
