@@ -226,6 +226,13 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Criterios de aceptación: los cambios se guardan y sobreviven a reiniciar.
 - Tests: guardar, cancelar, quitar el último miembro bloqueado.
 - Estado: hecho. `teamApi.ts` (cliente tipado, paleta, mensajes fijos por `kind` y `reason`), `TeamPanel.tsx` (riel con `key` por proyecto: lo que llega tarde del anterior se descarta; guarda siempre la lista completa y muestra lo que devuelve Rust) y `EditMemberDialog.tsx` (rol dialog, foco, Escape, trampa de Tab, colores libres como radios). Quitar el último agente y agregar con 6 están bloqueados. Sin confirmación al quitar (pendiente de decidir). "Nueva tarea" sigue deshabilitado (T2.5).
+- Auditoría: 922500d requirió cambios (se podía guardar antes de que llegara `team_get` y Rust reemplazaba el equipo entero; foco que se escapaba del modal hacia la terminal). Arreglos en eb2e92d (`members` en `null` hasta cargar, Escape/Tab escuchados en `document`, largos medidos como Rust, mensajes de git propios, foco tras quitar): re-auditado, aprobado con anotaciones.
+- Prueba visual (2026-12-14): build de producción con `invoke` simulado, 1920 y 390. A 390 el riel se rompía (tarjetas aplastadas sin nombre); arreglado en 8e625b0 (fila de agentes a todo el ancho con scroll propio y botones debajo). Sin scroll horizontal de la página.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: en desarrollo, `StrictMode` lanza dos `team_get` y el segundo, si llega después de un guardado, pisa la pantalla. No pasa en producción. Arreglo: flag `activo` local en el efecto.
+  - Baja: el clic en el fondo del diálogo probablemente deja el foco en `body` en WebView2 (falta `e.preventDefault()` en el `mousedown`); Tab y Escape igual funcionan.
+  - Baja: tras un error al guardar con Enter, el foco queda en la caja del diálogo y no en el campo de nombre.
+  - Baja: tamaño, unas 450 líneas de TS de producción y 190 de CSS en 3 archivos (regla ~300).
 
 ### T2.4 Lanzar la tarea (Rust)
 - Objetivo: arrancar el agente que desarrolla en su worktree.
