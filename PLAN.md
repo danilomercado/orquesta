@@ -203,12 +203,18 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: `TeamMember { id, name, model, role, color }`. Por defecto: Sonnet desarrolla (naranja) y Opus audita (azul). Modelo en lista cerrada; rol en enum; color de la paleta fija de `DESIGN.md`; nombre 1 a 24 caracteres.
 - Criterios de aceptación: CRUD de miembros persistido por proyecto.
 - Tests: modelo inválido, nombre vacío o largo, color fuera de paleta, dos "desarrolla" en la misma tarea rechazado.
+- Decisiones de Danilo (2026-12-14):
+  - Cada agente tiene un **tipo** fijo (`desarrolla` | `audita`) que define permisos (el que audita siempre en modo plan) y un **rol** libre escrito por Danilo (ej. "escribe tests", "documenta"), que se le pasa como instrucción. El rol nunca decide permisos.
+  - Puede haber varios `desarrolla` (y varios `audita`) en el equipo: cada uno trabaja en tareas distintas. Por tarea: como máximo un `desarrolla` y un `audita`.
+  - Colores únicos dentro del equipo; eso deja el equipo en máximo 6 (la paleta).
+  - Tareas en paralelo: después de la fase 4 (ver T4.4).
+- Decisiones técnicas del orquestador: persistido en `teams.json` en la carpeta de datos de la app (nunca en el proyecto del cliente), por ruta canónica del proyecto; el front manda la ruta y Rust la re-valida con `validate`; guardado de la lista completa (ids creados por Rust); sin equipo guardado se devuelve el de por defecto (Sonnet desarrolla naranja, Opus audita azul) sin escribir; nombres únicos sin distinguir mayúsculas; mínimo un miembro.
 - Estado: pendiente
 
 ### T2.3 Panel de equipo y edición
 - Objetivo: ver y editar el equipo como en el prototipo.
 - Archivos: `src/features/team/TeamPanel.tsx`, `src/features/team/EditMemberDialog.tsx`.
-- Detalle: agregar, editar (nombre, modelo, rol, color) y quitar. Nombres siempre como texto (nada de HTML).
+- Detalle: agregar, editar (nombre, modelo, tipo, rol libre, color) y quitar. Nombres y roles siempre como texto (nada de HTML). Colores ya usados por otro agente no se ofrecen; con 6 agentes no se puede agregar.
 - Criterios de aceptación: los cambios se guardan y sobreviven a reiniciar.
 - Tests: guardar, cancelar, quitar el último miembro bloqueado.
 - Estado: pendiente
@@ -271,6 +277,11 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
+- Estado: pendiente
+
+### T4.4 Tareas en paralelo
+- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).
+- Detalle: a definir al cerrar la fase 4 (lista de tareas activas, terminales por tarea, cambiar de tarea en el centro). Probablemente se parte en varias.
 - Estado: pendiente
 
 ## Fase 5: auditoría
