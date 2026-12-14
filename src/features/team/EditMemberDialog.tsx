@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   MAX_NAME,
   MAX_ROLE,
@@ -38,52 +38,80 @@ export function EditMemberDialog(p: Props) {
     nameRef.current?.focus();
     const volver = opener.current;
     return () => {
-      if (volver instanceof HTMLElement) volver.focus();
+      if (volver instanceof HTMLElement && volver.isConnected) volver.focus();
     };
   }, []);
 
-  const nombreOk = name.trim().length >= 1 && name.length <= MAX_NAME;
-  const rolOk = role.length <= MAX_ROLE;
+  // Largos en caracteres Unicode (como Rust), no en unidades UTF-16.
+  const largoNombre = [...name.trim()].length;
+  const nombreOk = largoNombre >= 1 && largoNombre <= MAX_NAME;
+  const rolOk = [...role.trim()].length <= MAX_ROLE;
   const puedeGuardar = nombreOk && rolOk && color !== "" && !p.guardando;
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      if (!p.guardando) p.onCancelar();
-    } else if (e.key === "Tab" && box.current) {
-      const items = [
-        ...box.current.querySelectorAll<HTMLElement>(
-          "input:not(:disabled),select,button:not(:disabled)",
-        ),
-      ];
-      if (items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
+  // Mientras guarda o muestra un error, el botón pulsado queda deshabilitado y el foco
+  // caería a <body>: se lo lleva a la caja del diálogo para que no escape al fondo.
+  useEffect(() => {
+    if (p.guardando || p.error !== null) box.current?.focus();
+  }, [p.guardando, p.error]);
+
+  // Escape y Tab se escuchan en document: valen aunque el foco esté en body.
+  const { guardando, onCancelar } = p;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        if (!guardando) onCancelar();
+      } else if (e.key === "Tab" && box.current) {
+        const items = [
+          ...box.current.querySelectorAll<HTMLElement>(
+            "input:not(:disabled),select,button:not(:disabled)",
+          ),
+        ];
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        const activo = document.activeElement;
+        const dentro = box.current.contains(activo);
+        const enBorde = e.shiftKey
+          ? !dentro || activo === first || activo === box.current
+          : !dentro || activo === last;
+        if (enBorde) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
       }
-    }
-  };
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [guardando, onCancelar]);
 
   return (
-    <div className="dlg-back">
+    <div
+      className="dlg-back"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) box.current?.focus();
+      }}
+    >
       <div
         ref={box}
         className="dlg"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onKeyDown={onKeyDown}
+        tabIndex={-1}
       >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!puedeGuardar) return;
-            p.onGuardar({ id: p.inicial?.id, name: name.trim(), model, kind, role, color });
+            p.onGuardar({
+              id: p.inicial?.id,
+              name: name.trim(),
+              model,
+              kind,
+              role: role.trim(),
+              color,
+            });
           }}
         >
           <h3 id={titleId}>{p.inicial === null ? "Nuevo agente" : "Editar agente"}</h3>
@@ -118,6 +146,9 @@ export function EditMemberDialog(p: Props) {
               onChange={(e) => setRole(e.target.value)}
             />
           </label>
+          {largoNombre > MAX_NAME && (
+            <p className="note">El nombre admite hasta {MAX_NAME} caracteres.</p>
+          )}
           {!rolOk && <p className="note">El rol admite hasta {MAX_ROLE} caracteres.</p>}
           <fieldset className="field colors">
             <legend>Color</legend>

@@ -81,6 +81,7 @@ describe("TeamPanel", () => {
     expect(path).toBe(PA.path);
     expect(lista).toHaveLength(3);
     expect(lista[0].id).toBe("a1");
+    expect(lista[1].id).toBe("a2");
     expect(lista[2]).toEqual({
       id: undefined,
       name: "Nuevo",
@@ -243,5 +244,103 @@ describe("TeamPanel", () => {
     render(<TeamPanel project={PA} />);
     await screen.findByText(/No se pudo leer el equipo/);
     expect(document.body.textContent).not.toContain("SECRETO");
+  });
+
+  it("con el GET pendiente no se puede agregar ni editar y team_save nunca se llama", async () => {
+    let resolver!: (l: TeamMember[]) => void;
+    api.teamGet.mockReturnValue(new Promise<TeamMember[]>((r) => (resolver = r)));
+    render(<TeamPanel project={PA} />);
+    expect(screen.getByText("Cargando…")).toBeTruthy();
+    const agregar = screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement;
+    expect(agregar.disabled).toBe(true);
+    fireEvent.click(agregar);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.teamSave).not.toHaveBeenCalled();
+    resolver(DEFAULT);
+    await screen.findByText("Sonnet");
+    expect(agregar.disabled).toBe(false);
+  });
+
+  it("mientras team_save está en vuelo: botones deshabilitados y Escape ignorado", async () => {
+    await cargado();
+    let resolver!: (l: TeamMember[]) => void;
+    api.teamSave.mockReturnValue(new Promise<TeamMember[]>((r) => (resolver = r)));
+    click("Agregar agente");
+    escribirNombre("Nuevo");
+    click("Guardar");
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Cancelar" }) as HTMLButtonElement).disabled).toBe(
+        true,
+      ),
+    );
+    expect((screen.getByRole("button", { name: "Guardar" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(document.activeElement).toBe(dialogo());
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    resolver([...DEFAULT, miembro(3)]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("Escape cierra el diálogo aunque el foco esté en body", async () => {
+    await cargado();
+    click("Agregar agente");
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Tab desde el último control vuelve al primero y Shift+Tab al revés", async () => {
+    await cargado();
+    click("Agregar agente");
+    escribirNombre("ok");
+    const nombre = within(dialogo()).getByLabelText("Nombre");
+    const guardar = screen.getByRole("button", { name: "Guardar" });
+    guardar.focus();
+    fireEvent.keyDown(guardar, { key: "Tab" });
+    expect(document.activeElement).toBe(nombre);
+    fireEvent.keyDown(nombre, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(guardar);
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    expect(document.activeElement).toBe(nombre);
+  });
+
+  it("cuenta caracteres como Rust: 24 más espacio final vale, 13 emoji valen", async () => {
+    await cargado();
+    click("Agregar agente");
+    const guardar = screen.getByRole("button", { name: "Guardar" }) as HTMLButtonElement;
+    escribirNombre("x".repeat(24) + " ");
+    expect(guardar.disabled).toBe(false);
+    escribirNombre("😀".repeat(13));
+    expect(guardar.disabled).toBe(false);
+    escribirNombre("x".repeat(25));
+    expect(guardar.disabled).toBe(true);
+    expect(screen.getByText(/El nombre admite hasta 24/)).toBeTruthy();
+  });
+
+  it("errores de proyecto o git no hablan de teams.json ni muestran el message", async () => {
+    await cargado();
+    for (const kind of ["not_root", "worktree", "git_missing", "no_commits", "git_error"]) {
+      api.teamSave.mockRejectedValueOnce({ kind, message: "CRUDO" });
+      click("Agregar agente");
+      escribirNombre("Nuevo");
+      click("Guardar");
+      const alerta = await screen.findByRole("alert");
+      expect(alerta.textContent).toContain("git no responde");
+      expect(alerta.textContent).not.toContain("teams.json");
+      expect(document.body.textContent).not.toContain("CRUDO");
+      click("Cancelar");
+    }
+  });
+
+  it("al quitar un agente el foco va a Agregar agente", async () => {
+    await cargado();
+    api.teamSave.mockResolvedValue([DEFAULT[0]]);
+    click("Editar Opus");
+    click("Quitar del equipo");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Agregar agente" }));
   });
 });

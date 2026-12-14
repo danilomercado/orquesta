@@ -27,46 +27,46 @@ export function TeamPanel({ project }: { project: Project | null }) {
 }
 
 function TeamRail({ path }: { path: string | null }) {
-  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [members, setMembers] = useState<TeamMember[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editando, setEditando] = useState<Editando>(null);
   const [guardando, setGuardando] = useState(false);
   const [dlgError, setDlgError] = useState<string | null>(null);
-  // false una vez desmontado (cambio de proyecto): las respuestas tardías se ignoran.
-  const vivo = useRef(true);
+  const agregarRef = useRef<HTMLButtonElement>(null);
 
+  // Si el botón que abrió el diálogo ya no existe (se quitó ese agente), el foco
+  // cae a <body> al cerrarse: se lo manda a "Agregar agente".
+  const habiaDialogo = useRef(false);
   useEffect(() => {
-    vivo.current = true;
-    if (path !== null) {
-      teamGet(path).then(
-        (lista) => {
-          if (vivo.current) setMembers(lista);
-        },
-        (e) => {
-          if (vivo.current) setLoadError(teamErrorMessage(e, "leer"));
-        },
-      );
+    if (editando !== null) habiaDialogo.current = true;
+    else if (habiaDialogo.current) {
+      habiaDialogo.current = false;
+      if (document.activeElement === document.body) agregarRef.current?.focus();
     }
-    return () => {
-      vivo.current = false;
-    };
+  }, [editando, guardando]);
+
+  // Sin ref de "vivo": al cambiar de proyecto `key` desmonta este componente y React
+  // ignora los setState de lo que llegue tarde. `members` queda en null hasta que
+  // llega la lista: mientras tanto no se puede guardar (guardaría un equipo parcial).
+  useEffect(() => {
+    if (path === null) return;
+    teamGet(path).then(setMembers, (e) => setLoadError(teamErrorMessage(e, "leer")));
   }, [path]);
 
   /** Manda la lista COMPLETA; muestra lo que Rust devuelve. Devuelve true si guardó. */
   const guardar = async (lista: MemberInput[]): Promise<boolean> => {
-    if (path === null) return false;
+    if (path === null || members === null) return false;
     setGuardando(true);
     setDlgError(null);
     try {
       const nuevo = await teamSave(path, lista);
-      if (!vivo.current) return false;
       setMembers(nuevo);
       return true;
     } catch (e) {
-      if (vivo.current) setDlgError(teamErrorMessage(e, "guardar"));
+      setDlgError(teamErrorMessage(e, "guardar"));
       return false;
     } finally {
-      if (vivo.current) setGuardando(false);
+      setGuardando(false);
     }
   };
 
@@ -76,6 +76,7 @@ function TeamRail({ path }: { path: string | null }) {
   };
 
   const onGuardar = async (m: MemberInput) => {
+    if (members === null) return;
     const lista =
       editando === "nuevo"
         ? [...members.map(aInput), m]
@@ -84,14 +85,15 @@ function TeamRail({ path }: { path: string | null }) {
   };
 
   const onQuitar = async () => {
-    if (members.length <= 1) return;
+    if (members === null || members.length <= 1) return;
     if (await guardar(members.filter((x) => x.id !== editando).map(aInput))) cerrar();
   };
 
-  const enEdicion = members.find((m) => m.id === editando) ?? null;
-  const usados = members.filter((m) => m.id !== editando).map((m) => m.color);
+  const cargados = members ?? [];
+  const enEdicion = cargados.find((m) => m.id === editando) ?? null;
+  const usados = cargados.filter((m) => m.id !== editando).map((m) => m.color);
   const libres = PALETTE.map((c) => c.hex).filter((h) => !usados.includes(h));
-  const lleno = members.length >= MAX_MEMBERS;
+  const lleno = cargados.length >= MAX_MEMBERS;
 
   return (
     <aside className="rail" aria-label="Equipo">
@@ -106,6 +108,8 @@ function TeamRail({ path }: { path: string | null }) {
             <b>No se pudo cargar el equipo.</b>
             {loadError}
           </div>
+        ) : members === null ? (
+          <div className="empty">Cargando…</div>
         ) : (
           members.map((m) => (
             <div className="agent" key={m.id} style={{ "--c": m.color } as CSSProperties}>
@@ -132,9 +136,10 @@ function TeamRail({ path }: { path: string | null }) {
       </div>
       <div className="railbtns">
         <button
+          ref={agregarRef}
           type="button"
           className="btn ghost"
-          disabled={path === null || loadError !== null || lleno || guardando}
+          disabled={members === null || loadError !== null || lleno || guardando}
           title={lleno ? "El equipo admite hasta 6 agentes" : undefined}
           onClick={() => setEditando("nuevo")}
         >
@@ -149,7 +154,7 @@ function TeamRail({ path }: { path: string | null }) {
           key={editando}
           inicial={enEdicion === null ? null : aInput(enEdicion)}
           colores={libres}
-          puedeQuitar={members.length > 1}
+          puedeQuitar={cargados.length > 1}
           guardando={guardando}
           error={dlgError}
           onGuardar={onGuardar}

@@ -49,6 +49,19 @@ const REASONS: Record<string, string> = {
   id_duplicate: "El equipo tiene un agente repetido. Cerrá y volvé a abrir el proyecto.",
 };
 
+/** Errores de proyecto o de git (no del archivo de equipos). */
+const PROYECTO = [
+  "not_found",
+  "not_dir",
+  "no_repo",
+  "no_commits",
+  "git_missing",
+  "git_error",
+  "unsupported",
+  "not_root",
+  "worktree",
+];
+
 /** Mensaje fijo en español según el error de Rust; nunca se muestra su `message`. */
 export function teamErrorMessage(e: unknown, accion: "leer" | "guardar"): string {
   const kind = typeof e === "object" && e !== null ? (e as { kind?: unknown }).kind : undefined;
@@ -58,8 +71,8 @@ export function teamErrorMessage(e: unknown, accion: "leer" | "guardar"): string
       return REASONS[reason];
     return "El equipo no es válido.";
   }
-  if (kind === "not_found" || kind === "not_dir" || kind === "no_repo" || kind === "unsupported") {
-    return "El proyecto ya no está disponible. Volvé a abrirlo.";
+  if (typeof kind === "string" && PROYECTO.includes(kind)) {
+    return "El proyecto ya no está disponible o git no responde. Volvé a abrirlo.";
   }
   return accion === "guardar"
     ? "No se pudo guardar el equipo. Puede haber un problema con el archivo de equipos (teams.json) en la carpeta de datos de la app."
