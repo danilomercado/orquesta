@@ -12,7 +12,7 @@ mod job;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::State;
@@ -21,6 +21,7 @@ use tauri::ipc::Channel;
 const MAX_ROWS: u16 = 500;
 const MAX_COLS: u16 = 1000;
 const MAX_WRITE_BYTES: usize = 64 * 1024;
+const MAX_TERMINALS: usize = 16;
 
 /// Mensaje que viaja por el Channel. Lleva la etiqueta `kind`:
 /// `{"kind":"data","data":"..."}` o `{"kind":"exit","code":0}`.
@@ -33,7 +34,10 @@ pub enum PtyEvent {
     Exit { code: u32 },
 }
 
-type Callback = Arc<dyn Fn(PtyEvent) + Send + Sync>;
+/// Devuelve `false` si el evento no se pudo entregar (el front ya no escucha).
+type Callback = Arc<dyn Fn(PtyEvent) -> bool + Send + Sync>;
+
+type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
 /// Cada parte tiene su propio lock: el lock global solo protege el mapa.
 struct Session {
@@ -47,10 +51,35 @@ struct Session {
     closed: AtomicBool,
 }
 
-#[derive(Default)]
 pub struct PtyManager {
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// `Arc` para que el hilo lector pueda cerrar su sesión sin tener el manager.
+    sessions: Sessions,
     next_id: AtomicU32,
+    /// Terminales en proceso de abrirse (cupo reservado, aún sin registrar).
+    reserved: AtomicUsize,
+    /// Sube en cada `close_all` (con el lock del mapa tomado).
+    epoch: AtomicU64,
+    max: usize,
+}
+
+impl Default for PtyManager {
+    fn default() -> Self {
+        Self::with_max(MAX_TERMINALS)
+    }
+}
+
+/// Cupo reservado: se libera solo si `open` falla (o al registrar la sesión).
+/// Guarda la época en que se reservó: si `close_all` corrió después, la
+/// sesión nueva pertenece a una página que ya no existe.
+struct Reservation<'a> {
+    counter: &'a AtomicUsize,
+    epoch: u64,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Programa fijo de prueba (T1.3). No viene del front.
@@ -75,11 +104,39 @@ fn size(rows: u16, cols: u16) -> Result<PtySize, String> {
 }
 
 impl PtyManager {
+    fn with_max(max: usize) -> Self {
+        PtyManager {
+            sessions: Arc::default(),
+            next_id: AtomicU32::new(0),
+            reserved: AtomicUsize::new(0),
+            epoch: AtomicU64::new(0),
+            max,
+        }
+    }
+
+    /// Reserva un cupo. El chequeo y la reserva ocurren con el lock del mapa
+    /// tomado, así dos `open` concurrentes no pueden pasar del tope; el lock
+    /// se suelta antes de lanzar nada.
+    fn reserve(&self) -> Result<Reservation<'_>, String> {
+        let map = self.lock();
+        if map.len() + self.reserved.load(Ordering::SeqCst) >= self.max {
+            return Err(format!(
+                "Se alcanzó el máximo de {} terminales abiertas",
+                self.max
+            ));
+        }
+        self.reserved.fetch_add(1, Ordering::SeqCst);
+        Ok(Reservation {
+            counter: &self.reserved,
+            epoch: self.epoch.load(Ordering::SeqCst),
+        })
+    }
+
     /// Abre una terminal con el programa fijo. `on_event` se llama desde
     /// hilos propios con la salida y, si el programa termina solo, el aviso.
     pub fn open<F>(&self, rows: u16, cols: u16, on_event: F) -> Result<String, String>
     where
-        F: Fn(PtyEvent) + Send + Sync + 'static,
+        F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
     {
         self.open_with(rows, cols, on_event, attach_job)
     }
@@ -93,10 +150,12 @@ impl PtyManager {
         attach: A,
     ) -> Result<String, String>
     where
-        F: Fn(PtyEvent) + Send + Sync + 'static,
+        F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
         A: FnOnce(&job::Job, &(dyn Child + Send + Sync)) -> Result<(), String>,
     {
         let on_event: Callback = Arc::new(on_event);
+        // Si algo falla más abajo, `reservation` se suelta y devuelve el cupo.
+        let reservation = self.reserve()?;
         let pair = native_pty_system()
             .openpty(size(rows, cols)?)
             .map_err(|e| format!("no se pudo abrir la terminal: {e}"))?;
@@ -137,12 +196,30 @@ impl PtyManager {
             job: Mutex::new(Some(job)),
             closed: AtomicBool::new(false),
         });
-        self.lock().insert(id.clone(), session.clone());
+        // Registrar y liberar la reserva con el lock tomado: la cuenta
+        // (mapa + reservas) nunca queda por debajo de lo real.
+        {
+            let mut map = self.lock();
+            if self.epoch.load(Ordering::SeqCst) != reservation.epoch {
+                // `close_all` corrió mientras se abría (F5 / recarga): el
+                // front que la pidió ya no existe y nadie cerraría esta sesión.
+                drop(map);
+                kill(&session);
+                return Err("La página se recargó mientras se abría la terminal".into());
+            }
+            map.insert(id.clone(), session.clone());
+            drop(reservation);
+        }
 
         let out = on_event.clone();
+        let sessions = self.sessions.clone();
+        let reader_id = id.clone();
+        let watcher_sessions = self.sessions.clone();
+        let watcher_id = id.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             let mut pending: Vec<u8> = Vec::new();
+            let mut orphan = false;
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
                     break;
@@ -154,11 +231,21 @@ impl PtyManager {
                     _ => pending.len(),
                 };
                 if valid > 0 {
-                    out(PtyEvent::Data {
+                    let delivered = out(PtyEvent::Data {
                         data: String::from_utf8_lossy(&pending[..valid]).into_owned(),
                     });
                     pending.drain(..valid);
+                    if !delivered {
+                        orphan = true;
+                        break;
+                    }
                 }
+            }
+            // Nadie escucha: se cierra la sesión (idempotente) con el reader ya
+            // soltado. El lector solo conoce el mapa y su id.
+            drop(reader);
+            if orphan {
+                close_session(&sessions, &reader_id);
             }
         });
         // Vigilante: en Windows el lector puede no ver EOF al salir el hijo,
@@ -171,9 +258,12 @@ impl PtyManager {
                         // Deja que el lector entregue lo último que escribió el programa.
                         std::thread::sleep(Duration::from_millis(150));
                         if !session.closed.load(Ordering::SeqCst) {
-                            on_event(PtyEvent::Exit {
+                            let _ = on_event(PtyEvent::Exit {
                                 code: st.exit_code(),
                             });
+                            // Terminó solo: se libera el cupo y el job (mata
+                            // lo que haya dejado). `close` posterior es inofensivo.
+                            close_session(&watcher_sessions, &watcher_id);
                         }
                         return;
                     }
@@ -216,16 +306,18 @@ impl PtyManager {
     /// Cierra la terminal. Idempotente: un id ya cerrado o desconocido
     /// devuelve `Ok(())`.
     pub fn close(&self, id: &str) -> Result<(), String> {
-        let removed = self.lock().remove(id);
-        if let Some(s) = removed {
-            kill(&s);
-        } // al soltar la sesión se cierra el master y el hilo lector termina
+        close_session(&self.sessions, id);
         Ok(())
     }
 
     /// Cierra todas las terminales (al salir de la app).
     pub fn close_all(&self) {
-        let all: Vec<Arc<Session>> = self.lock().drain().map(|(_, s)| s).collect();
+        let all: Vec<Arc<Session>> = {
+            let mut map = self.lock();
+            // La época sube con el lock tomado: un `open` en curso lo detecta al registrarse.
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            map.drain().map(|(_, s)| s).collect()
+        };
         for s in all {
             kill(&s);
         }
@@ -234,6 +326,15 @@ impl PtyManager {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Session>>> {
         lock(&self.sessions)
     }
+}
+
+/// Saca la sesión del mapa (lock corto) y la mata ya sin el lock. La usan
+/// `close` y el lector cuando el front dejó de escuchar.
+fn close_session(sessions: &Mutex<HashMap<String, Arc<Session>>>, id: &str) {
+    let removed = lock(sessions).remove(id);
+    if let Some(s) = removed {
+        kill(&s);
+    } // al soltar la sesión se cierra el master y el hilo lector termina
 }
 
 /// Asigna el hijo al job con el handle de proceso que da portable-pty.
@@ -278,6 +379,15 @@ impl Drop for PtyManager {
     }
 }
 
+/// ¿Hay que cerrar todas las terminales con este evento de carga de página?
+/// Solo en `Started`: la página vieja se descarta (F5, recarga de Vite) y su
+/// `Channel` puede no dar error al enviar. El front nuevo abre sus PTY recién
+/// después de cargar (hay `Finished` de por medio), así que cerrar en `Started`
+/// no puede pisar una sesión nueva; en `Finished` sí podría.
+pub fn should_close_on_page_load(event: tauri::webview::PageLoadEvent) -> bool {
+    matches!(event, tauri::webview::PageLoadEvent::Started)
+}
+
 /// Corre trabajo bloqueante (I/O de PTY, `wait`) fuera del hilo principal.
 async fn blocking<T, F>(f: F) -> Result<T, String>
 where
@@ -298,12 +408,7 @@ pub async fn pty_open(
     on_event: Channel<PtyEvent>,
 ) -> Result<String, String> {
     let m = state.inner().clone();
-    blocking(move || {
-        m.open(rows, cols, move |ev| {
-            let _ = on_event.send(ev);
-        })
-    })
-    .await
+    blocking(move || m.open(rows, cols, move |ev| on_event.send(ev).is_ok())).await
 }
 
 #[tauri::command]
@@ -362,9 +467,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let id = m
-            .open(24, 80, move |ev| {
-                let _ = lock(&tx).send(ev);
-            })
+            .open(24, 80, move |ev| lock(&tx).send(ev).is_ok())
             .expect("abrir");
         (id, rx)
     }
@@ -396,6 +499,155 @@ mod tests {
     }
 
     #[test]
+    fn el_tope_por_defecto_es_16_y_el_mensaje_es_claro() {
+        assert_eq!(MAX_TERMINALS, 16);
+        let m = PtyManager::default();
+        assert_eq!(m.max, 16);
+        m.reserved.store(16, Ordering::SeqCst);
+        assert_eq!(
+            m.open(24, 80, |_| true).unwrap_err(),
+            "Se alcanzó el máximo de 16 terminales abiertas"
+        );
+    }
+
+    #[test]
+    fn pasado_el_tope_falla_y_al_cerrar_una_se_puede_abrir_otra() {
+        let m = PtyManager::with_max(2);
+        let (a, _ra) = open_with_channel(&m);
+        let (_b, _rb) = open_with_channel(&m);
+        let err = m.open(24, 80, |_| true).unwrap_err();
+        assert_eq!(err, "Se alcanzó el máximo de 2 terminales abiertas");
+        m.close(&a).unwrap();
+        let (_c, _rc) = open_with_channel(&m);
+        assert!(m.open(24, 80, |_| true).is_err());
+        m.close_all();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn un_open_fallido_no_consume_cupo() {
+        let m = PtyManager::with_max(1);
+        for _ in 0..3 {
+            let r = m.open_with(24, 80, |_| true, |_, _| Err("fallo".into()));
+            assert_eq!(r.unwrap_err(), "fallo");
+        }
+        assert!(m.open(0, 80, |_| true).is_err()); // tamaño inválido
+        assert_eq!(m.reserved.load(Ordering::SeqCst), 0);
+        let (_id, _rx) = open_with_channel(&m);
+        m.close_all();
+    }
+
+    #[test]
+    fn opens_concurrentes_nunca_superan_el_tope() {
+        let m = Arc::new(PtyManager::with_max(3));
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let hilos: Vec<_> = (0..8)
+            .map(|_| {
+                let (m, b) = (m.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    m.open(24, 80, |_| true)
+                })
+            })
+            .collect();
+        let ok = hilos
+            .into_iter()
+            .map(|h| h.join().expect("sin pánico"))
+            .filter(Result::is_ok)
+            .count();
+        assert_eq!(ok, 3);
+        assert_eq!(m.lock().len(), 3);
+        assert_eq!(m.reserved.load(Ordering::SeqCst), 0);
+        m.close_all();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn si_el_front_no_escucha_se_cierra_la_sesion_y_sus_procesos() {
+        let m = PtyManager::default();
+        let escucha = Arc::new(AtomicBool::new(true));
+        let flag = escucha.clone();
+        let id = m
+            .open(24, 80, move |_| flag.load(Ordering::SeqCst))
+            .unwrap();
+        let s = m.get(&id).unwrap();
+        let nietos = lanzar_nieto(&m, &id, &s);
+        // El front "se va": el próximo bloque de salida no se puede entregar.
+        escucha.store(false, Ordering::SeqCst);
+        m.write(&id, "echo hola\r\n").unwrap();
+        assert!(job::wait_until(|| m.lock().is_empty()), "sesión abierta");
+        assert!(m.write(&id, "x").is_err());
+        for p in nietos {
+            assert!(job::wait_until(|| !job::process_alive(p)), "nieto vivo");
+        }
+        assert!(job::wait_until(|| lock(&s.child)
+            .try_wait()
+            .unwrap()
+            .is_some()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn close_all_durante_un_open_descarta_la_sesion_nueva() {
+        let m = Arc::new(PtyManager::default());
+        let pid = std::cell::Cell::new(0);
+        let m2 = m.clone();
+        // Simula F5 en medio del open: close_all corre tras el spawn.
+        let r = m.open_with(
+            24,
+            80,
+            |_| true,
+            |_, child| {
+                pid.set(child.process_id().unwrap());
+                m2.close_all();
+                Ok(())
+            },
+        );
+        assert_eq!(
+            r.unwrap_err(),
+            "La página se recargó mientras se abría la terminal"
+        );
+        assert!(m.lock().is_empty(), "sesión registrada");
+        assert_eq!(m.reserved.load(Ordering::SeqCst), 0);
+        assert!(
+            job::wait_until(|| !job::process_alive(pid.get())),
+            "hijo vivo"
+        );
+        // Un open posterior funciona normal.
+        let (_id, _rx) = open_with_channel(&m);
+        m.close_all();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn al_terminar_solo_se_libera_el_cupo_y_mueren_los_nietos() {
+        let m = PtyManager::with_max(1);
+        let (id, rx) = open_with_channel(&m);
+        let s = m.get(&id).unwrap();
+        let nietos = lanzar_nieto(&m, &id, &s);
+        m.write(&id, "exit\r\n").unwrap();
+        let (out, code) = pump(&m, &id, &rx, |_| false);
+        assert_eq!(code, Some(0), "salida: {out:?}");
+        assert!(job::wait_until(|| m.lock().is_empty()), "sesión en el mapa");
+        for p in nietos {
+            assert!(job::wait_until(|| !job::process_alive(p)), "nieto vivo");
+        }
+        // Tras `Exit`, escribir da id inexistente y cerrar es inofensivo.
+        assert_eq!(m.write(&id, "x").unwrap_err(), "terminal inexistente");
+        assert!(m.close(&id).is_ok());
+        // El cupo se liberó: con tope 1 se puede abrir otra.
+        let (_id2, _rx2) = open_with_channel(&m);
+        m.close_all();
+    }
+
+    #[test]
+    fn solo_started_cierra_las_terminales() {
+        use tauri::webview::PageLoadEvent::{Finished, Started};
+        assert!(should_close_on_page_load(Started));
+        assert!(!should_close_on_page_load(Finished));
+    }
+
+    #[test]
     fn id_inexistente_devuelve_error() {
         let m = PtyManager::default();
         assert!(m.write("nope", "x").is_err());
@@ -405,7 +657,7 @@ mod tests {
     #[test]
     fn tamano_cero_es_error() {
         let m = PtyManager::default();
-        assert!(m.open(0, 80, |_| {}).is_err());
+        assert!(m.open(0, 80, |_| true).is_err());
         let (id, _rx) = open_with_channel(&m);
         assert!(m.resize(&id, 0, 0).is_err());
         m.close(&id).unwrap();
@@ -419,8 +671,8 @@ mod tests {
         assert!(m.resize(&id, 1, 1).is_ok());
         assert!(m.resize(&id, MAX_ROWS + 1, 80).is_err());
         assert!(m.resize(&id, 24, MAX_COLS + 1).is_err());
-        assert!(m.open(MAX_ROWS + 1, 80, |_| {}).is_err());
-        assert!(m.open(24, MAX_COLS + 1, |_| {}).is_err());
+        assert!(m.open(MAX_ROWS + 1, 80, |_| true).is_err());
+        assert!(m.open(24, MAX_COLS + 1, |_| true).is_err());
         m.close(&id).unwrap();
     }
 
@@ -538,7 +790,7 @@ mod tests {
         let r = m.open_with(
             24,
             80,
-            |_| {},
+            |_| true,
             |_, child| {
                 pid.set(child.process_id().unwrap());
                 Err("fallo inyectado".into())

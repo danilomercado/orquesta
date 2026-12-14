@@ -12,6 +12,15 @@ fn app_name() -> &'static str {
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(std::sync::Arc::new(pty::PtyManager::default()))
+        // Hoy hay una sola ventana: se cierran todas las terminales. Con más
+        // webviews habría que cerrar solo las de `webview.label()`.
+        .on_page_load(|webview, payload| {
+            if pty::should_close_on_page_load(payload.event()) {
+                webview
+                    .state::<std::sync::Arc<pty::PtyManager>>()
+                    .close_all();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             app_name,
             pty::pty_open,

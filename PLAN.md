@@ -129,7 +129,10 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
 - Detalle: (1) si `on_event.send` falla, el lector cierra la sesión; (2) `on_page_load` con `PageLoadEvent::Started` llama a `close_all` (cubre F5 y la recarga de Vite: el Channel viejo puede no dar error); (3) tope de 16 terminales abiertas, `pty_open` devuelve error claro al pasarlo.
 - Tests: send que falla cierra la sesión; abrir 16 pasa y la 17 falla; tras cerrar una se puede abrir otra.
-- Estado: pendiente
+- Estado: hecho. El lector recibe el mapa (`Arc<Mutex<HashMap>>`) y su id y cierra con `close_session` si el callback devuelve `false` (`send` fallido); `on_page_load` Started cierra todo (una sola ventana hoy: con más webviews, cerrar solo las de `webview.label()`); tope 16 con reserva de cupo bajo el lock del mapa (`reserved` + `Reservation` que se libera si `open` falla). Arreglos de la auditoría: época (`epoch`) que sube en `close_all` y hace descartar la sesión de un `open` en curso durante F5; el vigilante cierra la sesión tras `Exit` (libera cupo y job); el lector suelta el reader antes de cerrar.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: `opens_concurrentes_nunca_superan_el_tope` es test de humo; sin el lock pasaría casi siempre (la ventana chequeo→`fetch_add` es de ns). Si se quiere determinista, hook de pausa solo para tests.
+  - Baja: el cierre por "send falló" casi solo se activa al cerrar la app; la protección real ante F5 es `on_page_load` + la época.
 
 #### T1.8 Aviso de salida sin `sleep` y UTF-8 partido
 - Objetivo: orden garantizado (`data` siempre antes de `exit`, nada después de `close`) y decodificación correcta.
