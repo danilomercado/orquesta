@@ -112,6 +112,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(document, "fonts");
 });
 
 async function montarConId() {
@@ -304,7 +306,6 @@ describe("terminal", () => {
     );
     render(<Terminal />);
     expect(term().opts.theme.background).toBe("#12101d");
-    vi.restoreAllMocks();
   });
 
   it("al cargar las fuentes vuelve a ajustar y avisa a Rust si cambia el tamaño", async () => {
@@ -322,6 +323,145 @@ describe("terminal", () => {
     });
     expect(fit.mock.calls.length).toBe(antes + 1);
     expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 24, cols: 60 });
-    Reflect.deleteProperty(document, "fonts");
+  });
+
+  it("el guard de fuentes: si cargan después de desmontar no hay fit ni pty_resize", async () => {
+    let listas!: () => void;
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { ready: new Promise<void>((r) => (listas = r)) },
+    });
+    const { unmount } = await montarConId();
+    const fit = h.fits[h.fits.length - 1].fit;
+    term().cols = 60;
+    unmount();
+    const antes = fit.mock.calls.length;
+    await act(async () => {
+      listas();
+    });
+    expect(fit.mock.calls.length).toBe(antes);
+    expect(llamadas("pty_resize")).toHaveLength(0);
+  });
+
+  it("un write encolado se descarta si llega exit", async () => {
+    const resolvers: (() => void)[] = [];
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" ? new Promise<void>((res) => resolvers.push(res)) : base(cmd, ...r),
+    );
+    await montarConId();
+    term().handler("a");
+    term().handler("b");
+    await tick();
+    canal().onmessage({ kind: "exit", code: 0 });
+    resolvers[0]();
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a"]);
+  });
+
+  it("un write encolado se descarta si se desmonta con otro en vuelo", async () => {
+    const resolvers: (() => void)[] = [];
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" ? new Promise<void>((res) => resolvers.push(res)) : base(cmd, ...r),
+    );
+    const { unmount } = await montarConId();
+    term().handler("a");
+    term().handler("b");
+    await tick();
+    unmount();
+    resolvers[0]();
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a"]);
+  });
+
+  const avisos = (texto: string) =>
+    term().write.mock.calls.filter((c: string[]) => c[0].includes(texto)).length;
+
+  it("un pegado de N trozos que falla avisa una sola vez", async () => {
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" ? Promise.reject("x") : base(cmd, ...r),
+    );
+    await montarConId();
+    term().handler("x".repeat(40000));
+    await tick();
+    expect(avisos("No se pudo enviar")).toBe(1);
+  });
+
+  it("tras un pegado fallido, el siguiente write llega y el aviso sale una sola vez", async () => {
+    const base = h.invoke.getMockImplementation()!;
+    let n = 0;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" && n++ === 0 ? Promise.reject("x") : base(cmd, ...r),
+    );
+    await montarConId();
+    term().handler("x".repeat(40000));
+    await tick();
+    term().handler("b");
+    await tick();
+    expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["x".repeat(16384), "b"]);
+    expect(avisos("No se pudo enviar")).toBe(1);
+  });
+
+  it("no avisa 'No se pudo enviar' si el write en vuelo falla tras el exit", async () => {
+    const rechazos: ((e: unknown) => void)[] = [];
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_write" ? new Promise<void>((_, rej) => rechazos.push(rej)) : base(cmd, ...r),
+    );
+    await montarConId();
+    term().handler("a");
+    await tick();
+    canal().onmessage({ kind: "exit", code: 0 });
+    rechazos[0]("terminal inexistente");
+    await tick();
+    expect(avisos("No se pudo enviar")).toBe(0);
+  });
+
+  it("no avisa 'No se pudo redimensionar' si el resize en vuelo falla tras el exit", async () => {
+    const rechazos: ((e: unknown) => void)[] = [];
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_resize" ? new Promise<void>((_, rej) => rechazos.push(rej)) : base(cmd, ...r),
+    );
+    await montarConId();
+    term().rows = 30;
+    obs().cb();
+    expect(rechazos).toHaveLength(1);
+    canal().onmessage({ kind: "exit", code: 0 });
+    rechazos[0]("la terminal ya terminó");
+    await tick();
+    expect(avisos("No se pudo redimensionar")).toBe(0);
+  });
+
+  it("sí avisa si el resize falla con el programa vivo", async () => {
+    const base = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((cmd: unknown, ...r: unknown[]) =>
+      cmd === "pty_resize" ? Promise.reject("x") : base(cmd, ...r),
+    );
+    await montarConId();
+    term().rows = 30;
+    obs().cb();
+    await tick();
+    expect(avisos("No se pudo redimensionar")).toBe(1);
+  });
+
+  it("rAF: un ajuste ajeno no libera el 'programado' y el cleanup cancela el frame", async () => {
+    const frames: (() => void)[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: () => void) => frames.push(cb));
+    const { unmount } = render(<Terminal />);
+    obs().cb();
+    expect(frames).toHaveLength(1);
+    // pty_open resuelve -> el `ajustar` interno no debe permitir un segundo frame.
+    abrir("t1");
+    await tick();
+    obs().cb();
+    expect(frames).toHaveLength(1);
+    frames[0]();
+    obs().cb();
+    expect(frames).toHaveLength(2);
+    unmount();
+    expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(2);
   });
 });

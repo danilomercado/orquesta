@@ -110,15 +110,73 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 - Decisiones de Danilo: aprobado el crate `windows-sys` (versión exacta a fijar al implementarlo) para un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, requisito antes de T2.4 (ver anotación Media de T1.3b); la terminal queda sin botón de reabrir tras `exit` hasta T2.4.
 - Estado: hecho (falta `tauri build` de Danilo).
 
+### Lote 3: PTY robusto (`feat/lote-3-pty-robusto`)
+Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisión de Danilo (2026-12-14): va antes de T2.1.
+
+#### T1.6 Job Object: matar el árbol de procesos
+- Objetivo: al cerrar una terminal o salir de la app (aunque muera sin `RunEvent::Exit`) no sobrevive ningún nieto (node de `claude`, MCP, `git`).
+- Archivos: `src-tauri/Cargo.toml`, `src-tauri/src/pty/job.rs` (nuevo), `src-tauri/src/pty/mod.rs`.
+- Detalle: crate `windows-sys` (aprobado por Danilo; versión exacta, preferir una que ya esté en `Cargo.lock`, solo las features necesarias) solo en `[target.'cfg(windows)'.dependencies]`. Un Job Object por terminal con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; el hijo se asigna al job apenas se lanza; el handle del job vive en la sesión y se cierra al cerrarla (eso mata el árbol). `unsafe` mínimo, encapsulado en `job.rs` con un tipo dueño del handle (`Drop` cierra) y comentario `// SAFETY:` en cada bloque.
+- Tests: cerrar la terminal mata a un nieto (p. ej. `cmd /c start /b ping -n 30 127.0.0.1` y comprobar por PID que ya no existe); `close_all` idem; error al crear el job se informa sin dejar el hijo vivo.
+- Estado: hecho (`windows-sys` =0.61.2, features `Win32_Foundation`, `Win32_Security`, `Win32_System_JobObjects`, `Win32_System_Threading`; ya estaba en `Cargo.lock`, sin duplicar). Job creado antes del spawn; si asignar falla se mata al hijo y `open` devuelve error. Arreglos de la auditoría: la asignación usa el handle de portable-pty (`as_raw_handle`, sin reabrir por PID), el camino de error de `open` es `open_with` con asignación inyectable y tiene test, `process_ids` usa `offset_of!`, y el comentario de la ventana spawn→asignación aclara que no hay `CREATE_SUSPENDED` y que en T2.4 se verifica con `claude`.
+- Anotaciones de la auditoría (pendientes):
+  - Media, en T2.4: portable-pty llama a `CreateProcessW` sin `CREATE_SUSPENDED`; lo que `claude` lance antes de `assign_handle` queda fuera del job. Al cambiar a `claude`, test con `process_ids()` de que los procesos de arranque quedan en el job; si escapan, evaluar un wrapper que se autoasigne antes de lanzar `claude`.
+  - Baja, decisión de producto de Danilo en T2.4: `KILL_ON_JOB_CLOSE` también cierra navegadores o editores lanzados desde la terminal (`claude /login`, `start https://...`, `code .`) si no estaban abiertos.
+  - Solo Windows: `compile_error!` fuera de Windows (ya puesto en `pty/mod.rs`).
+
+#### T1.7 Sesiones huérfanas y tope de terminales
+- Objetivo: ningún PTY queda vivo sin un front que lo escuche.
+- Archivos: `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
+- Detalle: (1) si `on_event.send` falla, el lector cierra la sesión; (2) `on_page_load` con `PageLoadEvent::Started` llama a `close_all` (cubre F5 y la recarga de Vite: el Channel viejo puede no dar error); (3) tope de 16 terminales abiertas, `pty_open` devuelve error claro al pasarlo.
+- Tests: send que falla cierra la sesión; abrir 16 pasa y la 17 falla; tras cerrar una se puede abrir otra.
+- Estado: hecho. El lector recibe el mapa (`Arc<Mutex<HashMap>>`) y su id y cierra con `close_session` si el callback devuelve `false` (`send` fallido); `on_page_load` Started cierra todo (una sola ventana hoy: con más webviews, cerrar solo las de `webview.label()`); tope 16 con reserva de cupo bajo el lock del mapa (`reserved` + `Reservation` que se libera si `open` falla). Arreglos de la auditoría: época (`epoch`) que sube en `close_all` y hace descartar la sesión de un `open` en curso durante F5; el vigilante cierra la sesión tras `Exit` (libera cupo y job); el lector suelta el reader antes de cerrar.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: `opens_concurrentes_nunca_superan_el_tope` es test de humo; sin el lock pasaría casi siempre (la ventana chequeo→`fetch_add` es de ns). Si se quiere determinista, hook de pausa solo para tests.
+  - Baja: el cierre por "send falló" casi solo se activa al cerrar la app; la protección real ante F5 es `on_page_load` + la época.
+  - Baja (pasa a T1.9, front): aviso falso "No se pudo enviar/redimensionar" si un `write`/`resize` en vuelo llega después de que el vigilante cerró la sesión por exit; arreglo: no avisar si `terminado` ya es true.
+  - Baja (resuelta en T1.8): `close_session` por fin del programa debe ocurrir después de que el lector entregó toda la salida (EOF), no por tiempo.
+
+#### T1.8 Aviso de salida sin `sleep` y UTF-8 partido
+- Objetivo: orden garantizado (`data` siempre antes de `exit`, nada después de `close`) y decodificación correcta.
+- Archivos: `src-tauri/src/pty/mod.rs` (y `src-tauri/src/pty/utf8.rs` si conviene separar).
+- Detalle: el lector manda `Exit` al ver EOF, sin las esperas de 150/100 ms. Función pura `split_utf8(&[u8]) -> (String, Vec<u8>)` que devuelve el texto válido y los bytes de un carácter cortado al final; un byte inválido en el medio da un solo U+FFFD. Tests débiles de T1.3b: el tope de `write` contra una sesión real comparando el mensaje, `close_concurrente_con_write` con `Barrier`, sin ventanas atadas a `sleep`.
+- Tests: "ñ" partida entre dos bloques, `0xFF` en el medio, emoji de 4 bytes cortado en cada posición, bloque vacío; `exit` llega después de toda la `data`.
+- Estado: hecho. El vigilante, al ver terminar al hijo, suelta el master (ClosePseudoConsole), espera el EOF del lector (canal que se desconecta cuando el lector termina; tope de seguridad 5 s), manda `Exit` y recién entonces cierra la sesión. `Gate` (`closed` + lock de emisión) garantiza que nada sale después de `close`. `split_utf8` en `pty/utf8.rs`. Tests débiles de T1.3b reforzados (mensaje exacto del tope, `Barrier`, sin ventanas con `sleep`). Arreglos de la auditoría: `close_all_detached` (kill en otro hilo) para `on_page_load` por el riesgo de deadlock con el hilo de UI (p. ej. `tauri/tracing`), `RunEvent::Exit` usa `close_all_on_exit` (suelta solo el job) y `close_all` sincrónico queda para Drop y tests; carácter cortado en EOF da un solo U+FFFD; el timeout sella la sesión con `Exit` en su turno; el master se suelta fuera de su lock; tests más estrictos. Segunda ronda: `close_all_on_exit` (suelta solo el job, sin compuerta ni espera) para `RunEvent::Exit`; el vigilante cierra la sesión también si `try_wait` da error.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: `nada_llega_despues_de_close` no vigila el intervalo entre que `close` vuelve y `cerrado.store(true)`; sirve para mutaciones gruesas del Gate.
+
+#### T1.9 Tests pendientes de la terminal (front)
+- Objetivo: cerrar las anotaciones Media/Baja de T1.4 que son del front.
+- Archivos: `src/features/terminal/usePty.ts`, `src/features/terminal/Terminal.test.tsx`.
+- Detalle: no tocar `programado` dentro de `ajustar` y cancelar siempre el frame en el cleanup; test del guard `if (!activo) return` (fuentes que cargan después de desmontar: sin `fit` ni `pty_resize`); mocks restaurados en `afterEach`; test de write encolado descartado tras `exit` o al desmontar; un solo aviso de error si un pegado de N trozos falla. No avisar "No se pudo enviar/redimensionar" si `terminado` ya es true (write/resize en vuelo tras el cierre por exit; anotación Baja de T1.7).
+- Estado: hecho. `programado` lo baja el callback del frame (no `ajustar`) y el cleanup siempre cancela el frame; guard `activo` de fuentes con test; mocks restaurados en `afterEach`; writes encolados descartados tras `exit`/desmontaje; un solo aviso por pegado fallido; sin avisos de envío/resize fallido si `terminado`.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: el test de rAF no distingue el cancel incondicional del viejo `if (programado)` (al desmontar `programado` está en true); el cancel incondicional queda como defensa.
+
 ## Fase 2: proyecto, equipo y tarea
 
 ### T2.1 Abrir proyecto
 - Objetivo: elegir una carpeta y validarla.
-- Archivos: `src-tauri/src/projects/mod.rs`, `src/features/projects/OpenProject.tsx`.
-- Detalle: diálogo del sistema; exige repo git con al menos un commit (si no, ofrecer `git init` + commit inicial con confirmación). Recientes en JSON en la carpeta de datos de la app.
 - Seguridad: canonicalizar la ruta; guardar solo rutas, nunca contenido.
 - Criterios de aceptación: abre un repo válido, rechaza una carpeta sin git con mensaje claro.
-- Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido.
+- Decisiones de Danilo (2026-12-14): partida en tres; selector con el plugin oficial `tauri-plugin-dialog` (versión exacta) y solo el permiso `dialog:allow-open`.
+
+#### T2.1a Validar proyecto y recientes (Rust)
+- Archivos: `src-tauri/src/projects/mod.rs`, `src-tauri/src/projects/recent.rs`, registro en `lib.rs`.
+- Detalle: comando que recibe una ruta, la canonicaliza y exige repo git con al menos un commit (`git rev-parse`). Recientes en JSON en la carpeta de datos de la app (formato con `version`), máx. 10, sin duplicados, los que ya no existen se descartan al leer.
+- Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido, JSON corrupto, duplicados, tope.
+- Estado: pendiente
+
+#### T2.1b Inicializar repo con confirmación (Rust)
+- Archivos: `src-tauri/src/projects/init.rs`.
+- Detalle: si la carpeta no es repo o no tiene commits, comando aparte `git init` + commit inicial vacío (`--allow-empty`), solo sobre una ruta ya validada y con confirmación explícita en la UI.
+- Tests: carpeta sin git queda con un commit; repo con commits rechazado; ruta no validada rechazada.
+- Estado: pendiente
+
+#### T2.1c Pantalla "Abrir proyecto"
+- Archivos: `src/features/projects/OpenProject.tsx` (+ test).
+- Detalle: botón que abre el diálogo nativo, lista de recientes, mensaje claro si falla y confirmación para `git init`.
+- Tests: error mostrado como texto, confirmación cancelable, reciente que abre.
 - Estado: pendiente
 
 ### T2.2 Equipo por proyecto (Rust)

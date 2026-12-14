@@ -12,6 +12,16 @@ fn app_name() -> &'static str {
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(std::sync::Arc::new(pty::PtyManager::default()))
+        // Hoy hay una sola ventana: se cierran todas las terminales. Con más
+        // webviews habría que cerrar solo las de `webview.label()`. Esto corre en el
+        // hilo de UI: no puede esperar a la compuerta de eventos (ver `emit`).
+        .on_page_load(|webview, payload| {
+            if pty::should_close_on_page_load(payload.event()) {
+                webview
+                    .state::<std::sync::Arc<pty::PtyManager>>()
+                    .close_all_detached();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             app_name,
             pty::pty_open,
@@ -27,7 +37,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             handle
                 .state::<std::sync::Arc<pty::PtyManager>>()
-                .close_all();
+                .close_all_on_exit();
         }
     });
 }

@@ -77,14 +77,23 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
     };
 
     // Cadena de promesas: cada write espera al anterior, así llegan en orden a Rust.
+    // Un pegado de N trozos que falla avisa una sola vez y descarta los trozos restantes.
     let cadena: Promise<unknown> = Promise.resolve();
     const escribir = (ptyId: string, data: string) => {
+      let fallo = false;
       for (const trozo of partir(data)) {
         cadena = cadena
           .then(() =>
-            activo && !terminado ? invoke("pty_write", { id: ptyId, data: trozo }) : undefined,
+            fallo || !activo || terminado
+              ? undefined
+              : invoke("pty_write", { id: ptyId, data: trozo }),
           )
-          .catch(() => avisar("No se pudo enviar a la terminal"));
+          .catch(() => {
+            if (fallo) return;
+            fallo = true;
+            // Si el programa ya terminó, Rust cerró la sesión: el error es esperable.
+            if (!terminado) avisar("No se pudo enviar a la terminal");
+          });
       }
     };
 
@@ -107,7 +116,6 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
     });
 
     const ajustar = () => {
-      programado = false;
       if (!activo) return;
       fit.fit();
       const rows = acotar(term.rows, MAX_ROWS);
@@ -115,12 +123,18 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
       if (rows === enviado.rows && cols === enviado.cols) return;
       if (id === null || terminado) return;
       enviado = { rows, cols };
-      invoke("pty_resize", { id, rows, cols }).catch(() => avisar("No se pudo redimensionar"));
+      invoke("pty_resize", { id, rows, cols }).catch(() => {
+        if (!terminado) avisar("No se pudo redimensionar");
+      });
     };
     const observer = new ResizeObserver(() => {
       if (programado) return;
       programado = true;
-      frame = requestAnimationFrame(ajustar);
+      // El propio frame baja `programado`: `ajustar` también se llama desde otros lados.
+      frame = requestAnimationFrame(() => {
+        programado = false;
+        ajustar();
+      });
     });
     observer.observe(el);
     // Las fuentes web cargan después del primer fit: sin esto las columnas quedan medidas
@@ -149,7 +163,7 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
 
     return () => {
       activo = false;
-      if (programado) cancelAnimationFrame(frame);
+      cancelAnimationFrame(frame);
       observer.disconnect();
       onData.dispose();
       canal.onmessage = () => {};
