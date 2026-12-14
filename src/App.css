@@ -408,3 +408,24 @@ button.crumb {
   border-radius: 6px;
   background: var(--panel);
 }
+
+/* El menú nunca pasa el ancho de la ventana; en pantallas angostas se ancla a la barra. */
+.menu {
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+}
+.chev {
+  margin-left: 6px;
+  font-size: 10px;
+}
+@media (max-width: 600px) {
+  .titlebar {
+    position: relative;
+  }
+  .crumb-menu {
+    position: static;
+  }
+  .menu {
+    left: 16px;
+  }
+}

@@ -227,6 +227,9 @@ export function ProjectMenu({
         onClick={() => setAbierto(!abierto)}
       >
         {project.name}
+        <span className="chev" aria-hidden="true">
+          ▾
+        </span>
       </button>
       {abierto && (
         <div className="menu">
