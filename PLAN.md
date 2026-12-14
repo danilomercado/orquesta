@@ -165,7 +165,13 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/projects/mod.rs`, `src-tauri/src/projects/recent.rs`, registro en `lib.rs`.
 - Detalle: comando que recibe una ruta, la canonicaliza y exige repo git con al menos un commit (`git rev-parse`). Recientes en JSON en la carpeta de datos de la app (formato con `version`), máx. 10, sin duplicados, los que ya no existen se descartan al leer.
 - Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido, JSON corrupto, duplicados, tope.
-- Estado: pendiente
+- Estado: hecho. Comandos `project_open(path) -> Project {path, name}` y `project_recent()`; error `ProjectError` etiquetado por `kind` (`not_found`, `not_dir`, `no_repo`, `no_commits`, `git_missing`, `unsupported`, `not_root`, `worktree`, `git_error{message}`, `io{message}`). Decisiones de Danilo (2026-12-14): se rechaza la carpeta que no es la raíz del repo (`not_root`, sin devolver la ruta del padre) y los worktrees enlazados (`worktree`). Exige HEAD. Forma de ruta validada ANTES de tocar el disco: solo UTF-8 absoluta con letra de unidad (`C:\` o `\\?\C:\`); UNC (`\\srv\x`), `\\.\pipe`, relativas y no UTF-8 son `unsupported` (evita SMB/NTLM); el mismo filtro se aplica a `recent.json` al leer. `no_repo` = git falla y no hay `.git` en la carpeta (no depende del idioma); con `.git` roto es `git_error`. Un solo constructor de git: sin variables `GIT_*` heredadas, `core.fsmonitor=false`, `core.hooksPath=NUL`. Si guardar recientes falla, `project_open` igual devuelve el proyecto. Arreglos de la auditoría aplicados. Primer formato persistido: `recent.json` en la carpeta de datos, `{ "version": 1, "projects": [ { "path", "opened_at" (segundos Unix) } ] }`; máx. 10, sin duplicados sin distinguir mayúsculas (también al leer), escritura atómica (`.tmp` + `sync_all` + rename), corrupto o versión desconocida = lista vacía.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: git sin timeout (un `.git` con gitdir UNC o include UNC puede colgar git y filtrar NTLM a ese host; inherente a correr git sobre repos ajenos). A futuro: timeout con wait+kill al crear `src-tauri/src/git/`.
+  - Baja: `core.hooksPath=NUL` en Windows es una ruta relativa (`NUL\pre-commit`, se resuelve contra el worktree); hoy `rev-parse` no corre hooks. Al crear `src-tauri/src/git/`, usar una carpeta vacía absoluta en app_data (comentario de `git_command` corregido).
+  - Baja: un symlink de directorio a una UNC elegido a mano hace que `canonicalize` abra SMB; mismo caso que una unidad de red mapeada.
+  - Baja: un repo normal con `core.bare=true` o `core.worktree` inválido en su config da `not_root` aunque se eligió la raíz; mensaje confuso pero seguro (nunca ofrece git init).
+  - Nota: T2.1a quedó en ~350 líneas de producción por los arreglos de la auditoría.
 
 #### T2.1b Inicializar repo con confirmación (Rust)
 - Archivos: `src-tauri/src/projects/init.rs`.
