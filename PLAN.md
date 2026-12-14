@@ -110,15 +110,60 @@ Regla para todas las tareas: al cerrarla se le explica a Danilo qué se hizo y p
 - Decisiones de Danilo: aprobado el crate `windows-sys` (versión exacta a fijar al implementarlo) para un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, requisito antes de T2.4 (ver anotación Media de T1.3b); la terminal queda sin botón de reabrir tras `exit` hasta T2.4.
 - Estado: hecho (falta `tauri build` de Danilo).
 
+### Lote 3: PTY robusto (`feat/lote-3-pty-robusto`)
+Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisión de Danilo (2026-12-14): va antes de T2.1.
+
+#### T1.6 Job Object: matar el árbol de procesos
+- Objetivo: al cerrar una terminal o salir de la app (aunque muera sin `RunEvent::Exit`) no sobrevive ningún nieto (node de `claude`, MCP, `git`).
+- Archivos: `src-tauri/Cargo.toml`, `src-tauri/src/pty/job.rs` (nuevo), `src-tauri/src/pty/mod.rs`.
+- Detalle: crate `windows-sys` (aprobado por Danilo; versión exacta, preferir una que ya esté en `Cargo.lock`, solo las features necesarias) solo en `[target.'cfg(windows)'.dependencies]`. Un Job Object por terminal con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; el hijo se asigna al job apenas se lanza; el handle del job vive en la sesión y se cierra al cerrarla (eso mata el árbol). `unsafe` mínimo, encapsulado en `job.rs` con un tipo dueño del handle (`Drop` cierra) y comentario `// SAFETY:` en cada bloque.
+- Tests: cerrar la terminal mata a un nieto (p. ej. `cmd /c start /b ping -n 30 127.0.0.1` y comprobar por PID que ya no existe); `close_all` idem; error al crear el job se informa sin dejar el hijo vivo.
+- Estado: pendiente
+
+#### T1.7 Sesiones huérfanas y tope de terminales
+- Objetivo: ningún PTY queda vivo sin un front que lo escuche.
+- Archivos: `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
+- Detalle: (1) si `on_event.send` falla, el lector cierra la sesión; (2) `on_page_load` con `PageLoadEvent::Started` llama a `close_all` (cubre F5 y la recarga de Vite: el Channel viejo puede no dar error); (3) tope de 16 terminales abiertas, `pty_open` devuelve error claro al pasarlo.
+- Tests: send que falla cierra la sesión; abrir 16 pasa y la 17 falla; tras cerrar una se puede abrir otra.
+- Estado: pendiente
+
+#### T1.8 Aviso de salida sin `sleep` y UTF-8 partido
+- Objetivo: orden garantizado (`data` siempre antes de `exit`, nada después de `close`) y decodificación correcta.
+- Archivos: `src-tauri/src/pty/mod.rs` (y `src-tauri/src/pty/utf8.rs` si conviene separar).
+- Detalle: el lector manda `Exit` al ver EOF, sin las esperas de 150/100 ms. Función pura `split_utf8(&[u8]) -> (String, Vec<u8>)` que devuelve el texto válido y los bytes de un carácter cortado al final; un byte inválido en el medio da un solo U+FFFD. Tests débiles de T1.3b: el tope de `write` contra una sesión real comparando el mensaje, `close_concurrente_con_write` con `Barrier`, sin ventanas atadas a `sleep`.
+- Tests: "ñ" partida entre dos bloques, `0xFF` en el medio, emoji de 4 bytes cortado en cada posición, bloque vacío; `exit` llega después de toda la `data`.
+- Estado: pendiente
+
+#### T1.9 Tests pendientes de la terminal (front)
+- Objetivo: cerrar las anotaciones Media/Baja de T1.4 que son del front.
+- Archivos: `src/features/terminal/usePty.ts`, `src/features/terminal/Terminal.test.tsx`.
+- Detalle: no tocar `programado` dentro de `ajustar` y cancelar siempre el frame en el cleanup; test del guard `if (!activo) return` (fuentes que cargan después de desmontar: sin `fit` ni `pty_resize`); mocks restaurados en `afterEach`; test de write encolado descartado tras `exit` o al desmontar; un solo aviso de error si un pegado de N trozos falla.
+- Estado: pendiente
+
 ## Fase 2: proyecto, equipo y tarea
 
 ### T2.1 Abrir proyecto
 - Objetivo: elegir una carpeta y validarla.
-- Archivos: `src-tauri/src/projects/mod.rs`, `src/features/projects/OpenProject.tsx`.
-- Detalle: diálogo del sistema; exige repo git con al menos un commit (si no, ofrecer `git init` + commit inicial con confirmación). Recientes en JSON en la carpeta de datos de la app.
 - Seguridad: canonicalizar la ruta; guardar solo rutas, nunca contenido.
 - Criterios de aceptación: abre un repo válido, rechaza una carpeta sin git con mensaje claro.
-- Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido.
+- Decisiones de Danilo (2026-12-14): partida en tres; selector con el plugin oficial `tauri-plugin-dialog` (versión exacta) y solo el permiso `dialog:allow-open`.
+
+#### T2.1a Validar proyecto y recientes (Rust)
+- Archivos: `src-tauri/src/projects/mod.rs`, `src-tauri/src/projects/recent.rs`, registro en `lib.rs`.
+- Detalle: comando que recibe una ruta, la canonicaliza y exige repo git con al menos un commit (`git rev-parse`). Recientes en JSON en la carpeta de datos de la app (formato con `version`), máx. 10, sin duplicados, los que ya no existen se descartan al leer.
+- Tests: ruta inexistente, carpeta sin git, repo sin commits, repo válido, JSON corrupto, duplicados, tope.
+- Estado: pendiente
+
+#### T2.1b Inicializar repo con confirmación (Rust)
+- Archivos: `src-tauri/src/projects/init.rs`.
+- Detalle: si la carpeta no es repo o no tiene commits, comando aparte `git init` + commit inicial vacío (`--allow-empty`), solo sobre una ruta ya validada y con confirmación explícita en la UI.
+- Tests: carpeta sin git queda con un commit; repo con commits rechazado; ruta no validada rechazada.
+- Estado: pendiente
+
+#### T2.1c Pantalla "Abrir proyecto"
+- Archivos: `src/features/projects/OpenProject.tsx` (+ test).
+- Detalle: botón que abre el diálogo nativo, lista de recientes, mensaje claro si falla y confirmación para `git init`.
+- Tests: error mostrado como texto, confirmación cancelable, reciente que abre.
 - Estado: pendiente
 
 ### T2.2 Equipo por proyecto (Rust)
