@@ -3,6 +3,7 @@
 //! Nada de contenido de archivos.
 
 pub mod init;
+pub mod pick;
 mod recent;
 
 use serde::Serialize;

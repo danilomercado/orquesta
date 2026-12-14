@@ -187,6 +187,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src/features/projects/OpenProject.tsx` (+ test).
 - Detalle: botón que abre el diálogo nativo, lista de recientes, mensaje claro si falla y confirmación para `git init`.
 - Tests: error mostrado como texto, confirmación cancelable, reciente que abre.
+- Decisión de Danilo (2026-12-14): el selector se abre desde Rust (`project_pick() -> Option<String>` en `src-tauri/src/projects/pick.rs`, opciones fijas: solo carpetas, una, título fijo, sin carpeta inicial), sin permisos de `dialog` en el front. Motivo: con `dialog:allow-open` el front controla `defaultPath` y un front comprometido podría abrir el selector en una UNC (hash NTLM aunque se cancele), y el comando `open` del plugin agrega la carpeta a los scopes de asset/fs. Por eso NO hay paquete npm `@tauri-apps/plugin-dialog` y la capability queda en `core:default`. Archivos reales de la parte Rust: `Cargo.toml` (crate `tauri-plugin-dialog =2.9.0`), `lib.rs` (`.plugin(...)` y registro del comando), `capabilities/default.json` (sin cambios de permisos), `projects/pick.rs`. `project_pick` no valida: el front pasa la ruta a `project_open`.
+- Anotación Baja: si algún día se activa el asset protocol o se registra `tauri-plugin-fs`, revisar los scopes. Hoy `tauri-plugin-fs` entra solo como dependencia transitiva del plugin de diálogo y no se registra.
 - Estado: pendiente
 
 ### T2.2 Equipo por proyecto (Rust)
