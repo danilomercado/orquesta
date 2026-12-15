@@ -279,7 +279,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 #### T2.4c Terminales sin tarea (pantalla)
 - Archivos: `src/features/terminal/Terminal.tsx`, `src/App.tsx`.
 - Detalle: sin tarea, terminal vacía ("Sin tarea") y sin `cmd.exe`; con tarea, se conecta al `pty_id` que devolvió `task_start`. Se reinicia al cambiar de proyecto (anotación de T2.1c).
-- Estado: pendiente
+- Estado: hecho. `Terminal` recibe `launch(rows, cols, channel) => Promise<pty_id>` (o `null` = "Sin tarea", sin xterm ni comandos) y `onExit`. `usePty` lo llama una vez al montarse con el tamaño real y conserva todo lo anterior. Como StrictMode (desarrollo) monta dos veces el efecto y eso abriría dos `claude`, el lanzamiento y el cierre viven en una sesión por componente: el cierre (`pty_close`) se posterga un turno (`setTimeout 0`) y el remontaje lo cancela. Errores de `launch`: solo se muestra el mensaje de un `LaunchError` (texto fijo); cualquier otro rechazo da "No se pudo abrir la terminal.". Se remonta con `key` por proyecto. Tests adaptados al `launch`.
 
 ### T2.5 Diálogo "Nueva tarea"
 - Objetivo: prompt + elegir quiénes trabajan + arrancar.

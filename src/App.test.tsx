@@ -29,7 +29,11 @@ async function renderConProyecto() {
   return r;
 }
 
-vi.mock("./features/terminal/Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
+vi.mock("./features/terminal/Terminal", () => ({
+  Terminal: ({ launch }: { launch: unknown }) => (
+    <div data-testid={launch ? "terminal-activa" : "terminal-vacia"} />
+  ),
+}));
 
 function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });
@@ -77,10 +81,11 @@ describe("App (layout vacío)", () => {
 });
 
 describe("reapertura al iniciar", () => {
-  it("reabre el último reciente y muestra su nombre y la terminal", async () => {
+  it("reabre el último reciente y muestra su nombre y las dos terminales sin tarea", async () => {
     await renderConProyecto();
     expect(api.projectOpen).toHaveBeenCalledWith(P.path);
-    expect(screen.getByTestId("terminal")).toBeTruthy();
+    expect(screen.getAllByTestId("terminal-vacia")).toHaveLength(2);
+    expect(screen.queryByTestId("terminal-activa")).toBeNull();
   });
 
   it("si project_open falla, queda sin proyecto y sin error", async () => {

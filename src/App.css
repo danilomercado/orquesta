@@ -290,6 +290,12 @@ kbd {
   background-color: var(--panel);
 }
 
+.xterm-host.sin-tarea {
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+}
+
 /* Abrir proyecto */
 .app {
   position: relative;

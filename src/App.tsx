@@ -120,9 +120,11 @@ function App() {
 
             <section className="term" aria-label="Terminales">
               <div className="pane">
-                <Terminal />
+                <Terminal key={project.path} launch={null} />
               </div>
-              <div className="pane" />
+              <div className="pane">
+                <Terminal key={project.path} launch={null} />
+              </div>
             </section>
           </main>
         )}
