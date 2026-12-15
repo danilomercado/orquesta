@@ -10,11 +10,11 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 /// Tope de archivos que se devuelven al front.
-const MAX_FILES: usize = 2000;
+pub(super) const MAX_FILES: usize = 2000;
 /// Un archivo sin seguimiento más grande que esto no se cuenta (`additions: null`).
-const MAX_TEXT: u64 = 1024 * 1024;
+pub(super) const MAX_TEXT: u64 = 1024 * 1024;
 /// Bytes que se miran buscando un NUL para decidir si es binario.
-const SNIFF: usize = 8192;
+pub(super) const SNIFF: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,8 +46,12 @@ pub struct Changes {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChangesError {
-    Project { error: ProjectError },
+    Project {
+        error: ProjectError,
+    },
     Slug,
+    /// Ruta de archivo que no es una de las cambiadas (o mal formada).
+    File,
     NoWorktree,
     GitError,
     GitMissing,
@@ -65,7 +69,7 @@ impl From<ProjectError> for ChangesError {
 
 /// Corre git (siempre por `git_command`) y devuelve la salida cruda si salió bien.
 /// `--no-optional-locks`: ni siquiera el refresco opcional del índice.
-fn git_out(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ChangesError> {
+pub(super) fn git_out(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ChangesError> {
     // `GIT_NO_LAZY_FETCH`: un clon parcial no baja blobs por la red.
     let out = run(git_command(dir)
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -78,7 +82,7 @@ fn git_out(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ChangesError> {
     }
 }
 
-fn is_sha(s: &str) -> bool {
+pub(super) fn is_sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -125,7 +129,7 @@ fn find_worktree(out: &[u8], expected: &Path) -> Option<String> {
 
 /// Campos separados por NUL, SIN filtrar (si no, los pares se desfasan). Se saca
 /// solo el vacío final que deja el último NUL.
-fn fields(out: &[u8]) -> Vec<&[u8]> {
+pub(super) fn fields(out: &[u8]) -> Vec<&[u8]> {
     let mut v: Vec<&[u8]> = out.split(|b| *b == 0).collect();
     if v.last().is_some_and(|f| f.is_empty()) {
         v.pop();
@@ -133,7 +137,7 @@ fn fields(out: &[u8]) -> Vec<&[u8]> {
     v
 }
 
-fn utf8(b: &[u8]) -> Option<&str> {
+pub(super) fn utf8(b: &[u8]) -> Option<&str> {
     std::str::from_utf8(b).ok().filter(|s| !s.is_empty())
 }
 
@@ -208,8 +212,16 @@ fn count_untracked(worktree: &Path, rel: &str) -> (Option<u32>, bool) {
     (u32::try_from(nl + extra).ok(), false)
 }
 
-/// Lógica del comando, con el tope como parámetro para poder probarlo.
-fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesError> {
+/// Proyecto, slug y worktree ya verificados, y la base de la tarea.
+pub(super) struct Located {
+    /// Ruta canónica del worktree.
+    pub worktree: PathBuf,
+    pub base: String,
+}
+
+/// Re-valida proyecto, slug y worktree, y calcula la base. Lo comparten
+/// `changes_list` y `changes_file`: las mismas validaciones para los dos.
+pub(super) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
     let project = projects::validate(path)?;
     if !is_valid_slug(slug) {
         return Err(ChangesError::Slug);
@@ -228,10 +240,26 @@ fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesEr
     if !is_sha(&base) {
         return Err(ChangesError::GitError);
     }
+    Ok(Located {
+        worktree: expected,
+        base,
+    })
+}
 
+/// Lógica del comando, con el tope como parámetro para poder probarlo.
+fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesError> {
+    list_at(&locate(path, slug)?, max)
+}
+
+/// Rutas y estados de todos los archivos cambiados (sin tope), sin leer el disco.
+/// El `bool` marca los archivos sin seguimiento (después se cuentan sus líneas).
+pub(super) type Gathered = BTreeMap<String, (ChangedFile, bool)>;
+
+pub(super) fn gather(loc: &Located) -> Result<Gathered, ChangesError> {
+    let (expected, base) = (&loc.worktree, &loc.base);
     let diff = |mode: &'static str| {
         git_out(
-            &expected,
+            expected,
             &[
                 "diff",
                 mode,
@@ -239,7 +267,7 @@ fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesEr
                 "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
-                &base,
+                base,
                 "--",
             ],
         )
@@ -247,12 +275,11 @@ fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesEr
     let stats = parse_numstat(&diff("--numstat")?);
     let named = parse_name_status(&diff("--name-status")?);
     let others = git_out(
-        &expected,
+        expected,
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?;
 
-    // El `bool` marca los archivos sin seguimiento (hay que mirar el disco).
-    let mut all: BTreeMap<String, (ChangedFile, bool)> = BTreeMap::new();
+    let mut all: Gathered = BTreeMap::new();
     for (p, status) in named {
         let (additions, deletions, binary) = stats.get(&p).copied().unwrap_or((None, None, false));
         let file = ChangedFile {
@@ -278,14 +305,20 @@ fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesEr
         };
         all.entry(p.to_string()).or_insert((file, true));
     }
+    Ok(all)
+}
 
+/// Lista con tope: solo a los que quedan se les cuentan las líneas del disco.
+pub(super) fn list_at(loc: &Located, max: usize) -> Result<Changes, ChangesError> {
+    let (expected, base) = (&loc.worktree, loc.base.clone());
+    let all = gather(loc)?;
     let truncated = all.len() > max;
     let files = all
         .into_values()
         .take(max)
         .map(|(mut f, untracked)| {
             if untracked {
-                (f.additions, f.binary) = count_untracked(&expected, &f.path);
+                (f.additions, f.binary) = count_untracked(expected, &f.path);
                 f.deletions = f.additions.map(|_| 0);
             }
             f
@@ -307,12 +340,12 @@ pub async fn changes_list(path: String, slug: String) -> Result<Changes, Changes
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::projects::testutil::TempDir;
     use serde_json::json;
 
-    fn g(dir: &Path, args: &[&str]) {
+    pub(crate) fn g(dir: &Path, args: &[&str]) {
         let out = git_command(dir)
             .env("GIT_CONFIG_GLOBAL", "NUL")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -330,19 +363,25 @@ mod tests {
         assert!(out.status.success(), "git {args:?} falló");
     }
 
-    fn put(dir: &Path, rel: &str, bytes: &[u8]) {
+    pub(crate) fn put(dir: &Path, rel: &str, bytes: &[u8]) {
         let p = dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, bytes).unwrap();
     }
 
-    fn commit_all(dir: &Path, msg: &str) {
+    pub(crate) fn commit_all(dir: &Path, msg: &str) {
         g(dir, &["add", "-A"]);
         g(dir, &["commit", "-q", "-m", msg]);
     }
 
     /// Repo con archivos base commiteados y un worktree `tarea`.
-    fn setup(t: &TempDir) -> (PathBuf, PathBuf) {
+    pub(crate) fn setup(t: &TempDir) -> (PathBuf, PathBuf) {
+        setup_with(t, |_| {})
+    }
+
+    /// Como `setup`, pero `pre` corre sobre el repo después del commit base y antes
+    /// de crear el worktree (debe commitear lo que haga: queda en la base).
+    pub(crate) fn setup_with(t: &TempDir, pre: impl Fn(&Path)) -> (PathBuf, PathBuf) {
         let r = t.path().join("repo");
         std::fs::create_dir_all(&r).unwrap();
         g(&r, &["init", "-q"]);
@@ -350,6 +389,7 @@ mod tests {
         put(&r, "borrar.txt", b"x\ny\n");
         put(&r, "mod.txt", b"1\n2\n3\n");
         commit_all(&r, "base");
+        pre(&r);
         g(
             &r,
             &[

@@ -63,7 +63,8 @@ pub fn run() {
             projects::team::team_save,
             projects::init::project_init,
             projects::pick::project_pick,
-            git::changes::changes_list
+            git::changes::changes_list,
+            git::versions::changes_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

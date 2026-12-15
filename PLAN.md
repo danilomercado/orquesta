@@ -373,7 +373,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: `git diff --numstat <base>...HEAD` más los no commiteados; versión base con `git show <base>:<ruta>`.
 - Seguridad: ruta validada dentro del worktree.
 - Tests: en un repo temporal: archivo nuevo, modificado, borrado; ruta con `..` rechazada.
-- Estado: partida en dos (T4.1a hecha, T4.1b pendiente).
+- Estado: partida en dos (T4.1a y T4.1b hechas).
 - Partida en dos:
 
 #### T4.1a Listar los cambios del worktree (Rust)
@@ -389,9 +389,19 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - Baja: `junction_en_claude_no_vale` pasa en verde si no se puede crear la junction.
 
 #### T4.1b Las dos versiones de un archivo (Rust)
-- Archivos: `src-tauri/src/git/changes.rs` (o `versions.rs`).
-- Detalle: versión base con `git show <base>:<ruta>` y versión actual del worktree, con la ruta validada dentro del worktree (`..` rechazada, canonicalizada).
-- Estado: pendiente
+- Archivos: `src-tauri/src/git/versions.rs` (nuevo), ajustes en `changes.rs` (`locate`, `list_at`, error `file`) y registro en `lib.rs`/`git/mod.rs`.
+- Detalle: versión base con `git ls-tree -z` + `git cat-file` por sha (no `git show`) y versión actual del worktree, con la ruta validada dentro del worktree (`..` rechazada, canonicalizada).
+- Estado: hecha (pendiente de auditoría). `git/versions.rs`: comando `changes_file(path, slug, file)` que devuelve `{base, current}` con `Version` = `text | binary | too_large | missing`. `file` debe ser una de las rutas de `gather` (lista completa, sin tope y sin leer el disco) (mismas validaciones que `changes_list`, compartidas en `locate`); error nuevo `kind: "file"`. Base por `ls-tree -z` + `cat-file` por sha; actual del disco con la carpeta contenedora canonicalizada dentro del worktree. Tope de 1 MB, BOM UTF-8 quitado.
+- Auditoría: 4de3d6a aprobada con anotaciones; arreglos por amend (nombres que Windows normaliza rechazados en `valid_rel`: terminan en `.` o espacio, `~<dígito>` y reservados con o sin extensión, reusando `is_reserved`; canónico completo igual a la ruta pedida; apertura con `FILE_FLAG_OPEN_REPARSE_POINT` y revalidación sobre el handle; `gather` separado del conteo de líneas).
+- Anotaciones de la auditoría (pendientes):
+  - Baja: enlaces duros (`mklink /H`) dentro del worktree hacia un archivo de afuera pasan las verificaciones (haría falta `nNumberOfLinks`); el contenido solo va al front local y el agente ya podía leerlo.
+  - Baja: LFS: la base muestra el puntero (`cat-file` no aplica smudge); a tener en cuenta en T4.2.
+  - Baja: `junction_intermedia_hacia_afuera` pasa en verde si no se puede crear la junction; `symlink_final_hacia_afuera` está `#[ignore]` (necesita permiso para crear symlinks) y no se corrió.
+  - Baja: tamaño, 4 archivos (dos de una línea).
+  - Baja: una junction en una carpeta intermedia, cambiada entre `canonical` y `open`, permite leer afuera (solo va al front local).
+  - Baja (para la prueba real): con OneDrive "archivos a petición", `FILE_FLAG_OPEN_REPARSE_POINT` no baja el archivo y da `File`. Si pasa, quitar el flag cuando el tag no sea de enlace, o devolver `binary`.
+  - Baja: falsos positivos de `valid_rel` (`backup~1.txt`, `v~2.md` no se pueden ver).
+- Re-auditoría: aprobada con anotaciones.
 
 ### T4.2 Lista de archivos y diff Monaco
 - Objetivo: ver los cambios como en el prototipo.
