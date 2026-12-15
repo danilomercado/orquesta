@@ -1,5 +1,6 @@
 import { useRef } from "react";
-import { usePty, type Launch } from "./usePty";
+import type { Launch } from "./launch";
+import { usePty } from "./usePty";
 
 interface Props {
   /** Cómo abrir el proceso. `null` = sin tarea: no se abre nada. */

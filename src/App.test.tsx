@@ -29,10 +29,40 @@ async function renderConProyecto() {
   return r;
 }
 
-vi.mock("./features/terminal/Terminal", () => ({
-  Terminal: ({ launch }: { launch: unknown }) => (
-    <div data-testid={launch ? "terminal-activa" : "terminal-vacia"} />
-  ),
+const term = vi.hoisted(() => ({
+  launches: [] as Promise<unknown>[],
+  onExit: undefined as ((code: number) => void) | undefined,
+  montadas: 0,
+  desmontadas: 0,
+}));
+vi.mock("./features/terminal/Terminal", async () => {
+  const { useEffect } = await import("react");
+  type P = {
+    launch: ((r: number, c: number, ch: unknown) => Promise<string>) | null;
+    onExit?: (code: number) => void;
+  };
+  return {
+    // Como la real: llama a `launch` una vez al montarse y avisa al desmontarse.
+    Terminal: ({ launch, onExit }: P) => {
+      if (launch) term.onExit = onExit;
+      useEffect(() => {
+        if (!launch) return;
+        term.montadas++;
+        term.launches.push(launch(24, 80, "canal").catch(() => "error"));
+        return () => {
+          term.desmontadas++;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      return <div data-testid={launch ? "terminal-activa" : "terminal-vacia"} />;
+    },
+  };
+});
+
+const tasks = vi.hoisted(() => ({ taskStart: vi.fn() }));
+vi.mock("./features/tasks/tasksApi", async (orig) => ({
+  ...(await orig<typeof import("./features/tasks/tasksApi")>()),
+  ...tasks,
 }));
 
 function ventana(ancho: number, alto: number) {
@@ -42,6 +72,10 @@ function ventana(ancho: number, alto: number) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  term.launches.length = 0;
+  term.onExit = undefined;
+  term.montadas = 0;
+  term.desmontadas = 0;
   api.projectRecent.mockResolvedValue([]);
 });
 afterEach(cleanup);
@@ -123,6 +157,135 @@ describe("reapertura vs elección del usuario", () => {
     await act(async () => resolverA(P));
     expect(screen.getByRole("button", { name: "otro" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "demo" })).toBeNull();
+  });
+});
+
+const DEV = {
+  id: "a1",
+  name: "Sonnet",
+  model: "sonnet",
+  kind: "desarrolla",
+  role: "",
+  color: "#FF8A3D",
+};
+const B = { path: String.raw`C:\proy\otro`, name: "otro" };
+
+async function conEquipo(equipo: unknown[] = [DEV]) {
+  const teamApi = await import("./features/team/teamApi");
+  vi.mocked(teamApi.teamGet).mockResolvedValue(equipo as never);
+  await renderConProyecto();
+  await screen.findByText("Sonnet").catch(() => {});
+}
+const nueva = () => screen.getByRole("button", { name: "Nueva tarea" }) as HTMLButtonElement;
+async function arrancarTarea(texto = "arreglar el login") {
+  await waitFor(() => expect(nueva().disabled).toBe(false));
+  fireEvent.click(nueva());
+  fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: texto } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+  });
+  await act(async () => {
+    await Promise.all(term.launches);
+  });
+}
+
+describe("nueva tarea", () => {
+  it("sin proyecto, sin desarrolla o con tarea corriendo el botón está deshabilitado", async () => {
+    const r = render(<App />);
+    expect(nueva().disabled).toBe(true);
+    r.unmount();
+    await conEquipo([{ ...DEV, kind: "audita" }]);
+    expect(nueva().disabled).toBe(true);
+    cleanup();
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "arreglar-el-login" });
+    await conEquipo();
+    await arrancarTarea();
+    expect(nueva().disabled).toBe(true);
+  });
+
+  it("arrancar llama a task_start con el prompt, el agente y el tamaño; la cabecera muestra el slug", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "arreglar-el-login" });
+    await conEquipo();
+    await arrancarTarea();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(tasks.taskStart).toHaveBeenCalledWith(
+      P.path,
+      "arreglar el login",
+      "a1",
+      24,
+      80,
+      "canal",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("arreglar el login");
+    expect(screen.getByText(".claude/worktrees/arreglar-el-login")).toBeTruthy();
+    expect(screen.getByText("Desarrollo").parentElement?.classList.contains("on")).toBe(true);
+    expect(screen.getAllByTestId("terminal-vacia")).toHaveLength(1);
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+  });
+
+  it("si task_start falla: mensaje fijo, vuelve a 'Sin tarea' y se puede reintentar", async () => {
+    tasks.taskStart.mockRejectedValue({ kind: "claude_missing", message: "C:/secreto" });
+    await conEquipo();
+    await arrancarTarea();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+    expect(screen.getByText(/La tarea no pudo arrancar/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("secreto");
+    expect(nueva().disabled).toBe(false);
+  });
+
+  it("si claude termina (exit), la tarea queda terminada y se puede arrancar otra", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    act(() => term.onExit?.(0));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("La tarea terminó");
+    expect(nueva().disabled).toBe(false);
+  });
+
+  async function pedirOtroProyecto() {
+    api.projectPick.mockResolvedValue(B.path);
+    api.projectOpen.mockImplementation((path: string) => Promise.resolve(path === B.path ? B : P));
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await screen.findByRole("dialog");
+  }
+
+  it("cambiar de proyecto con tarea corriendo pide confirmación; Cancelar no cambia nada", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    await pedirOtroProyecto();
+    expect(
+      screen.getByText("Hay una tarea corriendo. Cambiar de proyecto la cierra."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "demo" })).toBeTruthy();
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+    expect(term.desmontadas).toBe(0);
+  });
+
+  it("'Cerrar y cambiar' abre el otro proyecto y cierra la terminal de la tarea", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    await pedirOtroProyecto();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
+    await screen.findByRole("button", { name: "otro" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(term.desmontadas).toBe(1);
+    expect(screen.queryByTestId("terminal-activa")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+  });
+
+  it("sin tarea corriendo, cambiar de proyecto no pide confirmación", async () => {
+    await conEquipo();
+    api.projectPick.mockResolvedValue(B.path);
+    api.projectOpen.mockResolvedValue(B);
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await screen.findByRole("button", { name: "otro" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

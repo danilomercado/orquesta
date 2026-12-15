@@ -68,7 +68,7 @@ vi.mock("@xterm/addon-fit", () => ({
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 
 import { Terminal } from "./Terminal";
-import { LaunchError, type Launch } from "./usePty";
+import { LaunchError, type Launch } from "./launch";
 
 class FakeRO {
   disconnect = vi.fn();

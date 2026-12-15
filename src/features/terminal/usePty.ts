@@ -3,6 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { LaunchError, type Launch } from "./launch";
 
 /** Mensajes que manda Rust por el Channel (ver `PtyEvent` en src-tauri/src/pty). */
 export type PtyMsg = { kind: "data"; data: string } | { kind: "exit"; code: number };
@@ -34,12 +35,6 @@ function color(nombre: string, respaldo: string): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(nombre).trim();
   return v || respaldo;
 }
-
-/** Error de `launch` con un mensaje ya listo y fijo: es lo único que se muestra en la terminal. */
-export class LaunchError extends Error {}
-
-/** Abre el proceso de la terminal con el tamaño real. Devuelve el `pty_id`. */
-export type Launch = (rows: number, cols: number, canal: Channel<PtyMsg>) => Promise<string>;
 
 /** Sesión de una terminal: sobrevive al doble montaje de StrictMode (ver `usePty`). */
 interface Sesion {

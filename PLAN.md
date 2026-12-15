@@ -289,7 +289,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Tests: botón deshabilitado sin prompt o sin agentes elegidos.
 - Decisiones de Danilo (2026-12-14): el nombre del worktree se muestra antes de arrancar con una vista previa calculada en Rust (puede cambiar a `-2` si justo se ocupa); si hay una tarea corriendo y se cambia de proyecto, se pide confirmación ("Hay una tarea corriendo. Cambiar de proyecto la cierra.") y el worktree queda en disco.
 - Decisiones técnicas del orquestador: por ahora se elige solo quién desarrolla (un `desarrolla`); elegir auditor llega con T5.1. La terminal recibe del padre una función que la lanza (`task_start` con su `Channel`, filas y columnas) en lugar de abrir `cmd.exe`.
-- Estado: pendiente
+- Estado: hecho (T2.5a y T2.5b).
 
 #### T2.5a Vista previa del worktree y sin `pty_open` (Rust)
 - Archivos: `src-tauri/src/agents/mod.rs`, `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
@@ -297,8 +297,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecho. `task_preview` devuelve `{"slug"}` con la misma función `pick_slug` que `task_start` (solo lee el registro). `pty_open` y su registro quitados; `open`, `open_with` y `shell_launch` quedaron `#[cfg(test)]`. El front (`usePty.ts`) aún llama a `pty_open` hasta T2.4c.
 
 #### T2.5b Diálogo "Nueva tarea" (pantalla)
-- Archivos: `src/features/tasks/NewTaskDialog.tsx`, `src/features/tasks/tasksApi.ts`, `src/App.tsx`.
-- Estado: pendiente
+- Archivos: `src/features/tasks/NewTaskDialog.tsx`, `src/features/tasks/tasksApi.ts`, `src/App.tsx` (+ `App.css`, `TeamPanel.tsx`, `terminal/launch.ts`).
+- Estado: hecho. `NewTaskDialog` (prompt, radios de quien desarrolla, vista previa con debounce de 300 ms que descarta respuestas viejas, Ctrl+Enter, Arrancar según el largo en caracteres Unicode) y `ConfirmSwitchDialog`; `tasksApi.ts` (`taskStart`, `taskPreview`, `taskErrorMessage` con texto fijo por `kind`/`reason`). `App` guarda la tarea `{key, prompt, devId, slug, estado}`; el `launch` de la terminal izquierda llama a `task_start`, y un `LaunchError` con el mensaje fijo es lo único que muestra la terminal. Si falla, la cabecera vuelve a "Sin tarea" (con aviso) y "Nueva tarea" sigue habilitado; si `claude` sale, "La tarea terminó". Cambiar de proyecto con tarea corriendo pide confirmación en `alAbrir` (después de que Rust valida el proyecto elegido). El mensaje del nombre de agente explica los caracteres invisibles (anotación de T2.4a).
 
 ## Fase 3: saber qué hace cada agente
 

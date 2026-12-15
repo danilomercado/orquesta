@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project } from "../projects/projectsApi";
+import { NewTaskDialog } from "../tasks/NewTaskDialog";
 import { EditMemberDialog } from "./EditMemberDialog";
 import {
   MAX_MEMBERS,
@@ -21,17 +22,35 @@ const aInput = (m: TeamMember): MemberInput => ({ ...m });
  * proyecto: todo el estado (lista, diálogo, errores) arranca limpio y lo que
  * llegue tarde del proyecto anterior se descarta.
  */
-export function TeamPanel({ project }: { project: Project | null }) {
+export function TeamPanel({
+  project,
+  tareaViva,
+  onArrancar,
+}: {
+  project: Project | null;
+  /** Hay una tarea corriendo: por ahora una a la vez. */
+  tareaViva: boolean;
+  onArrancar: (prompt: string, devId: string) => void;
+}) {
   const path = project?.path ?? null;
-  return <TeamRail key={path ?? ""} path={path} />;
+  return <TeamRail key={path ?? ""} path={path} tareaViva={tareaViva} onArrancar={onArrancar} />;
 }
 
-function TeamRail({ path }: { path: string | null }) {
+function TeamRail({
+  path,
+  tareaViva,
+  onArrancar,
+}: {
+  path: string | null;
+  tareaViva: boolean;
+  onArrancar: (prompt: string, devId: string) => void;
+}) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editando, setEditando] = useState<Editando>(null);
   const [guardando, setGuardando] = useState(false);
   const [dlgError, setDlgError] = useState<string | null>(null);
+  const [nuevaTarea, setNuevaTarea] = useState(false);
   const agregarRef = useRef<HTMLButtonElement>(null);
 
   // Si el botón que abrió el diálogo ya no existe (se quitó ese agente), el foco
@@ -94,6 +113,7 @@ function TeamRail({ path }: { path: string | null }) {
   const usados = cargados.filter((m) => m.id !== editando).map((m) => m.color);
   const libres = PALETTE.map((c) => c.hex).filter((h) => !usados.includes(h));
   const lleno = cargados.length >= MAX_MEMBERS;
+  const devs = cargados.filter((m) => m.kind === "desarrolla");
 
   return (
     <aside className="rail" aria-label="Equipo">
@@ -145,10 +165,33 @@ function TeamRail({ path }: { path: string | null }) {
         >
           Agregar agente
         </button>
-        <button type="button" className="btn pri" disabled>
+        <button
+          type="button"
+          className="btn pri"
+          disabled={path === null || devs.length === 0 || tareaViva || guardando}
+          title={
+            tareaViva
+              ? "Ya hay una tarea corriendo"
+              : members !== null && devs.length === 0
+                ? "El equipo necesita un agente que desarrolle"
+                : undefined
+          }
+          onClick={() => setNuevaTarea(true)}
+        >
           Nueva tarea
         </button>
       </div>
+      {nuevaTarea && path !== null && devs.length > 0 && !tareaViva && (
+        <NewTaskDialog
+          path={path}
+          devs={devs}
+          onArrancar={(prompt, devId) => {
+            setNuevaTarea(false);
+            onArrancar(prompt, devId);
+          }}
+          onCancelar={() => setNuevaTarea(false)}
+        />
+      )}
       {editando !== null && (editando === "nuevo" || enEdicion !== null) && (
         <EditMemberDialog
           key={editando}

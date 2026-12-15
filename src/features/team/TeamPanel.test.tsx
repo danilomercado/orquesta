@@ -34,7 +34,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 async function cargado(project = PA) {
-  const r = render(<TeamPanel project={project} />);
+  const r = render(<TeamPanel project={project} tareaViva={false} onArrancar={() => {}} />);
   await screen.findByText("Sonnet");
   return r;
 }
@@ -45,7 +45,7 @@ const escribirNombre = (v: string) =>
 
 describe("TeamPanel", () => {
   it("sin proyecto: riel vacío y botones deshabilitados", () => {
-    render(<TeamPanel project={null} />);
+    render(<TeamPanel project={null} tareaViva={false} onArrancar={() => {}} />);
     expect(screen.getByText("Sin agentes.")).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement).disabled,
@@ -148,7 +148,7 @@ describe("TeamPanel", () => {
 
   it("con 6 agentes, Agregar agente queda deshabilitado", async () => {
     api.teamGet.mockResolvedValue([1, 2, 3, 4, 5, 6].map((n) => miembro(n)));
-    render(<TeamPanel project={PA} />);
+    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
     await screen.findByText("Agente6");
     expect(
       (screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement).disabled,
@@ -215,7 +215,9 @@ describe("TeamPanel", () => {
 
   it("un nombre con HTML se muestra como texto", async () => {
     api.teamGet.mockResolvedValue([miembro(1, { name: "<b>x</b>", role: "<i>y</i>" })]);
-    const { container } = render(<TeamPanel project={PA} />);
+    const { container } = render(
+      <TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />,
+    );
     await screen.findByText(/<b>x<\/b>/);
     expect(screen.getByText(/<i>y<\/i>/)).toBeTruthy();
     expect(container.querySelector(".agents b, .agents i:not(:only-child)")).toBeNull();
@@ -229,8 +231,8 @@ describe("TeamPanel", () => {
         ? new Promise<TeamMember[]>((r) => (resolverA = r))
         : Promise.resolve([miembro(1, { name: "DeB" })]),
     );
-    const { rerender } = render(<TeamPanel project={PA} />);
-    rerender(<TeamPanel project={PB} />);
+    const { rerender } = render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
+    rerender(<TeamPanel project={PB} tareaViva={false} onArrancar={() => {}} />);
     await screen.findByText("DeB");
     resolverA([miembro(1, { name: "DeA" })]);
     await Promise.resolve();
@@ -241,7 +243,7 @@ describe("TeamPanel", () => {
 
   it("error al leer el equipo muestra un mensaje fijo", async () => {
     api.teamGet.mockRejectedValue({ kind: "io", message: "SECRETO" });
-    render(<TeamPanel project={PA} />);
+    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
     await screen.findByText(/No se pudo leer el equipo/);
     expect(document.body.textContent).not.toContain("SECRETO");
   });
@@ -249,7 +251,7 @@ describe("TeamPanel", () => {
   it("con el GET pendiente no se puede agregar ni editar y team_save nunca se llama", async () => {
     let resolver!: (l: TeamMember[]) => void;
     api.teamGet.mockReturnValue(new Promise<TeamMember[]>((r) => (resolver = r)));
-    render(<TeamPanel project={PA} />);
+    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
     expect(screen.getByText("Cargando…")).toBeTruthy();
     const agregar = screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement;
     expect(agregar.disabled).toBe(true);
@@ -342,5 +344,62 @@ describe("TeamPanel", () => {
     click("Quitar del equipo");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Agregar agente" }));
+  });
+});
+
+describe("TeamPanel: Nueva tarea", () => {
+  const nueva = () => screen.getByRole("button", { name: "Nueva tarea" }) as HTMLButtonElement;
+
+  it("se habilita con un agente que desarrolla y abre el diálogo con solo los que desarrollan", async () => {
+    await cargado();
+    expect(nueva().disabled).toBe(false);
+    click("Nueva tarea");
+    const d = within(dialogo());
+    expect(d.getByRole("radio", { name: /Sonnet/ })).toBeTruthy();
+    expect(d.queryByRole("radio", { name: /Opus/ })).toBeNull();
+  });
+
+  it("sin agentes que desarrollen queda deshabilitado", async () => {
+    api.teamGet.mockResolvedValue([miembro(1, { name: "Solo", kind: "audita" })]);
+    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
+    await screen.findByText("Solo");
+    expect(nueva().disabled).toBe(true);
+  });
+
+  it("con una tarea corriendo queda deshabilitado", async () => {
+    render(<TeamPanel project={PA} tareaViva={true} onArrancar={() => {}} />);
+    await screen.findByText("Sonnet");
+    expect(nueva().disabled).toBe(true);
+  });
+
+  it("Arrancar cierra el diálogo y avisa con el prompt y el agente", async () => {
+    const onArrancar = vi.fn();
+    render(<TeamPanel project={PA} tareaViva={false} onArrancar={onArrancar} />);
+    await screen.findByText("Sonnet");
+    click("Nueva tarea");
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "hacé X" } });
+    fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    expect(onArrancar).toHaveBeenCalledWith("hacé X", "a1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Escape cierra el diálogo y el foco vuelve a 'Nueva tarea'", async () => {
+    await cargado();
+    nueva().focus();
+    click("Nueva tarea");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(nueva());
+  });
+
+  it("el error de nombre explica los caracteres invisibles", async () => {
+    await cargado();
+    api.teamSave.mockRejectedValue({ kind: "invalid_team", reason: "name" });
+    click("Editar Sonnet");
+    escribirNombre("Con ❤️");
+    click("Guardar");
+    const alerta = await screen.findByRole("alert");
+    expect(alerta.textContent).toContain("invisibles");
+    expect(alerta.textContent).toContain("emoji compuestos");
   });
 });
