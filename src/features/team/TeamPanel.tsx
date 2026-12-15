@@ -152,7 +152,8 @@ function TeamRail({
           <div className="empty">Cargando…</div>
         ) : (
           members.map((m) => {
-            const est = vivo?.agenteId === m.id ? vivo.estado : null;
+            const esDev = vivo?.agenteId === m.id;
+            const est = esDev ? vivo.estado : null;
             return (
               <div className="agent" key={m.id} style={{ "--c": m.color } as CSSProperties}>
                 <span className={est === null ? "dot" : `dot ${est.tipo}`} />
@@ -172,12 +173,12 @@ function TeamRail({
                   <span className="mdl">{m.model}</span>
                   {m.role !== "" && ` · ${m.role}`}
                 </span>
-                {est !== null && (
-                  <span className={`live ${est.tipo}`}>
+                {esDev && (
+                  <span className={`live ${est?.tipo ?? ""}`}>
                     <span className="lv-estado" role="status">
-                      {TEXTO_ESTADO[est.tipo]}
+                      {est === null ? "" : TEXTO_ESTADO[est.tipo]}
                     </span>
-                    {est.accion !== null && <span className="lv-accion">{est.accion}</span>}
+                    {est?.accion != null && <span className="lv-accion">{est.accion}</span>}
                   </span>
                 )}
               </div>

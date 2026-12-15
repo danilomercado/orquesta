@@ -161,7 +161,10 @@ function App() {
   }
 
   const viva = task?.estado === "corriendo";
-  const estadoDev = useAgentEvents(task?.taskId ?? null, task?.estado === "terminada");
+  const { estado: estadoDev, alEscribir } = useAgentEvents(
+    task?.taskId ?? null,
+    task?.estado === "terminada",
+  );
   // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
   const borrador =
     task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
@@ -244,6 +247,7 @@ function App() {
                 <Terminal
                   key={`${project.path}:${task?.key ?? 0}`}
                   launch={launch}
+                  onInput={alEscribir}
                   onExit={
                     task === null ? undefined : () => cambiar(task.key, { estado: "terminada" })
                   }

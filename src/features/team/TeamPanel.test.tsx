@@ -421,7 +421,10 @@ describe("estado en vivo", () => {
       <TeamPanel
         project={PA}
         tareaViva
-        vivo={{ agenteId: "a1", estado: { tipo: "permiso", accion: "Edit · src/login.ts" } }}
+        vivo={{
+          agenteId: "a1",
+          estado: { tipo: "permiso", accion: "Edit · src/login.ts", herramienta: null },
+        }}
         onArrancar={() => {}}
       />,
     );
@@ -436,7 +439,10 @@ describe("estado en vivo", () => {
       <TeamPanel
         project={PA}
         tareaViva
-        vivo={{ agenteId: "a1", estado: { tipo: "trabajando", accion: "Edit · <b>x</b>.ts" } }}
+        vivo={{
+          agenteId: "a1",
+          estado: { tipo: "trabajando", accion: "Edit · <b>x</b>.ts", herramienta: null },
+        }}
         onArrancar={() => {}}
       />,
     );
@@ -448,5 +454,37 @@ describe("estado en vivo", () => {
   it("sin estado en vivo no hay línea de estado", async () => {
     await cargado();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+describe("región de estado", () => {
+  it("queda montada en la tarjeta de quien desarrolla aunque aún no haya estado", async () => {
+    render(
+      <TeamPanel
+        project={PA}
+        tareaViva
+        vivo={{ agenteId: "a1", estado: null }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Sonnet");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("solo anuncia el estado, no la acción", async () => {
+    render(
+      <TeamPanel
+        project={PA}
+        tareaViva
+        vivo={{
+          agenteId: "a1",
+          estado: { tipo: "trabajando", accion: "Edit · a.ts", herramienta: null },
+        }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Sonnet");
+    expect(screen.getByRole("status").textContent).toBe("Trabajando");
   });
 });
