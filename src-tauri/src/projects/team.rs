@@ -151,7 +151,25 @@ fn is_invisible(c: char) -> bool {
         | '\u{202A}'..='\u{202E}'
         | '\u{2060}'..='\u{2064}'
         | '\u{2066}'..='\u{2069}'
-        | '\u{FEFF}' | '\u{00AD}')
+        | '\u{FEFF}' | '\u{00AD}'
+        // Caracteres de etiqueta ("ASCII smuggling"): invisibles que el modelo lee.
+        | '\u{E0000}'..='\u{E007F}'
+        | '\u{061C}' | '\u{180E}'
+        | '\u{206A}'..='\u{206F}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        // Selectores de variación.
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{E0100}'..='\u{E01EF}'
+        // Rellenos que se ven en blanco.
+        | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+        | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+        | '\u{1D173}'..='\u{1D17A}')
+}
+
+/// Un rol ya guardado sigue cumpliendo las reglas (T2.4 lo re-valida antes de
+/// pasarlo a `claude`).
+pub fn valid_role(role: &str) -> bool {
+    clean(role, MAX_ROLE, 0).is_some_and(|t| t == role)
 }
 
 /// Texto de una sola línea: recortado, con largo en `min..=max` caracteres y sin
@@ -555,7 +573,39 @@ mod tests {
     #[test]
     fn invisibles_y_separadores_se_rechazan_en_nombre_y_rol() {
         let t = TempDir::new();
-        for c in ['\u{2028}', '\u{202E}', '\u{200B}', '\u{FEFF}', '\u{00AD}'] {
+        for c in [
+            '\u{2028}',
+            '\u{202E}',
+            '\u{200B}',
+            '\u{FEFF}',
+            '\u{00AD}',
+            '\u{E0041}',
+            '\u{FE0F}',
+            '\u{061C}',
+            '\u{180E}',
+            '\u{206A}',
+            '\u{FFF9}',
+            '\u{E0100}',
+            // Bordes de los rangos agregados.
+            '\u{E0000}',
+            '\u{E007F}',
+            '\u{FE00}',
+            '\u{FE0F}',
+            '\u{E01EF}',
+            '\u{206F}',
+            '\u{FFFB}',
+            // Rellenos.
+            '\u{034F}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{1D173}',
+            '\u{1D17A}',
+        ] {
             let mut v = one();
             v[0].name = format!("a{c}b");
             assert_eq!(reason(save(&data(&t), "p", v)), TeamReason::Name, "{c:?}");
@@ -563,6 +613,15 @@ mod tests {
             v[0].role = format!("a{c}b");
             assert_eq!(reason(save(&data(&t), "p", v)), TeamReason::Role, "{c:?}");
         }
+    }
+
+    #[test]
+    fn valid_role_rechaza_invisibles_y_largos() {
+        assert!(valid_role(""));
+        assert!(valid_role("escribe tests"));
+        assert!(!valid_role("a\u{E0041}"));
+        assert!(!valid_role(" con espacios"));
+        assert!(!valid_role(&"x".repeat(61)));
     }
 
     #[test]

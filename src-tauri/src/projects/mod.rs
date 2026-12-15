@@ -322,7 +322,7 @@ pub async fn project_recent(app: AppHandle) -> Result<Vec<Project>, ProjectError
 }
 
 #[cfg(test)]
-mod testutil {
+pub(crate) mod testutil {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
 

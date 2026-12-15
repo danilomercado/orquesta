@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod agents;
 mod projects;
 mod pty;
 
