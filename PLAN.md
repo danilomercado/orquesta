@@ -344,7 +344,16 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 #### T3.1b Settings por tarea e integración (Rust)
 - Archivos: `src-tauri/src/hooks/settings.rs`, `src-tauri/src/agents/mod.rs`, `src-tauri/src/agents/command.rs`.
 - Detalle: genera el JSON de `--settings` por tarea, lo pasa en `build_args`, registra el token en el servidor, emite el evento al front y limpia al terminar.
-- Estado: pendiente
+- Estado: hecha (pendiente de auditoría). `HookServer` arranca en el setup (`HooksState`, `TaskError::Hooks` si no); `task_id` `t-<n>` en `TaskStarted`; `settings.rs` escribe `<data>/hooks/<task_id>.json` (atómico) y limpia los `.json` viejos al arrancar; `build_args` agrega `--settings <ruta>` antes de `--`; `Launch.on_end` (lo corre la sesión una vez, en `kill` y `close_all_on_exit`) suelta `TaskCleanup`, que desregistra el token y borra el archivo en `Drop` (también en los errores de `start_task`); evento `hook-event` `{task_id, kind, tool, file}` con `tool`/`file` saneados y `file` relativo al worktree.
+  - Pendiente con el `claude` real: que lea `--settings` y mande `X-Token`, y que no mande `Expect: 100-continue`.
+- Auditoría: 08858e7 aprobada con anotaciones; arreglos por amend (timeout de 5 s en los hooks, nonce por ejecución en el nombre del settings y limpieza solo de archivos de más de 24 h, tests de cierre exactamente una vez, `notebook_path`, comparación ASCII).
+- Anotaciones de la auditoría (pendientes):
+  - Baja (T3.2): puede llegar un `hook-event` de una tarea ya terminada; el front ignora tareas cerradas o desconocidas, y agrupa eventos repetidos.
+  - Baja: `emit` es global; si hay más ventanas, usar `emit_to`.
+  - Baja: si la app sale durante un F5, un settings puede quedar en disco hasta 24 h (el token muere con el proceso).
+  - Baja (T4.x): `file` es léxico; si alguna función lo usa para leer, re-canonicalizar en Rust (junctions dentro del worktree).
+  - Baja: tamaño, 12 archivos y unas 330 líneas de producción (regla ~300, 1 a 3 archivos).
+  - Pendiente con el `claude` real (prueba del lote): que lea `--settings` y mande `X-Token`, sin `Expect: 100-continue`; que `PermissionRequest` con 200 vacío muestre el pedido normal en la terminal; que Shift+Tab no ofrezca bypass; si relee el settings en caliente; qué pasa si el repo del cliente tiene `disableAllHooks: true`.
 
 ### T3.2 Estado en vivo del equipo
 - Objetivo: cada tarjeta muestra trabajando, pidiendo permiso, terminó, y la última acción.

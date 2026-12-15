@@ -1,4 +1,4 @@
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 mod agents;
 mod hooks;
@@ -11,6 +11,20 @@ fn app_name() -> &'static str {
     "Orquesta"
 }
 
+/// Limpia los settings que dejó una ejecución cortada y arranca el servidor de
+/// hooks. Cada evento saneado sale al front como `hook-event`; si `emit` falla
+/// (la app se está cerrando) se ignora.
+fn start_hooks(app: &tauri::AppHandle) -> hooks::HooksState {
+    if let Ok(dir) = projects::data_dir(app) {
+        hooks::settings::clean_stale(&dir);
+    }
+    let handle = app.clone();
+    let server = hooks::Hooks::start(move |payload| {
+        let _ = handle.emit("hook-event", payload);
+    });
+    hooks::HooksState(server.ok().map(std::sync::Arc::new))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -20,6 +34,11 @@ pub fn run() {
         .manage(projects::RecentLock::default())
         .manage(projects::TeamLock::default())
         .manage(projects::pick::PickBusy::default())
+        .setup(|app| {
+            // Si falla algo, la app abre igual y `task_start` responde `hooks`.
+            app.manage(start_hooks(app.handle()));
+            Ok(())
+        })
         // Hoy hay una sola ventana: se cierran todas las terminales. Con más
         // webviews habría que cerrar solo las de `webview.label()`. Esto corre en el
         // hilo de UI: no puede esperar a la compuerta de eventos (ver `emit`).
@@ -53,6 +72,9 @@ pub fn run() {
             handle
                 .state::<std::sync::Arc<pty::PtyManager>>()
                 .close_all_on_exit();
+            if let Some(h) = &handle.state::<hooks::HooksState>().0 {
+                h.shutdown();
+            }
         }
     });
 }

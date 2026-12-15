@@ -121,6 +121,15 @@ impl HookServer {
         Ok(token)
     }
 
+    #[cfg(test)]
+    pub fn token_count(&self) -> usize {
+        self.inner
+            .tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub fn unregister(&self, token: &str) {
         self.inner
             .tokens
@@ -360,7 +369,8 @@ fn extract(task: String, json: &serde_json::Value) -> Option<HookEvent> {
     };
     let input = json.get("tool_input");
     let file = short_str(input.and_then(|i| i.get("file_path")), MAX_FILE)
-        .or_else(|| short_str(input.and_then(|i| i.get("path")), MAX_FILE));
+        .or_else(|| short_str(input.and_then(|i| i.get("path")), MAX_FILE))
+        .or_else(|| short_str(input.and_then(|i| i.get("notebook_path")), MAX_FILE));
     Some(HookEvent {
         task,
         kind,
@@ -466,6 +476,22 @@ mod tests {
         let otro = r#"{"hook_event_name":"Otro"}"#;
         assert_eq!(post(s.port(), Some(&t), otro), 200);
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn notebook_path_se_lee_como_archivo() {
+        let (s, rx) = std_server();
+        let t = s.register("t1".into()).unwrap();
+        let body = r#"{"hook_event_name":"PostToolUse","tool_name":"NotebookEdit","tool_input":{"notebook_path":"C:/x/n.ipynb"}}"#;
+        assert_eq!(post(s.port(), Some(&t), body), 200);
+        let e = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(e.file.as_deref(), Some("C:/x/n.ipynb"));
+        let body = format!(
+            r#"{{"hook_event_name":"PostToolUse","tool_name":"NotebookEdit","tool_input":{{"notebook_path":"{}"}}}}"#,
+            "c".repeat(1025)
+        );
+        assert_eq!(post(s.port(), Some(&t), &body), 200);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().file, None);
     }
 
     #[test]

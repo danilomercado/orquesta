@@ -183,13 +183,15 @@ fn el_argv_llega_intacto_por_portable_pty() {
     ];
     let m = PtyManager::default();
     for p in prompts {
-        let args = command::build_args(&dev(), "mi-slug", p).unwrap();
+        let args =
+            command::build_args(&dev(), "mi-slug", Path::new(r"C:\d\hooks\t-1.json"), p).unwrap();
         let (cb, rx) = channel();
         let launch = Launch {
             program: claude.clone(),
             args: args.clone(),
             cwd: Some(t.path().to_path_buf()),
             env: claude_env(std::env::vars_os()),
+            on_end: None,
         };
         let id = m.open_claude(24, 500, launch, cb).unwrap();
         let got = echoed(&m, &id, &rx);
@@ -222,6 +224,7 @@ fn no_se_lanza_un_programa_que_no_es_claude_exe() {
             args: vec!["x".into()],
             cwd: None,
             env: Vec::new(),
+            on_end: None,
         };
         assert!(m.open_claude(24, 80, launch, cb).is_err(), "{program:?}");
         // Nada se lanzó: el canal se cierra sin un solo evento.
@@ -247,10 +250,27 @@ fn start_reg(
     prompt: &str,
     dev_id: &str,
 ) -> (Result<TaskStarted, TaskError>, mpsc::Receiver<PtyEvent>) {
+    start_with(m, &new_hooks(), reg, t, r, prompt, dev_id)
+}
+
+fn new_hooks() -> Arc<Hooks> {
+    Arc::new(Hooks::start(|_| {}).unwrap())
+}
+
+fn start_with(
+    m: &PtyManager,
+    hooks: &Arc<Hooks>,
+    reg: &SlugRegistry,
+    t: &TempDir,
+    r: &Path,
+    prompt: &str,
+    dev_id: &str,
+) -> (Result<TaskStarted, TaskError>, mpsc::Receiver<PtyEvent>) {
     let (cb, rx) = channel();
     let env = path_env(&fake_claude_dir_once(t));
     let res = start_task(
         m,
+        hooks,
         &t.path().join("datos"),
         Some(&env),
         reg,
@@ -278,14 +298,30 @@ fn task_start_completo_con_un_claude_de_mentira() {
     let t = TempDir::new();
     let r = repo(&t);
     let m = PtyManager::default();
-    let (res, rx) = start(&m, &t, &r, "  Arreglar el login & más  ", "a1");
+    let hooks = new_hooks();
+    let reg = SlugRegistry::default();
+    let (res, rx) = start_with(
+        &m,
+        &hooks,
+        &reg,
+        &t,
+        &r,
+        "  Arreglar el login & más  ",
+        "a1",
+    );
     let ok = res.unwrap();
     assert_eq!(ok.slug, "arreglar-el-login-mas");
     assert!(ok.pty_id.starts_with("pty-"));
     assert!(exclude_text(&r).lines().any(|l| l == ".claude/worktrees/"));
     let got = echoed(&m, &ok.pty_id, &rx);
     assert_eq!(got[0], r.to_str().unwrap(), "cwd = raíz del proyecto");
-    let esperado = command::build_args(&dev(), &ok.slug, "Arreglar el login & más").unwrap();
+    let settings =
+        t.path()
+            .join("datos")
+            .join("hooks")
+            .join(format!("{}-{}.json", hooks.nonce(), ok.task_id));
+    let esperado =
+        command::build_args(&dev(), &ok.slug, &settings, "Arreglar el login & más").unwrap();
     assert_eq!(got[1..], strs(&esperado)[..]);
     // No se tocó `.gitignore` ni `.claude/`.
     assert!(!r.join(".gitignore").exists());
@@ -321,6 +357,7 @@ fn sin_claude_no_se_toca_el_exclude() {
     let m = PtyManager::default();
     let err = start_task(
         &m,
+        &new_hooks(),
         &t.path().join("datos"),
         Some(&path_env(&vacio)),
         &SlugRegistry::default(),
@@ -368,6 +405,7 @@ fn errores_de_miembro_prompt_y_proyecto() {
     let (cb, _rx) = channel();
     let e = start_task(
         &m,
+        &new_hooks(),
         t.path(),
         None,
         &SlugRegistry::default(),
@@ -389,10 +427,11 @@ fn los_json_tienen_exactamente_estos_campos() {
     let ok = TaskStarted {
         pty_id: "pty-1".into(),
         slug: "x".into(),
+        task_id: "t-1".into(),
     };
-    assert_eq!(keys(&ok), ["pty_id", "slug"]);
+    assert_eq!(keys(&ok), ["pty_id", "slug", "task_id"]);
 
-    let casos: [(TaskError, &str, Vec<&str>); 7] = [
+    let casos: [(TaskError, &str, Vec<&str>); 8] = [
         (
             TaskError::Project {
                 error: ProjectError::NoRepo,
@@ -412,6 +451,7 @@ fn los_json_tienen_exactamente_estos_campos() {
         (TaskError::ClaudeMissing, "claude_missing", vec!["kind"]),
         (TaskError::Exclude, "exclude", vec!["kind"]),
         (TaskError::Pty, "pty", vec!["kind"]),
+        (TaskError::Hooks, "hooks", vec!["kind"]),
     ];
     for (e, kind, campos) in casos {
         assert_eq!(keys(&e), campos, "{kind}");
@@ -511,6 +551,7 @@ fn el_hijo_no_recibe_las_variables_bloqueadas_pero_si_las_demas() {
         args: vec!["a".into()],
         cwd: Some(t.path().to_path_buf()),
         env: claude_env(base),
+        on_end: None,
     };
     let m = PtyManager::default();
     let (cb, rx) = channel();
@@ -609,4 +650,125 @@ fn la_vista_previa_ve_el_registro_con_la_ruta_en_otra_caja() {
     let otra_caja = r.to_str().unwrap().to_uppercase();
     let p = preview_task(&reg, &otra_caja, "Arreglar login").unwrap();
     assert_eq!(p.slug, "arreglar-login-2");
+}
+
+fn hooks_dir(t: &TempDir) -> PathBuf {
+    t.path().join("datos").join("hooks")
+}
+
+fn esperar(mut cond: impl FnMut() -> bool) -> bool {
+    let fin = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < fin {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+#[test]
+fn settings_por_tarea_en_los_argumentos_y_limpieza_al_terminar() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let (res, rx) = start_with(
+        &m,
+        &hooks,
+        &SlugRegistry::default(),
+        &t,
+        &r,
+        "Hacer algo",
+        "a1",
+    );
+    let ok = res.unwrap();
+    let file = hooks_dir(&t).join(format!("{}-{}.json", hooks.nonce(), ok.task_id));
+    assert!(file.is_file());
+    assert_eq!(hooks.token_count(), 1);
+    let got = echoed(&m, &ok.pty_id, &rx);
+    let args = &got[1..];
+    let sep = args.iter().position(|x| x == "--").unwrap();
+    let pos: Vec<_> = (0..sep).filter(|&i| args[i] == "--settings").collect();
+    assert_eq!(pos.len(), 1);
+    assert_eq!(args[pos[0] + 1], file.to_str().unwrap());
+    // El programa terminó solo: token desregistrado y archivo borrado.
+    assert!(esperar(|| hooks.token_count() == 0 && !file.exists()));
+    // `claude` no tocó el proyecto.
+    assert!(!r.join(".claude").exists());
+}
+
+#[test]
+fn cerrar_la_sesion_limpia_token_y_archivo() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    // Se cierra a mano (puede correr en paralelo con la salida del hijo falso).
+    let (res, _rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "Cerrar", "a1");
+    let ok = res.unwrap();
+    let file = hooks_dir(&t).join(format!("{}-{}.json", hooks.nonce(), ok.task_id));
+    m.close(&ok.pty_id).unwrap();
+    assert!(esperar(|| hooks.token_count() == 0 && !file.exists()));
+    // close_all también (por recarga o salida).
+    let (res, _rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "Otra", "a1");
+    let ok = res.unwrap();
+    let file = hooks_dir(&t).join(format!("{}-{}.json", hooks.nonce(), ok.task_id));
+    m.close_all_on_exit();
+    assert!(esperar(|| hooks.token_count() == 0 && !file.exists()));
+}
+
+#[test]
+fn un_error_tardio_no_deja_token_ni_archivo() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::with_max(0);
+    let hooks = new_hooks();
+    let (res, _rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "Falla", "a1");
+    assert_eq!(res.unwrap_err(), TaskError::TooManyTerminals);
+    assert_eq!(hooks.token_count(), 0);
+    let quedan = std::fs::read_dir(hooks_dir(&t))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(quedan, 0);
+}
+
+#[test]
+fn sin_claude_no_se_registra_ni_se_escribe_nada() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let vacio = t.path().join("vacio");
+    std::fs::create_dir_all(&vacio).unwrap();
+    let e = start_task(
+        &m,
+        &hooks,
+        &t.path().join("datos"),
+        Some(&path_env(&vacio)),
+        &SlugRegistry::default(),
+        &req(r.to_str().unwrap(), "x", "a1"),
+        |_| true,
+    )
+    .unwrap_err();
+    assert_eq!(e, TaskError::ClaudeMissing);
+    assert_eq!(hooks.token_count(), 0);
+    assert!(!hooks_dir(&t).exists());
+}
+
+#[test]
+fn los_ids_de_tarea_son_unicos() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let reg = SlugRegistry::default();
+    let a = start_with(&m, &hooks, &reg, &t, &r, "Misma", "a1")
+        .0
+        .unwrap();
+    let b = start_with(&m, &hooks, &reg, &t, &r, "Misma", "a1")
+        .0
+        .unwrap();
+    assert_ne!(a.task_id, b.task_id);
+    assert!(a.task_id.starts_with("t-"));
 }

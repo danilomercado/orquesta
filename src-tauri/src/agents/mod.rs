@@ -4,6 +4,7 @@
 pub mod command;
 mod exclude;
 
+use crate::hooks::{Hooks, HooksState, server::Token, settings};
 use crate::projects::{self, ProjectError, team};
 use crate::pty::{Launch, OpenError, PtyEvent, PtyManager, claude_env};
 use command::CommandError;
@@ -12,15 +13,43 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
-/// Respuesta de `task_start`: `{"pty_id":"pty-1","slug":"arreglar-login"}`.
+/// Respuesta de `task_start`: `{"pty_id":"pty-1","slug":"arreglar-login","task_id":"t-1"}`.
+/// `task_id` es único en la vida de la app (el slug puede repetirse entre
+/// proyectos) y es la identidad que usan los eventos `hook-event`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TaskStarted {
     pub pty_id: String,
     pub slug: String,
+    pub task_id: String,
+}
+
+static NEXT_TASK: AtomicU64 = AtomicU64::new(0);
+
+fn next_task_id() -> String {
+    format!("t-{}", NEXT_TASK.fetch_add(1, Ordering::Relaxed) + 1)
+}
+
+/// Lo que hay que deshacer al terminar la tarea: token y archivo de settings. Se
+/// limpia en `Drop`, así cubre TODOS los caminos: un error en `start_task`, un
+/// `Launch` que se descarta sin abrir sesión, o la sesión que termina (la sesión
+/// ejecuta `on_end`, que suelta este valor). Idempotente.
+struct TaskCleanup {
+    hooks: Arc<Hooks>,
+    task_id: String,
+    token: Token,
+    file: PathBuf,
+}
+
+impl Drop for TaskCleanup {
+    fn drop(&mut self) {
+        self.hooks.end_task(&self.token, &self.task_id);
+        settings::remove(&self.file);
+    }
 }
 
 /// Respuesta de `task_preview`: `{"slug":"arreglar-login"}`.
@@ -63,6 +92,9 @@ pub enum TaskError {
     TooManyTerminals,
     /// La terminal no se pudo abrir por otro motivo (tamaño, spawn).
     Pty,
+    /// El servidor de hooks no está disponible o no se pudo escribir el archivo
+    /// de `--settings`.
+    Hooks,
 }
 
 impl From<OpenError> for TaskError {
@@ -164,6 +196,7 @@ fn preview_task(slugs: &SlugRegistry, path: &str, prompt: &str) -> Result<TaskPr
 /// nada en disco: si falta, el proyecto queda intacto.
 fn start_task<F>(
     pty: &PtyManager,
+    hooks: &Arc<Hooks>,
     data_dir: &Path,
     path_env: Option<&OsStr>,
     slugs: &SlugRegistry,
@@ -181,26 +214,51 @@ where
     let prompt = command::validate_prompt(req.prompt)?;
     let claude = command::find_claude_exe(path_env)?;
 
+    // Token y archivo de settings: desde acá, cualquier salida los deshace (Drop).
+    let task_id = next_task_id();
+    let token = hooks.begin_task(&task_id).map_err(|_| TaskError::Hooks)?;
+    let file = settings::settings_path(data_dir, hooks.nonce(), &task_id);
+    let cleanup = TaskCleanup {
+        hooks: hooks.clone(),
+        task_id: task_id.clone(),
+        token,
+        file,
+    };
+    settings::write(
+        data_dir,
+        hooks.nonce(),
+        &task_id,
+        hooks.port(),
+        &cleanup.token,
+    )
+    .map_err(|_| TaskError::Hooks)?;
+
     // Elegir el slug, anotarlo y escribir `exclude` van bajo el mismo lock.
     let mut reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
     let taken = reg.entry(project.path.to_lowercase()).or_default();
     let slug = pick_slug(&root, taken, &prompt)?;
-    let args = command::build_args(&dev, &slug, &prompt)?;
+    let args = command::build_args(&dev, &slug, &cleanup.file, &prompt)?;
     // Si algo falla más abajo el slug queda reservado: es lo más simple y no
     // cuesta nada (otro slug libre siempre existe); quitarlo no aporta.
     taken.insert(slug.clone());
     let common = projects::git_common_dir(&root)?;
     exclude::ensure_excluded(&common).map_err(|_| TaskError::Exclude)?;
     drop(reg);
+    hooks.set_worktree(&task_id, root.join(".claude").join("worktrees").join(&slug));
 
     let launch = Launch {
         program: claude,
         args,
         cwd: Some(root),
         env: claude_env(std::env::vars_os()),
+        on_end: Some(Box::new(move || drop(cleanup))),
     };
     let pty_id = pty.open_claude(req.rows, req.cols, launch, on_event)?;
-    Ok(TaskStarted { pty_id, slug })
+    Ok(TaskStarted {
+        pty_id,
+        slug,
+        task_id,
+    })
 }
 
 async fn blocking<T, F>(f: F) -> Result<T, TaskError>
@@ -236,6 +294,7 @@ pub async fn task_start(
     app: AppHandle,
     state: State<'_, Arc<PtyManager>>,
     slugs: State<'_, Arc<SlugRegistry>>,
+    hooks: State<'_, HooksState>,
     path: String,
     prompt: String,
     dev_id: String,
@@ -246,6 +305,7 @@ pub async fn task_start(
     let dir = projects::data_dir(&app)?;
     let pty = state.inner().clone();
     let slugs = slugs.inner().clone();
+    let hooks = hooks.0.clone().ok_or(TaskError::Hooks)?;
     blocking(move || {
         let req = TaskRequest {
             path: &path,
@@ -255,9 +315,15 @@ pub async fn task_start(
             cols,
         };
         let path_env = std::env::var_os("PATH");
-        start_task(&pty, &dir, path_env.as_deref(), &slugs, &req, move |ev| {
-            on_event.send(ev).is_ok()
-        })
+        start_task(
+            &pty,
+            &hooks,
+            &dir,
+            path_env.as_deref(),
+            &slugs,
+            &req,
+            move |ev| on_event.send(ev).is_ok(),
+        )
     })
     .await
 }

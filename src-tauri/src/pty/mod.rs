@@ -103,6 +103,17 @@ struct Session {
     job: Mutex<Option<job::Job>>,
     /// Estado de cierre y orden de los eventos.
     gate: Arc<Gate>,
+    on_end: Mutex<Option<EndHook>>,
+}
+
+impl Session {
+    /// Corre `on_end` una sola vez (el `take` lo garantiza), sin locks tomados.
+    fn run_on_end(&self) {
+        let hook = lock(&self.on_end).take();
+        if let Some(f) = hook {
+            f();
+        }
+    }
 }
 
 pub struct PtyManager {
@@ -145,7 +156,14 @@ pub struct Launch {
     pub cwd: Option<PathBuf>,
     /// Entorno COMPLETO del hijo (se parte de cero, no se hereda nada más).
     pub env: Vec<(OsString, OsString)>,
+    /// Se ejecuta UNA vez cuando la sesión termina por cualquier camino (el
+    /// programa sale, `close`, recarga, salida de la app). Si la sesión nunca
+    /// llega a crearse, se suelta sin ejecutarse: quien lo arma debe limpiar
+    /// con `Drop` (ver `agents::TaskCleanup`).
+    pub on_end: Option<EndHook>,
 }
+
+pub type EndHook = Box<dyn FnOnce() + Send>;
 
 /// Variables que NO se le pasan a `claude`:
 /// - `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT`: las pone un
@@ -224,6 +242,7 @@ fn shell_launch() -> Launch {
         args: Vec::new(),
         cwd: None,
         env: std::env::vars_os().collect(),
+        on_end: None,
     }
 }
 
@@ -255,7 +274,7 @@ fn size(rows: u16, cols: u16) -> Result<PtySize, String> {
 }
 
 impl PtyManager {
-    fn with_max(max: usize) -> Self {
+    pub(crate) fn with_max(max: usize) -> Self {
         PtyManager {
             sessions: Arc::default(),
             next_id: AtomicU32::new(0),
@@ -337,7 +356,7 @@ impl PtyManager {
         &self,
         rows: u16,
         cols: u16,
-        launch: Launch,
+        mut launch: Launch,
         on_event: F,
         attach: A,
     ) -> Result<String, OpenError>
@@ -390,6 +409,7 @@ impl PtyManager {
                 closed: AtomicBool::new(false),
                 emit: Mutex::new(()),
             }),
+            on_end: Mutex::new(launch.on_end.take()),
         });
         // Registrar y liberar la reserva con el lock tomado: la cuenta
         // (mapa + reservas) nunca queda por debajo de lo real.
@@ -538,6 +558,7 @@ impl PtyManager {
     pub fn close_all_on_exit(&self) {
         for s in self.drain_all() {
             drop(lock(&s.job).take());
+            s.run_on_end();
         }
     }
 
@@ -620,9 +641,12 @@ fn kill(s: &Session) {
     // Cierra el job: Windows mata el árbol entero (hijo y nietos).
     #[cfg(windows)]
     drop(lock(&s.job).take());
-    let mut child = lock(&s.child);
-    let _ = child.kill();
-    let _ = child.wait();
+    {
+        let mut child = lock(&s.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    s.run_on_end();
 }
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1097,6 +1121,7 @@ mod tests {
             args: vec!["/c".into(), "ping -n 8 127.0.0.1 >nul".into()],
             cwd: None,
             env: std::env::vars_os().collect(),
+            on_end: None,
         };
         let id = m
             .open_with(24, 80, launch, |_| true, attach_job)
@@ -1278,6 +1303,59 @@ mod tests {
             .is_some()));
     }
 
+    /// Sesión con un proceso largo y un `on_end` que cuenta.
+    fn open_contando(m: &PtyManager, cmd: &str) -> (String, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let launch = Launch {
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), cmd.into()],
+            cwd: None,
+            env: std::env::vars_os().collect(),
+            on_end: Some(Box::new(move || {
+                n2.fetch_add(1, Ordering::SeqCst);
+            })),
+        };
+        let id = m
+            .open_with(24, 80, launch, |_| true, attach_job)
+            .expect("abrir");
+        (id, n)
+    }
+
+    const LARGO: &str = "ping -n 8 127.0.0.1 >nul";
+
+    #[test]
+    fn on_end_corre_exactamente_una_vez_en_cada_cierre() {
+        let m = PtyManager::default();
+        let (id, n) = open_contando(&m, LARGO);
+        m.close(&id).unwrap();
+        m.close(&id).unwrap(); // idempotente
+        assert_eq!(n.load(Ordering::SeqCst), 1, "close");
+
+        let (_, n) = open_contando(&m, LARGO);
+        m.close_all_detached();
+        assert!(job::wait_until(|| n.load(Ordering::SeqCst) == 1));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(n.load(Ordering::SeqCst), 1, "close_all_detached");
+
+        let (_, n) = open_contando(&m, LARGO);
+        m.close_all_on_exit();
+        assert_eq!(n.load(Ordering::SeqCst), 1, "close_all_on_exit");
+    }
+
+    #[test]
+    fn on_end_una_vez_si_la_salida_natural_compite_con_close() {
+        let m = PtyManager::default();
+        for ms in [0u64, 20, 60, 150, 400] {
+            let (id, n) = open_contando(&m, "exit 0");
+            std::thread::sleep(Duration::from_millis(ms));
+            m.close(&id).unwrap();
+            assert!(job::wait_until(|| n.load(Ordering::SeqCst) >= 1));
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(n.load(Ordering::SeqCst), 1, "espera {ms} ms");
+        }
+    }
+
     #[test]
     fn exit_llega_despues_de_toda_la_data_y_sin_esperas() {
         let m = PtyManager::default();
@@ -1342,6 +1420,7 @@ mod tests {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
+            on_end: None,
         };
         let e = m
             .open_inner(24, 80, launch, |_| true, attach_job)
