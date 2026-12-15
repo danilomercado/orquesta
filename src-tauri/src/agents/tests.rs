@@ -542,3 +542,54 @@ fn claude_env_filtra_sin_distinguir_mayusculas() {
     let nombres: Vec<_> = sale.iter().map(|(k, _)| k.to_str().unwrap()).collect();
     assert_eq!(nombres, ["PATH", "GIT_SSH_COMMAND"]);
 }
+
+fn preview(reg: &SlugRegistry, r: &Path, prompt: &str) -> Result<TaskPreview, TaskError> {
+    preview_task(reg, r.to_str().unwrap(), prompt)
+}
+
+#[test]
+fn la_vista_previa_coincide_con_task_start_y_no_reserva_ni_escribe() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let reg = SlugRegistry::default();
+    let a = preview(&reg, &r, "Arreglar login").unwrap();
+    let b = preview(&reg, &r, "Arreglar login").unwrap();
+    assert_eq!(a, b, "dos previews seguidos dan lo mismo");
+    assert_eq!(a.slug, "arreglar-login");
+    assert!(reg.0.lock().unwrap().is_empty(), "no reserva");
+    assert!(
+        !exclude_text(&r).contains("worktrees"),
+        "no escribe exclude"
+    );
+    let (ok, rx) = start_reg(&m, &reg, &t, &r, "Arreglar login", "a1");
+    let ok = ok.unwrap();
+    assert_eq!(ok.slug, a.slug);
+    // Con el slug ya entregado, la vista previa sube a -2.
+    assert_eq!(
+        preview(&reg, &r, "Arreglar login").unwrap().slug,
+        "arreglar-login-2"
+    );
+    echoed(&m, &ok.pty_id, &rx);
+}
+
+#[test]
+fn la_vista_previa_valida_prompt_y_proyecto() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let reg = SlugRegistry::default();
+    assert_eq!(
+        preview(&reg, &r, "   ").unwrap_err(),
+        TaskError::Prompt {
+            reason: PromptReason::Empty
+        }
+    );
+    let sin_git = t.path().join("plano");
+    std::fs::create_dir_all(&sin_git).unwrap();
+    assert!(matches!(
+        preview(&reg, &sin_git, "x").unwrap_err(),
+        TaskError::Project { .. }
+    ));
+    let j = serde_json::to_value(TaskPreview { slug: "x".into() }).unwrap();
+    assert_eq!(j.as_object().unwrap().keys().collect::<Vec<_>>(), ["slug"]);
+}

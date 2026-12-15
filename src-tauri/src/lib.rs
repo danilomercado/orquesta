@@ -32,7 +32,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_name,
             agents::task_start,
-            pty::pty_open,
+            agents::task_preview,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,

@@ -23,6 +23,12 @@ pub struct TaskStarted {
     pub slug: String,
 }
 
+/// Respuesta de `task_preview`: `{"slug":"arreglar-login"}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskPreview {
+    pub slug: String,
+}
+
 /// Por qué falló el prompt (códigos fijos).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +120,41 @@ pub struct TaskRequest<'a> {
     pub cols: u16,
 }
 
+/// Primer slug libre para `prompt` en el proyecto `root`. Libre: no está en
+/// `taken` (el registro), ni hay carpeta en `.claude/worktrees/` (de cualquier
+/// tipo), ni rama `worktree-<slug>` (o `worktree-<slug>/...`). Si git falla se
+/// anota el error y se corta el bucle. Lo comparten `task_start` y
+/// `task_preview`: así la vista previa y el slug real no pueden divergir.
+fn pick_slug(root: &Path, taken: &HashSet<String>, prompt: &str) -> Result<String, TaskError> {
+    let git_error = Cell::new(None);
+    let worktrees = root.join(".claude").join("worktrees");
+    let existe = |s: &str| {
+        taken.contains(s)
+            || worktrees.join(s).symlink_metadata().is_ok()
+            || projects::branch_exists(root, &format!("worktree-{s}")).unwrap_or_else(|e| {
+                git_error.set(Some(e));
+                false
+            })
+    };
+    let slug = command::unique_slug(&command::slug_from_prompt(prompt), existe);
+    if let Some(e) = git_error.take() {
+        return Err(e.into());
+    }
+    slug.ok_or(TaskError::Slug)
+}
+
+/// Lógica de `task_preview`: el slug que tocaría ahora. Solo lee: no reserva
+/// en el registro, no escribe `exclude` ni busca `claude.exe`.
+fn preview_task(slugs: &SlugRegistry, path: &str, prompt: &str) -> Result<TaskPreview, TaskError> {
+    let project = projects::validate(path)?;
+    let prompt = command::validate_prompt(prompt)?;
+    let reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
+    let none = HashSet::new();
+    let taken = reg.get(&project.path.to_lowercase()).unwrap_or(&none);
+    let slug = pick_slug(Path::new(&project.path), taken, &prompt)?;
+    Ok(TaskPreview { slug })
+}
+
 /// Lógica de `task_start` sin Tauri. Se busca `claude.exe` ANTES de escribir
 /// nada en disco: si falta, el proyecto queda intacto.
 fn start_task<F>(
@@ -138,24 +179,7 @@ where
     // Elegir el slug, anotarlo y escribir `exclude` van bajo el mismo lock.
     let mut reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
     let taken = reg.entry(project.path.to_lowercase()).or_default();
-    // Slug libre: anotado en el registro, carpeta en `.claude/worktrees/` (de
-    // cualquier tipo) o rama `worktree-<slug>` (o `worktree-<slug>/...`). Si git
-    // falla se anota el error y se corta el bucle.
-    let git_error = Cell::new(None);
-    let worktrees = root.join(".claude").join("worktrees");
-    let existe = |s: &str| {
-        taken.contains(s)
-            || worktrees.join(s).symlink_metadata().is_ok()
-            || projects::branch_exists(&root, &format!("worktree-{s}")).unwrap_or_else(|e| {
-                git_error.set(Some(e));
-                false
-            })
-    };
-    let slug = command::unique_slug(&command::slug_from_prompt(&prompt), existe);
-    if let Some(e) = git_error.take() {
-        return Err(e.into());
-    }
-    let slug = slug.ok_or(TaskError::Slug)?;
+    let slug = pick_slug(&root, taken, &prompt)?;
     let args = command::build_args(&dev, &slug, &prompt)?;
     // Si algo falla más abajo el slug queda reservado: es lo más simple y no
     // cuesta nada (otro slug libre siempre existe); quitarlo no aporta.
@@ -186,6 +210,18 @@ where
                 message: "tarea interrumpida".into(),
             },
         })?
+}
+
+/// Vista previa del worktree (`.claude/worktrees/<slug>`) que crearía la tarea.
+/// Es informativa: si otra tarea lo ocupa antes, `task_start` elige `-2`.
+#[tauri::command]
+pub async fn task_preview(
+    slugs: State<'_, Arc<SlugRegistry>>,
+    path: String,
+    prompt: String,
+) -> Result<TaskPreview, TaskError> {
+    let slugs = slugs.inner().clone();
+    blocking(move || preview_task(&slugs, &path, &prompt)).await
 }
 
 // Tauri inyecta cada argumento por nombre: no se pueden agrupar.

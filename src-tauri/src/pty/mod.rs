@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::State;
-use tauri::ipc::Channel;
 use utf8::split_utf8;
 
 const MAX_ROWS: u16 = 500;
@@ -138,7 +137,7 @@ impl Drop for Reservation<'_> {
 }
 
 /// Qué programa lanzar. Siempre lo arma Rust (nunca viene del front): el
-/// `cmd.exe` fijo de `pty_open` o el `claude.exe` de `task_start`.
+/// `claude.exe` de `task_start` (o `cmd.exe` en los tests).
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -197,6 +196,7 @@ pub enum OpenError {
 }
 
 impl OpenError {
+    #[cfg(test)]
     fn into_message(self) -> String {
         match self {
             OpenError::TooMany(m) | OpenError::Other(m) => m,
@@ -216,7 +216,8 @@ impl From<&str> for OpenError {
     }
 }
 
-/// Terminal sin tarea (T1.3): `cmd.exe` fijo. Lo saca T2.4c.
+/// `cmd.exe` fijo, solo para los tests: la app no abre terminales sin tarea.
+#[cfg(test)]
 fn shell_launch() -> Launch {
     Launch {
         program: "cmd.exe".into(),
@@ -282,8 +283,9 @@ impl PtyManager {
         })
     }
 
-    /// Abre una terminal con `cmd.exe`. `on_event` se llama desde hilos
+    /// Abre una terminal con `cmd.exe` (solo tests). `on_event` se llama desde hilos
     /// propios con la salida y, si el programa termina solo, el aviso.
+    #[cfg(test)]
     pub fn open<F>(&self, rows: u16, cols: u16, on_event: F) -> Result<String, String>
     where
         F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
@@ -312,7 +314,8 @@ impl PtyManager {
         self.open_inner(rows, cols, launch, on_event, attach_job)
     }
 
-    /// `open_inner` con los errores como texto (para `open` y los tests).
+    /// `open_inner` con los errores como texto (para los tests).
+    #[cfg(test)]
     fn open_with<F, A>(
         &self,
         rows: u16,
@@ -650,18 +653,6 @@ where
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|e| format!("tarea interrumpida: {e}"))?
-}
-
-/// El front pasa el `Channel` (ya suscrito) y recibe el id como respuesta.
-#[tauri::command]
-pub async fn pty_open(
-    state: State<'_, Arc<PtyManager>>,
-    rows: u16,
-    cols: u16,
-    on_event: Channel<PtyEvent>,
-) -> Result<String, String> {
-    let m = state.inner().clone();
-    blocking(move || m.open(rows, cols, move |ev| on_event.send(ev).is_ok())).await
 }
 
 #[tauri::command]
