@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
+import { DiffBoundary } from "./features/diff/DiffBoundary";
+import { ChangesList } from "./features/changes/ChangesList";
+import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
 import { Terminal } from "./features/terminal/Terminal";
@@ -13,6 +16,11 @@ import {
   projectRecent,
   type Project,
 } from "./features/projects/projectsApi";
+
+// Monaco pesa ~2,8 MB: sale del chunk principal y se baja del disco solo al ver un diff.
+const DiffView = lazy(() =>
+  import("./features/diff/DiffView").then((m) => ({ default: m.DiffView })),
+);
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
 
@@ -165,6 +173,12 @@ function App() {
     task?.taskId ?? null,
     task?.estado === "terminada",
   );
+  const cambios = useChanges(
+    project?.path ?? null,
+    task?.slug ?? null,
+    task?.taskId ?? null,
+    task?.estado === "terminada",
+  );
   // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
   const borrador =
     task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
@@ -238,8 +252,40 @@ function App() {
             </section>
 
             <section className="review" aria-label="Cambios">
-              <nav className="files" aria-label="Archivos cambiados" />
-              <div className="diffwrap" />
+              <nav className="files" aria-label="Archivos cambiados">
+                {task?.slug != null && (
+                  <ChangesList
+                    files={cambios.files}
+                    seleccionado={cambios.seleccionado}
+                    truncated={cambios.truncated}
+                    error={cambios.error}
+                    cargando={cambios.cargando}
+                    onElegir={cambios.elegir}
+                    onRefrescar={cambios.refrescar}
+                  />
+                )}
+              </nav>
+              <div className="diffwrap">
+                {cambios.errorVersion !== null && (
+                  <p className="diff-note" role="alert">
+                    {cambios.errorVersion}
+                  </p>
+                )}
+                {cambios.seleccionado !== null &&
+                  cambios.versiones === null &&
+                  cambios.errorVersion === null && <p className="diff-note">Cargando diff…</p>}
+                {cambios.seleccionado !== null && cambios.versiones !== null && (
+                  <DiffBoundary key={`${cambios.seleccionado}:${cambios.lecturas}`}>
+                    <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
+                      <DiffView
+                        path={cambios.seleccionado}
+                        base={cambios.versiones.base}
+                        current={cambios.versiones.current}
+                      />
+                    </Suspense>
+                  </DiffBoundary>
+                )}
+              </div>
             </section>
 
             <section className="term" aria-label="Terminales">

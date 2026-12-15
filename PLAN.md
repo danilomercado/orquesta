@@ -408,13 +408,13 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src/features/changes/ChangesList.tsx`, `src/features/diff/DiffView.tsx`.
 - Detalle: Monaco cargado desde el bundle local (`loader.config({ monaco })`); tema con tokens de `DESIGN.md`; J/K para moverse.
 - Tests: seleccionar archivo cambia el diff; atajos ignorados dentro de inputs.
-- Estado: partida en dos (T4.2a hecha, pendiente de auditoría).
+- Estado: partida en dos (T4.2a y T4.2b hechas).
 - Partida en dos:
 
 #### T4.2a Monaco local, CSP y `DiffView`
 - Archivos: `src/features/diff/{DiffView.tsx,monaco.ts,languages.ts}`, `src/features/changes/changesApi.ts` (solo tipos), `package.json` (`monaco-editor` 0.58.0 y `@monaco-editor/react` 4.7.0, exactos), CSP en `tauri.conf.json`.
 - Detalle: `setupMonaco` (una vez): `loader.config({ monaco })` con el Monaco del bundle, un solo worker (`editor.worker?worker`) y el tema `orquesta` con tokens de `DESIGN.md` leídos en runtime. `DiffView` ({path, base, current}): `DiffEditor` de solo lectura, en línea bajo 700 px; `missing` = texto vacío; `binary`/`too_large` muestran un aviso sin montar Monaco. CSP: se suma solo `worker-src 'self'`.
-- Estado: hecha, auditada (aprobada con anotaciones; arreglos por amend: `links: false` y `hover` apagado, `listo` al final del setup, tests de `token()`, json/toml a `plaintext`). Re-auditoría pendiente. Resaltado monarch solo de css/html/js/ts/md/py/rs/yaml; json y toml quedan como texto plano.
+- Estado: hecha, auditada (aprobada con anotaciones; arreglos por amend: `links: false` y `hover` apagado, `listo` al final del setup, tests de `token()`, json/toml a `plaintext`). Re-auditoría aprobada. Resaltado monarch solo de css/html/js/ts/md/py/rs/yaml; json y toml quedan como texto plano.
 - Anotaciones de la auditoría (pendientes):
   - Baja: `npm audit` high en `dompurify` 3.4.17 (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j): NO APLICA. Monaco usa una copia propia (`esm/vs/base/browser/dompurify`) y nunca activa `SAFE_FOR_TEMPLATES`, que exigen las dos. Un `overrides` no cambia esa copia. Se resuelve subiendo Monaco cuando traiga DOMPurify 3.5 o superior. Importa para T7.1.
   - Baja: `monaco.test.ts` mockea los módulos, así que una ruta de import mal escrita solo la detecta el build.
@@ -422,8 +422,13 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.2b Lista de archivos y armado
 - Archivos: `src/features/changes/changesApi.ts` (cliente de `changes_list`/`changes_file`), `src/features/changes/ChangesList.tsx`, `src/App.tsx`.
-- Detalle: lista de archivos como en el prototipo, selección, J/K (ignorados dentro de inputs) y `DiffView` en `diffwrap`.
-- Estado: pendiente
+- Detalle: `changesApi.ts` (cliente `changes_list`/`changes_file` con validador de forma y mensajes fijos por `kind`), `useChanges.ts` (carga con descarte de respuestas viejas por `key`; refresca al montar, con `post_tool`/`stop` de la tarea con debounce de 500 ms, al terminar y con "Actualizar"; la versión se relee siempre que se relee la lista), `ChangesList.tsx` (listbox, J/K ignorados en inputs, con Ctrl/Alt/Meta y con un diálogo abierto) y `App.tsx` (`DiffView` con `React.lazy`/`Suspense`: Monaco sale del chunk principal).
+- Estado: hecha, auditada (aprobada con anotaciones; arreglos por amend: `DiffBoundary` (error boundary) alrededor del diff con reseteo por archivo, `.monaco-editor` y `.xterm` en los atajos J/K, tope de 3 s en el debounce, "Cargando diff…" mientras llegan las versiones y test de carrera de versiones).
+- Anotaciones de la auditoría (pendientes):
+  - Baja: tamaño, unas 390 líneas de TS en 4 archivos.
+  - Baja: el test de lista vieja pasa con una sola de las dos defensas borrada.
+  - Baja: si falla la carga del chunk lazy, `React.lazy` guarda la promesa rechazada toda la sesión y el fallo queda contenido en el panel (el `DiffBoundary` se resetea por archivo y por lectura nueva, pero el chunk no se vuelve a pedir). Es aceptable.
+  - Pendiente de decisión de Danilo: mientras el worktree no existe y la tarea está viva, mostrar "Preparando el worktree…" en vez del error.
 
 ### T4.3 Rechazar, aplicar y descartar
 - Objetivo: cerrar el ciclo.

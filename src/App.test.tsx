@@ -65,6 +65,23 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
   ...tasks,
 }));
 
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn() }));
+vi.mock("./features/changes/changesApi", async (orig) => ({
+  ...(await orig<typeof import("./features/changes/changesApi")>()),
+  changesList: cambios.list,
+  changesFile: cambios.file,
+}));
+vi.mock("./features/diff/DiffView", () => ({
+  DiffView: (p: { path: string; base: unknown; current: { text?: string } }) => {
+    if (p.path === "roto.ts" || p.current.text === "malo") throw new Error("Monaco falló");
+    return (
+      <div data-testid="diff">
+        {p.path}={p.current.text}
+      </div>
+    );
+  },
+}));
+
 function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: alto });
@@ -77,6 +94,8 @@ beforeEach(() => {
   term.montadas = 0;
   term.desmontadas = 0;
   api.projectRecent.mockResolvedValue([]);
+  cambios.list.mockRejectedValue({ kind: "no_worktree" });
+  cambios.file.mockRejectedValue({ kind: "file" });
 });
 afterEach(cleanup);
 
@@ -392,5 +411,109 @@ describe("orientación", () => {
       window.dispatchEvent(new Event("resize"));
     });
     expect(screen.getByTestId("app").classList.contains("portrait")).toBe(false);
+  });
+});
+
+describe("cambios de la tarea", () => {
+  it("sin tarea no hay lista ni diff; con tarea se montan la lista y el diff y J/K cambian de archivo", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "arreglar-el-login" });
+    cambios.list.mockResolvedValue({
+      base: "b",
+      truncated: false,
+      files: ["a.ts", "b.ts"].map((path) => ({
+        path,
+        status: "modified",
+        additions: 1,
+        deletions: 0,
+        binary: false,
+      })),
+    });
+    cambios.file.mockImplementation((_p: string, _s: string, file: string) =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: file } }),
+    );
+    await conEquipo();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByTestId("diff")).toBeNull();
+    await arrancarTarea();
+    expect(await screen.findByTestId("diff")).toBeTruthy();
+    expect(cambios.list).toHaveBeenCalledWith(P.path, "arreglar-el-login");
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect((await screen.findByTestId("diff")).textContent).toBe("a.ts=a.ts");
+    fireEvent.keyDown(window, { key: "j" });
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("b.ts=b.ts"));
+  });
+
+  it("si el worktree no existe todavía muestra el texto fijo y ningún diff", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "El worktree de la tarea todavía no existe o ya no está.",
+    );
+    expect(screen.queryByTestId("diff")).toBeNull();
+  });
+});
+
+describe("el diff", () => {
+  const lista = (...paths: string[]) => ({
+    base: "b",
+    truncated: false,
+    files: paths.map((path) => ({
+      path,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    })),
+  });
+
+  it("mientras llegan las versiones muestra Cargando diff…", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    cambios.list.mockResolvedValue(lista("a.ts"));
+    cambios.file.mockReturnValue(new Promise(() => {}));
+    await conEquipo();
+    await arrancarTarea();
+    expect(await screen.findByText("Cargando diff…")).toBeTruthy();
+    expect(screen.queryByTestId("diff")).toBeNull();
+  });
+
+  it("si el diff tira, cae solo el panel: las terminales siguen y otro archivo se ve bien", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    cambios.list.mockResolvedValue(lista("a.ts", "roto.ts"));
+    cambios.file.mockImplementation((_p: string, _s: string, file: string) =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: file } }),
+    );
+    await conEquipo();
+    await arrancarTarea();
+    await screen.findByTestId("diff");
+    const desmontadas = term.desmontadas;
+    fireEvent.keyDown(window, { key: "j" });
+    expect(await screen.findByText("No se pudo mostrar el diff.")).toBeTruthy();
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+    expect(term.desmontadas).toBe(desmontadas);
+    fireEvent.keyDown(window, { key: "k" });
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=a.ts"));
+    expect(screen.queryByText("No se pudo mostrar el diff.")).toBeNull();
+    err.mockRestore();
+  });
+
+  it("si un archivo falla y llegan versiones nuevas del mismo archivo, el diff se recupera", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    // Una lectura nueva devuelve un objeto nuevo, como Rust.
+    cambios.list.mockImplementation(() => Promise.resolve(lista("a.ts")));
+    let texto = "malo";
+    cambios.file.mockImplementation(() =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: texto } }),
+    );
+    await conEquipo();
+    await arrancarTarea();
+    expect(await screen.findByText("No se pudo mostrar el diff.")).toBeTruthy();
+    texto = "bueno";
+    fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=bueno"));
+    expect(screen.queryByText("No se pudo mostrar el diff.")).toBeNull();
+    err.mockRestore();
   });
 });
