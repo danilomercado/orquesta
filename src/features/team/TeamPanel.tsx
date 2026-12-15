@@ -25,24 +25,37 @@ const aInput = (m: TeamMember): MemberInput => ({ ...m });
 export function TeamPanel({
   project,
   tareaViva,
+  borrador,
   onArrancar,
 }: {
   project: Project | null;
   /** Hay una tarea corriendo: por ahora una a la vez. */
   tareaViva: boolean;
+  /** Prompt y agente de la última tarea que no pudo arrancar (para reintentar). */
+  borrador?: { prompt: string; devId: string };
   onArrancar: (prompt: string, devId: string) => void;
 }) {
   const path = project?.path ?? null;
-  return <TeamRail key={path ?? ""} path={path} tareaViva={tareaViva} onArrancar={onArrancar} />;
+  return (
+    <TeamRail
+      key={path ?? ""}
+      path={path}
+      tareaViva={tareaViva}
+      borrador={borrador}
+      onArrancar={onArrancar}
+    />
+  );
 }
 
 function TeamRail({
   path,
   tareaViva,
+  borrador,
   onArrancar,
 }: {
   path: string | null;
   tareaViva: boolean;
+  borrador?: { prompt: string; devId: string };
   onArrancar: (prompt: string, devId: string) => void;
 }) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
@@ -185,6 +198,7 @@ function TeamRail({
         <NewTaskDialog
           path={path}
           devs={devs}
+          inicial={borrador}
           onArrancar={(prompt, devId) => {
             setNuevaTarea(false);
             onArrancar(prompt, devId);

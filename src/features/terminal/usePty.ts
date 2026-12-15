@@ -184,6 +184,9 @@ export function usePty(
     s.activa = {
       alId: (nuevo) => {
         id = nuevo;
+        // Para poder responderle a claude enseguida (confianza de carpeta, permisos), salvo
+        // que haya un diálogo abierto: no se le roba el foco.
+        if (!document.querySelector('[role="dialog"]')) term.focus();
         const cola = pendiente;
         pendiente = [];
         for (const data of cola) escribir(nuevo, data);

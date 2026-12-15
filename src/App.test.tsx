@@ -258,8 +258,11 @@ describe("nueva tarea", () => {
     expect(
       screen.getByText("Hay una tarea corriendo. Cambiar de proyecto la cierra."),
     ).toBeTruthy();
+    // Todavía no se tocó nada: ni project_open del nuevo.
+    expect(api.projectOpen).not.toHaveBeenCalledWith(B.path);
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.projectOpen).not.toHaveBeenCalledWith(B.path);
     expect(screen.getByRole("button", { name: "demo" })).toBeTruthy();
     expect(screen.getByTestId("terminal-activa")).toBeTruthy();
     expect(term.desmontadas).toBe(0);
@@ -276,6 +279,74 @@ describe("nueva tarea", () => {
     expect(term.desmontadas).toBe(1);
     expect(screen.queryByTestId("terminal-activa")).toBeNull();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+  });
+
+  it("Cancelar la confirmación con una carpeta sin repo no abre ni inicializa nada", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    api.projectPick.mockResolvedValue(String.raw`C:\proy\plano`);
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    await act(async () => {});
+    expect(api.projectOpen).not.toHaveBeenCalledWith(String.raw`C:\proy\plano`);
+    expect(api.projectInit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+  });
+
+  it("'Crear' repo con el banner pendiente y una tarea nueva: pide confirmar antes del init", async () => {
+    const PLANO = { path: String.raw`C:\proy\plano`, name: "plano" };
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    api.projectPick.mockResolvedValue(PLANO.path);
+    api.projectOpen.mockImplementation((path: string) =>
+      path === PLANO.path ? Promise.reject({ kind: "no_repo" }) : Promise.resolve(P),
+    );
+    api.projectInit.mockResolvedValue(PLANO);
+    // Sin tarea todavía: no se pregunta y aparece el banner de crear.
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await screen.findByRole("group", { name: "Crear repositorio" });
+    await arrancarTarea();
+    fireEvent.click(screen.getByRole("button", { name: "Crear" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancelar" }));
+    await act(async () => {});
+    expect(api.projectInit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "demo" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Crear" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
+    await screen.findByRole("button", { name: "plano" });
+    expect(api.projectInit).toHaveBeenCalledWith(PLANO.path);
+    expect(screen.queryByTestId("terminal-activa")).toBeNull();
+  });
+
+  it("reabrir el mismo proyecto con otra caja o barra final no pide confirmación", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    api.projectPick.mockResolvedValue(P.path.toUpperCase() + "\\");
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+    expect(term.desmontadas).toBe(0);
+  });
+
+  it("tras un fallo de task_start, Nueva tarea se reabre con el prompt y el agente", async () => {
+    tasks.taskStart.mockRejectedValue({ kind: "claude_missing" });
+    await conEquipo();
+    await arrancarTarea("mi prompt largo");
+    fireEvent.click(nueva());
+    expect((screen.getByLabelText("Qué tiene que hacer") as HTMLTextAreaElement).value).toBe(
+      "mi prompt largo",
+    );
+    expect((screen.getByRole("radio", { name: /Sonnet/ }) as HTMLInputElement).checked).toBe(true);
   });
 
   it("sin tarea corriendo, cambiar de proyecto no pide confirmación", async () => {

@@ -347,6 +347,17 @@ describe("TeamPanel", () => {
   });
 });
 
+describe("TeamPanel: fondo del diálogo", () => {
+  it("el mousedown en el fondo no manda el foco al body: se queda en la caja", async () => {
+    const { container } = await cargado();
+    click("Editar Sonnet");
+    const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    container.querySelector(".dlg-back")!.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(dialogo());
+  });
+});
+
 describe("TeamPanel: Nueva tarea", () => {
   const nueva = () => screen.getByRole("button", { name: "Nueva tarea" }) as HTMLButtonElement;
 

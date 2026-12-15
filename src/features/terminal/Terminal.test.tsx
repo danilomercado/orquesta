@@ -7,6 +7,7 @@ interface FakeTerm {
   cols: number;
   write: Mock<(d: string) => void>;
   dispose: Mock<Fn>;
+  focus: Mock<Fn>;
   handler: (d: string) => void;
   listener: { dispose: Mock<Fn> };
   opts: { theme: { background: string } };
@@ -43,6 +44,7 @@ vi.mock("@xterm/xterm", () => {
     cols = 80;
     write = vi.fn();
     dispose = vi.fn();
+    focus = vi.fn();
     loadAddon = vi.fn();
     open = vi.fn();
     handler: (d: string) => void = () => {};
@@ -311,6 +313,18 @@ describe("terminal", () => {
     obs().cb();
     await desmontar(unmount);
     for (const n of ["pty_write", "pty_resize", "pty_close"]) expect(llamadas(n)).toHaveLength(0);
+  });
+
+  it("al abrir la sesión la terminal toma el foco, salvo que haya un diálogo abierto", async () => {
+    await montarConId();
+    expect(term().focus).toHaveBeenCalledTimes(1);
+    cleanup();
+    const dlg = document.createElement("div");
+    dlg.setAttribute("role", "dialog");
+    document.body.append(dlg);
+    await montarConId();
+    expect(term().focus).not.toHaveBeenCalled();
+    dlg.remove();
   });
 
   it("el color del tema llega sin espacios", () => {

@@ -1,79 +1,47 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { alPresionarFondo, useFocoDevuelto, useModal } from "../../shared/useModal";
 import type { TeamMember } from "../team/teamApi";
-import { largoPrompt, MAX_PROMPT, taskPreview } from "./tasksApi";
+import {
+  largoPrompt,
+  MAX_PROMPT,
+  mensajePrompt,
+  problemaPrompt,
+  recortar,
+  taskErrorMessage,
+  taskPreview,
+} from "./tasksApi";
 
 const DEBOUNCE_MS = 300;
-
-/**
- * Comportamiento común de los diálogos modales: Escape cancela y Tab queda dentro de la caja.
- * Se escucha en `document`: vale aunque el foco haya caído a <body>.
- */
-function useModal(box: RefObject<HTMLDivElement | null>, onCancelar: () => void) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onCancelar();
-      } else if (e.key === "Tab" && box.current) {
-        const items = [
-          ...box.current.querySelectorAll<HTMLElement>(
-            "input:not(:disabled),textarea,button:not(:disabled)",
-          ),
-        ];
-        if (items.length === 0) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        const activo = document.activeElement;
-        const dentro = box.current.contains(activo);
-        const enBorde = e.shiftKey
-          ? !dentro || activo === first || activo === box.current
-          : !dentro || activo === last;
-        if (enBorde) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [box, onCancelar]);
-}
-
-/** Guarda quién tenía el foco al abrir y se lo devuelve al cerrar (si sigue en pantalla). */
-function useFocoDevuelto() {
-  const opener = useRef<Element | null>(document.activeElement);
-  useEffect(() => {
-    const volver = opener.current;
-    return () => {
-      if (volver instanceof HTMLElement && volver.isConnected) volver.focus();
-    };
-  }, []);
-}
 
 interface Props {
   path: string;
   /** Miembros que desarrollan (al menos uno). */
   devs: TeamMember[];
+  /** Lo que se había escrito en una tarea que no pudo arrancar. */
+  inicial?: { prompt: string; devId: string };
   onArrancar: (prompt: string, devId: string) => void;
   onCancelar: () => void;
 }
 
 /** Diálogo "Nueva tarea": prompt, quién desarrolla y vista previa del worktree. */
-export function NewTaskDialog({ path, devs, onArrancar, onCancelar }: Props) {
+export function NewTaskDialog({ path, devs, inicial, onArrancar, onCancelar }: Props) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
-  const [prompt, setPrompt] = useState("");
-  const [devId, setDevId] = useState(devs[0]?.id ?? "");
+  const [prompt, setPrompt] = useState(inicial?.prompt ?? "");
+  const [devId, setDevId] = useState(
+    devs.some((d) => d.id === inicial?.devId) ? inicial!.devId : (devs[0]?.id ?? ""),
+  );
   // La vista previa guarda para qué texto se calculó: si el prompt cambió, no se muestra.
-  const [vista, setVista] = useState<{ texto: string; slug: string } | null>(null);
+  const [vista, setVista] = useState<{ texto: string; slug?: string; error?: string } | null>(null);
 
   useFocoDevuelto();
   useModal(box, onCancelar);
   useEffect(() => promptRef.current?.focus(), []);
 
   const largo = largoPrompt(prompt);
-  const largoOk = largo >= 1 && largo <= MAX_PROMPT;
+  const problema = problemaPrompt(prompt);
+  const largoOk = problema === null;
   const devOk = devs.some((d) => d.id === devId);
   const puedeArrancar = largoOk && devOk;
 
@@ -86,7 +54,11 @@ export function NewTaskDialog({ path, devs, onArrancar, onCancelar }: Props) {
     const espera = setTimeout(() => {
       taskPreview(path, prompt).then(
         (r) => vigente && setVista({ texto: prompt, slug: r.slug }),
-        () => {}, // sin vista previa; Arrancar sigue funcionando
+        (e: unknown) => {
+          // Un rechazo del prompt se explica; los demás fallos no muestran vista previa.
+          if (vigente && (e as { kind?: unknown } | null)?.kind === "prompt")
+            setVista({ texto: prompt, error: taskErrorMessage(e) });
+        },
       );
     }, DEBOUNCE_MS);
     return () => {
@@ -96,16 +68,11 @@ export function NewTaskDialog({ path, devs, onArrancar, onCancelar }: Props) {
   }, [path, prompt, largoOk]);
 
   const arrancar = () => {
-    if (puedeArrancar) onArrancar(prompt.trim(), devId);
+    if (puedeArrancar) onArrancar(recortar(prompt), devId);
   };
 
   return (
-    <div
-      className="dlg-back"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) box.current?.focus();
-      }}
-    >
+    <div className="dlg-back" onMouseDown={(e) => alPresionarFondo(e, box)}>
       <div
         ref={box}
         className="dlg"
@@ -136,9 +103,19 @@ export function NewTaskDialog({ path, devs, onArrancar, onCancelar }: Props) {
               onChange={(e) => setPrompt(e.target.value)}
             />
           </label>
-          {largo > MAX_PROMPT && (
+          {problema === "too_long" && (
             <p className="note" role="alert">
               El prompt admite hasta {MAX_PROMPT} caracteres (tiene {largo}).
+            </p>
+          )}
+          {(problema === "nul" || problema === "hidden") && (
+            <p className="note" role="alert">
+              {mensajePrompt(problema)}
+            </p>
+          )}
+          {largoOk && vista?.texto === prompt && vista.error !== undefined && (
+            <p className="note" role="alert">
+              {vista.error}
             </p>
           )}
           <fieldset className="field">
@@ -160,7 +137,7 @@ export function NewTaskDialog({ path, devs, onArrancar, onCancelar }: Props) {
               ))}
             </div>
           </fieldset>
-          {largoOk && vista?.texto === prompt && (
+          {largoOk && vista?.texto === prompt && vista.slug !== undefined && (
             <div className="wt">
               Worktree: <code>.claude/worktrees/{vista.slug}</code>
             </div>

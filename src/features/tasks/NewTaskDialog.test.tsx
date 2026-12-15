@@ -145,6 +145,25 @@ describe("NewTaskDialog: vista previa", () => {
     expect(screen.queryByText(".claude/worktrees/slug-uno")).toBeNull();
   });
 
+  it("A → B → A: la primera respuesta de A, tardía, no pisa a la segunda", async () => {
+    const pend: { texto: string; res: (r: { slug: string }) => void }[] = [];
+    api.taskPreview.mockImplementation(
+      (_p, t) => new Promise((res) => pend.push({ texto: t, res })),
+    );
+    montar();
+    escribir("aaa");
+    await pasar(300);
+    escribir("bbb");
+    await pasar(300);
+    escribir("aaa");
+    await pasar(300);
+    expect(pend.map((p) => p.texto)).toEqual(["aaa", "bbb", "aaa"]);
+    await act(async () => pend[2].res({ slug: "segunda-a" }));
+    await act(async () => pend[0].res({ slug: "primera-a" }));
+    expect(screen.getByText(".claude/worktrees/segunda-a")).toBeTruthy();
+    expect(screen.queryByText(".claude/worktrees/primera-a")).toBeNull();
+  });
+
   it("no muestra una vista previa que ya no corresponde al texto", async () => {
     montar();
     escribir("uno");
@@ -195,6 +214,82 @@ describe("NewTaskDialog: teclado y foco", () => {
     expect(document.activeElement).toBe(prompt());
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(arrancar());
+  });
+});
+
+describe("NewTaskDialog: lo que Rust rechazaría", () => {
+  it("un prompt que es solo U+0085 (espacio para Rust, no para JS) no se puede arrancar", () => {
+    montar();
+    escribir("\u0085");
+    expect(arrancar().disabled).toBe(true);
+    escribir("\u0085 hola \u0085");
+    expect(arrancar().disabled).toBe(false);
+    fireEvent.click(arrancar());
+    expect(onArrancar).toHaveBeenCalledWith("hola", "a1");
+  });
+
+  it("con NUL avisa con el mensaje fijo y deshabilita Arrancar", () => {
+    montar();
+    escribir("hola\0chau");
+    expect(arrancar().disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "El prompt no puede tener caracteres nulos.",
+    );
+  });
+
+  it("con caracteres de etiqueta U+E0000..E007F avisa y deshabilita; el ZWJ de un emoji pasa", () => {
+    montar();
+    escribir("hola\u{E0041}");
+    expect(arrancar().disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("invisibles");
+    escribir("👨\u200D👩");
+    expect(arrancar().disabled).toBe(false);
+  });
+
+  it("si la vista previa devuelve kind prompt, explica el motivo con texto fijo", async () => {
+    api.taskPreview.mockRejectedValue({ kind: "prompt", reason: "hidden", message: "crudo" });
+    montar();
+    escribir("algo");
+    await pasar(300);
+    expect(screen.getByRole("alert").textContent).toContain("invisibles");
+    expect(screen.queryByText("crudo")).toBeNull();
+  });
+
+  it("precarga el prompt y el agente de una tarea que no pudo arrancar", () => {
+    render(
+      <NewTaskDialog
+        path="C:/proy"
+        devs={DEVS}
+        inicial={{ prompt: "lo de antes", devId: "a3" }}
+        onArrancar={onArrancar}
+        onCancelar={onCancelar}
+      />,
+    );
+    expect(prompt().value).toBe("lo de antes");
+    expect((screen.getByRole("radio", { name: /Opus dev/ }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+  });
+
+  it("un agente inicial que ya no existe cae al primero", () => {
+    render(
+      <NewTaskDialog
+        path="C:/proy"
+        devs={DEVS}
+        inicial={{ prompt: "x", devId: "fantasma" }}
+        onArrancar={onArrancar}
+        onCancelar={onCancelar}
+      />,
+    );
+    expect((screen.getByRole("radio", { name: /Sonnet/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("el mousedown en el fondo no deja que el foco se vaya al body", () => {
+    const { container } = montar();
+    const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    container.querySelector(".dlg-back")!.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
   });
 });
 

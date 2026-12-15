@@ -213,3 +213,12 @@ describe("menú de la barra", () => {
     expect(screen.queryByRole("button", { name: "Abrir carpeta…" })).toBeNull();
   });
 });
+
+describe("mismaRuta", () => {
+  it("ignora mayúsculas, barra final, / y el prefijo extendido", async () => {
+    const { mismaRuta } = await import("./projectsApi");
+    expect(mismaRuta("C:\\Proy\\Demo\\", "c:/proy/demo")).toBe(true);
+    expect(mismaRuta("\\\\?\\C:\\proy\\demo", "C:\\proy\\demo")).toBe(true);
+    expect(mismaRuta(String.raw`C:\proy\demo`, String.raw`C:\proy\otro`)).toBe(false);
+  });
+});

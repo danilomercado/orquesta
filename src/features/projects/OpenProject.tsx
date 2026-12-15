@@ -48,8 +48,14 @@ export interface OpenFlow {
   cancelar: () => void;
 }
 
+const SIEMPRE = () => Promise.resolve(true);
+
 /** Flujo compartido (estado vacío y menú de la barra): elegir/abrir, error o confirmación, init. */
-export function useOpenFlow(onOpened: (p: Project) => void): OpenFlow {
+export function useOpenFlow(
+  onOpened: (p: Project) => void,
+  /** Se pregunta ANTES de tocar nada (project_open / project_init); `false` = no seguir. */
+  antes: (path: string) => Promise<boolean> = SIEMPRE,
+): OpenFlow {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmar, setConfirmar] = useState<string | null>(null);
@@ -72,6 +78,7 @@ export function useOpenFlow(onOpened: (p: Project) => void): OpenFlow {
     async (path: string) => {
       try {
         setConfirmar(null);
+        if (!(await antes(path))) return;
         onOpened(await projectOpen(path));
       } catch (raw) {
         const e = toProjectError(raw);
@@ -79,7 +86,7 @@ export function useOpenFlow(onOpened: (p: Project) => void): OpenFlow {
         else setError(mensaje(e));
       }
     },
-    [onOpened],
+    [onOpened, antes],
   );
 
   const abrir = useCallback(
@@ -106,6 +113,8 @@ export function useOpenFlow(onOpened: (p: Project) => void): OpenFlow {
     if (confirmar === null) return;
     const path = confirmar;
     void correr(async () => {
+      // Con una tarea corriendo, crear el repo también la cerraría: se pregunta antes.
+      if (!(await antes(path))) return;
       try {
         setConfirmar(null);
         onOpened(await projectInit(path));
@@ -116,7 +125,7 @@ export function useOpenFlow(onOpened: (p: Project) => void): OpenFlow {
         else setError(mensaje(e));
       }
     });
-  }, [confirmar, correr, onOpened, abrirRuta]);
+  }, [confirmar, correr, onOpened, abrirRuta, antes]);
 
   const cancelar = useCallback(() => setConfirmar(null), []);
 

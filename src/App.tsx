@@ -6,7 +6,12 @@ import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
-import { projectOpen, projectRecent, type Project } from "./features/projects/projectsApi";
+import {
+  mismaRuta,
+  projectOpen,
+  projectRecent,
+  type Project,
+} from "./features/projects/projectsApi";
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
 
@@ -61,30 +66,49 @@ function App() {
   const [project, setProject] = useState<Project | null>(null);
   const [recientes, setRecientes] = useState<Project[]>([]);
   const [task, setTask] = useState<Task | null>(null);
-  const [cambio, setCambio] = useState<Project | null>(null);
+  // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
+  const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   const nextKey = useRef(1);
   const actual = useRef({ project, viva: false });
   useEffect(() => {
     actual.current = { project, viva: task?.estado === "corriendo" };
   });
 
+  // Permiso de UN solo uso para cerrar una tarea viva por cambio de proyecto: lo da solo
+  // "Cerrar y cambiar" y cada pregunta nueva lo borra. Es la última barrera: aunque un
+  // camino del flujo se olvide de preguntar, `abrirProyecto` no cierra la tarea sin él.
+  const permiso = useRef(false);
+
   const abrirProyecto = useCallback((p: Project) => {
-    setCambio(null);
+    const otro = p.path !== actual.current.project?.path;
+    if (otro && actual.current.viva) {
+      if (!permiso.current) return; // sin confirmación no se cambia nada
+      permiso.current = false;
+    }
     // Otro proyecto = otra sesión: la tarea (y su terminal, por la `key`) se cierra.
-    if (p.path !== actual.current.project?.path) setTask(null);
+    if (otro) setTask(null);
     setProject(p);
     projectRecent().then(setRecientes, () => {});
   }, []);
 
-  // Con una tarea corriendo, abrir OTRO proyecto pide confirmación antes de cambiar nada.
-  const alAbrir = useCallback(
-    (p: Project) => {
-      if (actual.current.viva && p.path !== actual.current.project?.path) setCambio(p);
-      else abrirProyecto(p);
-    },
-    [abrirProyecto],
-  );
-  const flow = useOpenFlow(alAbrir);
+  // Con una tarea corriendo, abrir OTRO proyecto pide confirmación ANTES de que el flujo
+  // toque nada (project_open, y por lo tanto tampoco project_init): Cancelar no deja rastros.
+  const confirmarCambio = useCallback((path: string) => {
+    permiso.current = false;
+    const actualPath = actual.current.project?.path;
+    if (!actual.current.viva || (actualPath !== undefined && mismaRuta(path, actualPath)))
+      return Promise.resolve(true);
+    return new Promise<boolean>((resolver) =>
+      setCambio({
+        decidir: (seguir) => {
+          permiso.current = seguir;
+          setCambio(null);
+          resolver(seguir);
+        },
+      }),
+    );
+  }, []);
+  const flow = useOpenFlow(abrirProyecto, confirmarCambio);
 
   // Al iniciar: lista de recientes y reapertura del último si sigue siendo válido
   // (project_open lo re-valida). Si falla, se arranca sin proyecto y sin error.
@@ -128,6 +152,9 @@ function App() {
   }
 
   const viva = task?.estado === "corriendo";
+  // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
+  const borrador =
+    task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
   const conTarea = task !== null && task.estado !== "error";
 
   return (
@@ -147,7 +174,7 @@ function App() {
       )}
 
       <div className="body">
-        <TeamPanel project={project} tareaViva={viva} onArrancar={arrancar} />
+        <TeamPanel project={project} tareaViva={viva} borrador={borrador} onArrancar={arrancar} />
 
         {project === null ? (
           <main className="center vacio">
@@ -238,8 +265,8 @@ function App() {
 
       {cambio !== null && (
         <ConfirmSwitchDialog
-          onCancelar={() => setCambio(null)}
-          onConfirmar={() => abrirProyecto(cambio)}
+          onCancelar={() => cambio.decidir(false)}
+          onConfirmar={() => cambio.decidir(true)}
         />
       )}
     </div>
