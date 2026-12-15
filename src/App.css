@@ -753,3 +753,10 @@ button.crumb {
     animation: none;
   }
 }
+
+.diff-note {
+  margin: 0;
+  padding: 24px;
+  color: var(--dim);
+  font-size: 13px;
+}
