@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project } from "../projects/projectsApi";
 import { NewTaskDialog } from "../tasks/NewTaskDialog";
 import { EditMemberDialog } from "./EditMemberDialog";
@@ -75,10 +75,10 @@ function TeamRail({
 
   // Si el botón que abrió el diálogo ya no existe (se quitó ese agente), el foco
   // cae a <body> al cerrarse: se lo manda a "Agregar agente".
-  // `useLayoutEffect`: corre en el mismo commit que saca el diálogo, antes de pintar,
-  // así el foco no pasa ni un instante por <body>.
+  // `useEffect` (no `useLayoutEffect`): `useFocoDevuelto` devuelve el foco en su limpieza
+  // pasiva; con un efecto de layout el foco saltaría acá y después volvería al botón.
   const habiaDialogo = useRef(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (editando !== null) habiaDialogo.current = true;
     else if (habiaDialogo.current) {
       habiaDialogo.current = false;
