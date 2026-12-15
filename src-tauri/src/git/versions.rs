@@ -34,7 +34,7 @@ pub struct FileVersions {
 const BS: char = '\\';
 const NUL: char = '\0';
 
-fn valid_rel(file: &str) -> bool {
+pub(super) fn valid_rel(file: &str) -> bool {
     !file.is_empty() && !file.contains([BS, ':', NUL]) && file.split('/').all(valid_component)
 }
 

@@ -1,4 +1,5 @@
-//! Git del worktree de una tarea: solo lectura por ahora.
+//! Git del worktree de una tarea: lecturas (`changes`, `versions`) y acciones (`actions`).
 
+pub mod actions;
 pub mod changes;
 pub mod versions;

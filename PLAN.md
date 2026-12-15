@@ -436,6 +436,27 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
+- Estado: partida en tres (T4.3a hecha).
+- Partida en tres:
+
+#### T4.3a Rechazar un archivo (Rust)
+- Archivos: `src-tauri/src/git/actions.rs` (nuevo), `Busy` en `ChangesError`, `valid_rel` a `pub(super)`, `Hooks::worktree_busy` en `hooks/mod.rs` y registro en `lib.rs`.
+- Detalle: comando `changes_reject(path, slug, file)` -> `Ok(())` o error con `kind` (`project|slug|no_worktree|file|busy|git_error|git_missing`). Orden: `valid_rel`, `locate` (mismas validaciones que `changes_list`), tarea viva = `busy`, `file` dentro de la lista de `gather`. Si está en la base como blob: `restore --source=<base> --staged --worktree`; si no: `rm --cached -f --ignore-unmatch` y se borra del disco. Todo con `--literal-pathspecs` (los `[` o `?` del nombre no son comodines) y `core.hooksPath` a `<app_data>\empty-hooks` verificada vacía (mismo patrón que `project_init`). Antes de escribir, `safe_path`: el ancestro existente más cercano canonicalizado tiene que ser el esperado dentro del worktree y, si el archivo existe, ser un archivo común (ni enlace ni carpeta). Un enlace o submódulo en la base da `file`.
+- "Tarea viva": el registro de `Hooks` (task_id -> worktree) se llena en `task_start` y se vacía cuando la sesión del PTY termina (`TaskCleanup` en `on_end`); `worktree_busy` lo consulta. Sin servidor de hooks no hay tareas, así que no hay nada vivo.
+- Estado: hecha, auditada (arreglos por amend: test de comodines que prueba `--literal-pathspecs` en `rm` y en `restore`, test de enlace y submódulo en la base, `git_error` si falla el borrado tras sacar del índice (reintentar lo completa), `safe_path` exige que el ancestro sea carpeta).
+- Anotaciones de la auditoría (pendientes):
+  - Media (riesgo aceptado): `restore` ejecuta los filtros smudge/process de la config (LFS, o un filtro plantado por el agente en `.git/config` más `.gitattributes`); igual que el checkout de `claude --worktree`. Va junto a la decisión pendiente sobre filtros de T4.1a. La alternativa es escribir el blob con `cat-file`, pero se pierde autocrlf.
+  - Baja (para T4.3c): casos de archivo contra carpeta que no se pueden rechazar (`sub` archivo sin seguimiento contra carpeta `sub/` en la base, `rm` sin `-r`; carpeta `x/` contra archivo `x`) y las carpetas vacías que quedan tras borrar.
+  - Baja: `worktree_busy` no ve un `claude` lanzado a mano desde una terminal cmd, ni procesos de fondo que dejó el agente. Para T4.4 y "continuar tarea", todo relanzamiento sobre el slug tiene que pasar por `set_worktree`.
+  - Baja: tamaño, el commit toca 6 archivos (4 son de 1 o 2 líneas de registro).
+
+#### T4.3b Aplicar a main y descartar el worktree (Rust)
+- Detalle: "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación. Mismas reglas de `busy`, hooks y rutas.
+- Estado: pendiente
+
+#### T4.3c Barra de decisión (pantalla)
+- Archivos: `src/features/changes/DecisionBar.tsx`, `changesApi.ts` (cliente de `changes_reject`, `busy`), `App.tsx`.
+- Detalle: botones Rechazar (por archivo), Aplicar y Descartar con confirmación en la UI; mensaje fijo para `busy`.
 - Estado: pendiente
 
 ### T4.4 Tareas en paralelo

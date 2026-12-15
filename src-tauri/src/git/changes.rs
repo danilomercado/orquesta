@@ -52,6 +52,8 @@ pub enum ChangesError {
     Slug,
     /// Ruta de archivo que no es una de las cambiadas (o mal formada).
     File,
+    /// La tarea sigue viva (su `claude` no cerró): las acciones esperan a que termine.
+    Busy,
     NoWorktree,
     GitError,
     GitMissing,
