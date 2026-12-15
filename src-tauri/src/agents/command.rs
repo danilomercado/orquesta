@@ -1,0 +1,482 @@
+//! Lógica pura para armar el comando `claude` de una tarea. No lanza nada:
+//! devuelve el programa y la lista de argumentos. Nunca se arma una línea de
+//! comandos como texto: cada argumento es un elemento propio del vector.
+
+use crate::projects::team::{Kind, Model, TeamMember, valid_role};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf, Prefix};
+
+const MAX_PROMPT: usize = 8000;
+const MAX_SLUG: usize = 40;
+const MAX_WORDS: usize = 6;
+const MAX_TRIES: u32 = 1000;
+
+/// Motivo de rechazo: códigos fijos, nunca eco del prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandError {
+    PromptEmpty,
+    PromptTooLong,
+    PromptNul,
+    PromptHidden,
+    InvalidSlug,
+    InvalidRole,
+    ClaudeNotFound,
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PromptEmpty => "El prompt está vacío.",
+            Self::PromptTooLong => "El prompt supera los 8000 caracteres.",
+            Self::PromptNul => "El prompt contiene un carácter nulo.",
+            Self::PromptHidden => "El prompt contiene caracteres de etiqueta ocultos.",
+            Self::InvalidSlug => "Nombre de worktree inválido.",
+            Self::InvalidRole => "El rol del agente no es válido.",
+            Self::ClaudeNotFound => {
+                "No se encontró claude.exe en el PATH; instalá Claude Code con el instalador nativo."
+            }
+        })
+    }
+}
+
+/// Recorta los extremos y exige 1 a 8000 caracteres sin NUL. Saltos de línea y
+/// tabs se permiten: es el pedido de Danilo.
+pub fn validate_prompt(prompt: &str) -> Result<String, CommandError> {
+    let t = prompt.trim();
+    if t.contains('\0') {
+        return Err(CommandError::PromptNul);
+    }
+    // Caracteres de etiqueta: texto invisible que el modelo lee. Los demás
+    // invisibles (p. ej. ZWJ de los emoji) se dejan pasar.
+    if t.chars().any(|c| ('\u{E0000}'..='\u{E007F}').contains(&c)) {
+        return Err(CommandError::PromptHidden);
+    }
+    match t.chars().count() {
+        0 => Err(CommandError::PromptEmpty),
+        n if n > MAX_PROMPT => Err(CommandError::PromptTooLong),
+        _ => Ok(t.to_string()),
+    }
+}
+
+/// Letra con tilde a su base ASCII; el resto de lo que no es `[a-z0-9]` es separador.
+fn fold(c: char) -> char {
+    match c {
+        'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã' => 'a',
+        'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+        'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+        'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' => 'o',
+        'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+        'ñ' | 'Ñ' => 'n',
+        'ç' | 'Ç' => 'c',
+        c => c.to_ascii_lowercase(),
+    }
+}
+
+/// Slug legible desde el prompt: `[a-z0-9]` y guiones, máx. 40, nunca vacío.
+/// Se queda con las primeras 6 palabras para que el nombre del worktree sea corto.
+pub fn slug_from_prompt(prompt: &str) -> String {
+    let folded: String = prompt.chars().map(fold).collect();
+    let words: Vec<&str> = folded
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .filter(|w| !w.is_empty())
+        .take(MAX_WORDS)
+        .collect();
+    let joined = words.join("-");
+    // Todo es ASCII: cortar por bytes es seguro.
+    let cut = joined[..joined.len().min(MAX_SLUG)].trim_end_matches('-');
+    if cut.is_empty() {
+        "tarea".into()
+    } else if is_reserved(cut) {
+        format!("{cut}-tarea")
+    } else {
+        cut.into()
+    }
+}
+
+/// Nombres de dispositivo de Windows: como carpeta o rama darían errores raros.
+fn is_reserved(s: &str) -> bool {
+    let b = s.as_bytes();
+    matches!(s, "con" | "prn" | "aux" | "nul")
+        || (b.len() == 4
+            && (s.starts_with("com") || s.starts_with("lpt"))
+            && matches!(b[3], b'1'..=b'9'))
+}
+
+/// `^[a-z0-9]+(-[a-z0-9]+)*$`, 1..=40, y no es un nombre reservado de Windows.
+pub fn is_valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= MAX_SLUG
+        && !is_reserved(slug)
+        && slug.split('-').all(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Primer slug libre: `base`, `base-2`, `base-3`… sin pasar de 40 (se recorta la
+/// base para que entre el sufijo). `None` si agota los intentos.
+pub fn unique_slug(base: &str, existe: impl Fn(&str) -> bool) -> Option<String> {
+    // Además evita cortar por bytes en medio de un carácter no ASCII.
+    if !is_valid_slug(base) {
+        return None;
+    }
+    for n in 1..=MAX_TRIES {
+        let candidate = if n == 1 {
+            base.to_string()
+        } else {
+            let suffix = format!("-{n}");
+            let keep = base.len().min(MAX_SLUG - suffix.len());
+            let head = base[..keep].trim_end_matches('-');
+            format!("{head}{suffix}")
+        };
+        if !existe(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Busca `claude.exe` en los directorios absolutos del PATH recibido, en orden.
+/// Solo ese nombre exacto (sin distinguir mayúsculas): con `.cmd`/`.bat` Windows
+/// pasa los argumentos por `cmd.exe` y un prompt con `&`, `|` o `%` ejecutaría
+/// comandos (BatBadBut).
+pub fn find_claude_exe(path_env: Option<&OsStr>) -> Result<PathBuf, CommandError> {
+    let path_env = path_env.ok_or(CommandError::ClaudeNotFound)?;
+    for dir in std::env::split_paths(path_env) {
+        if !usable_path_dir(&dir) {
+            continue;
+        }
+        // NTFS no distingue mayúsculas: `CLAUDE.EXE` también coincide.
+        let exe = dir.join("claude.exe");
+        if exe.is_file() {
+            return Ok(exe);
+        }
+    }
+    Err(CommandError::ClaudeNotFound)
+}
+
+/// Re-verificación justo antes de lanzar: `program` debe ser un archivo existente,
+/// de nombre exactamente `claude.exe` (sin distinguir mayúsculas) y con ruta
+/// absoluta con letra de unidad. Motivo: si la ruta desapareció entre la
+/// búsqueda y el spawn, portable-pty prueba las extensiones de PATHEXT y podría
+/// terminar lanzando un `claude.cmd` (BatBadBut: `cmd.exe` interpretaría `&`,
+/// `|` o `%` del prompt).
+pub fn verify_claude_exe(program: &Path) -> Result<(), CommandError> {
+    let name_ok = program
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("claude.exe"));
+    let dir_ok = program.parent().is_some_and(usable_path_dir);
+    if name_ok && dir_ok && program.is_file() {
+        Ok(())
+    } else {
+        Err(CommandError::ClaudeNotFound)
+    }
+}
+
+/// Solo rutas con letra de unidad y raíz (`C:\...`). Descarta relativas,
+/// `C:foo`, `\foo`, UNC (`\\srv\x`, `\\?\UNC\...`): no se busca en el cwd ni en red.
+fn usable_path_dir(dir: &Path) -> bool {
+    dir.is_absolute()
+        && matches!(
+            dir.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+}
+
+fn model_arg(m: Model) -> &'static str {
+    match m {
+        Model::Sonnet => "sonnet",
+        Model::Opus => "opus",
+        Model::Haiku => "haiku",
+    }
+}
+
+/// Argumentos de `claude` para una tarea. El prompt va al final, después de `--`,
+/// para que un texto que empieza con `-` no se lea como opción.
+pub fn build_args(
+    member: &TeamMember,
+    slug: &str,
+    prompt: &str,
+) -> Result<Vec<OsString>, CommandError> {
+    if !is_valid_slug(slug) {
+        return Err(CommandError::InvalidSlug);
+    }
+    if !valid_role(&member.role) {
+        return Err(CommandError::InvalidRole);
+    }
+    let prompt = validate_prompt(prompt)?;
+    let mut a: Vec<OsString> = vec![
+        "--worktree".into(),
+        slug.into(),
+        "--model".into(),
+        model_arg(member.model).into(),
+    ];
+    // Siempre explícito: la opción de línea de comandos le gana al `defaultMode`
+    // de los settings del repo del cliente (que podría ser `bypassPermissions`).
+    let mode = if member.kind == Kind::Audita {
+        "plan"
+    } else {
+        "default"
+    };
+    a.extend(["--permission-mode".into(), mode.into()]);
+    if !member.role.is_empty() {
+        a.extend([
+            "--append-system-prompt".into(),
+            format!("Tu rol en este equipo: {}", member.role).into(),
+        ]);
+    }
+    a.extend(["--".into(), prompt.into()]);
+    Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::team::Color;
+    use crate::projects::testutil::TempDir;
+
+    fn member(kind: Kind, model: Model, role: &str) -> TeamMember {
+        TeamMember {
+            id: "a1".into(),
+            name: "X".into(),
+            model,
+            kind,
+            role: role.into(),
+            color: Color::Naranja,
+        }
+    }
+
+    fn strs(a: &[OsString]) -> Vec<String> {
+        a.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+    }
+
+    const KINDS: [Kind; 2] = [Kind::Desarrolla, Kind::Audita];
+    const MODELS: [Model; 3] = [Model::Sonnet, Model::Opus, Model::Haiku];
+
+    #[test]
+    fn nunca_hay_flags_prohibidos_y_el_permiso_depende_del_tipo() {
+        for kind in KINDS {
+            for model in MODELS {
+                for role in ["", "escribe tests"] {
+                    let a =
+                        strs(&build_args(&member(kind, model, role), "mi-slug", "hola").unwrap());
+                    let sep = a.iter().position(|x| x == "--").unwrap();
+                    // Solo se miran los argumentos antes de `--`: lo que va después
+                    // es el prompt, texto libre de Danilo.
+                    for x in &a[..sep] {
+                        let x = x.to_lowercase();
+                        assert!(!x.contains("dangerously-skip-permissions"));
+                        assert!(!x.contains("bypasspermissions"));
+                    }
+                    // Exactamente un `--permission-mode` antes de `--`.
+                    let modos: Vec<_> = a[..sep]
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, x)| *x == "--permission-mode")
+                        .collect();
+                    assert_eq!(modos.len(), 1);
+                    let esperado = if kind == Kind::Audita {
+                        "plan"
+                    } else {
+                        "default"
+                    };
+                    assert_eq!(a[modos[0].0 + 1], esperado);
+                    assert_eq!(a.len() - sep, 2);
+                    assert_eq!(a[sep + 1], "hola");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orden_y_rol() {
+        let a = strs(
+            &build_args(
+                &member(Kind::Desarrolla, Model::Opus, "documenta"),
+                "x-1",
+                "hacé",
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            a,
+            [
+                "--worktree",
+                "x-1",
+                "--model",
+                "opus",
+                "--permission-mode",
+                "default",
+                "--append-system-prompt",
+                "Tu rol en este equipo: documenta",
+                "--",
+                "hacé"
+            ]
+        );
+    }
+
+    #[test]
+    fn prompt_peligroso_queda_como_un_solo_argumento_despues_de_separador() {
+        let m = member(Kind::Desarrolla, Model::Sonnet, "");
+        for p in [
+            "--dangerously-skip-permissions",
+            "-x --model opus",
+            "a & b | %PATH%",
+        ] {
+            let a = strs(&build_args(&m, "s", p).unwrap());
+            assert_eq!(a[a.len() - 2], "--");
+            assert_eq!(a[a.len() - 1], p);
+            assert_eq!(a.iter().filter(|x| *x == p).count(), 1);
+        }
+    }
+
+    #[test]
+    fn rol_con_etiqueta_o_slug_malo_se_rechaza() {
+        let bad = member(Kind::Desarrolla, Model::Sonnet, "a\u{E0041}");
+        assert_eq!(build_args(&bad, "s", "p"), Err(CommandError::InvalidRole));
+        let ok = member(Kind::Desarrolla, Model::Sonnet, "");
+        for s in ["", "A", "a--b", "-a", "a-", "a b", "../x", &"a".repeat(41)] {
+            assert_eq!(
+                build_args(&ok, s, "p"),
+                Err(CommandError::InvalidSlug),
+                "{s}"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_limites() {
+        assert_eq!(validate_prompt("   \n\t "), Err(CommandError::PromptEmpty));
+        assert_eq!(
+            validate_prompt(&"a".repeat(8001)),
+            Err(CommandError::PromptTooLong)
+        );
+        assert_eq!(validate_prompt("a\0b"), Err(CommandError::PromptNul));
+        assert!(validate_prompt(&"ñ".repeat(8000)).is_ok());
+        assert_eq!(
+            validate_prompt("  uno\ndos\ttres \n").unwrap(),
+            "uno\ndos\ttres"
+        );
+    }
+
+    #[test]
+    fn slug_casos() {
+        assert_eq!(
+            slug_from_prompt("Arreglá el login ñandú!"),
+            "arregla-el-login-nandu"
+        );
+        assert_eq!(slug_from_prompt("🚀 !!! ???"), "tarea");
+        assert_eq!(slug_from_prompt(""), "tarea");
+        assert_eq!(slug_from_prompt("a b c d e f g h"), "a-b-c-d-e-f");
+        let largo = slug_from_prompt(&format!("{} {}", "a".repeat(39), "bbb"));
+        assert_eq!(largo, "a".repeat(39));
+        assert!(slug_from_prompt(&"x".repeat(500)).len() <= 40);
+        assert!(is_valid_slug(&slug_from_prompt("ÁÉÍÓÚ Ü ç --- 123")));
+    }
+
+    #[test]
+    fn slug_unico() {
+        let tomados = ["a", "a-2"];
+        assert_eq!(unique_slug("b", |s| tomados.contains(&s)).unwrap(), "b");
+        assert_eq!(unique_slug("a", |s| tomados.contains(&s)).unwrap(), "a-3");
+        let base = "a".repeat(40);
+        let r = unique_slug(&base, |s| s == base).unwrap();
+        assert_eq!(r, format!("{}-2", "a".repeat(38)));
+        assert!(is_valid_slug(&r));
+        // El recorte no deja un guión antes del sufijo.
+        let base = format!("{}-b", "a".repeat(37));
+        let r = unique_slug(&base, |s| s == base).unwrap();
+        assert!(is_valid_slug(&r) && r.len() <= 40, "{r}");
+        assert_eq!(unique_slug("a", |_| true), None);
+        // Bases inválidas: no ASCII, demasiado larga o reservada.
+        assert_eq!(unique_slug("ñandú", |_| false), None);
+        assert_eq!(unique_slug(&"a".repeat(41), |_| false), None);
+        assert_eq!(unique_slug("nul", |_| false), None);
+    }
+
+    #[test]
+    fn nombres_reservados_de_windows() {
+        for p in ["nul", "Con!", "AUX", "com1", "LPT9", "prn"] {
+            let s = slug_from_prompt(p);
+            assert!(is_valid_slug(&s), "{s}");
+            assert!(s.ends_with("-tarea"), "{s}");
+        }
+        assert_eq!(slug_from_prompt("nul"), "nul-tarea");
+        for r in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"] {
+            assert!(!is_valid_slug(r), "{r}");
+        }
+        assert!(is_valid_slug("con-2"));
+        assert!(is_valid_slug("com0"));
+        assert!(is_valid_slug("com10"));
+        assert!(is_valid_slug("console"));
+        let m = member(Kind::Desarrolla, Model::Sonnet, "");
+        assert_eq!(build_args(&m, "nul", "p"), Err(CommandError::InvalidSlug));
+    }
+
+    #[test]
+    fn prompt_rechaza_caracteres_de_etiqueta_pero_no_zwj() {
+        assert_eq!(
+            validate_prompt("hola\u{E0041}"),
+            Err(CommandError::PromptHidden)
+        );
+        assert_eq!(
+            validate_prompt("\u{E0000}x"),
+            Err(CommandError::PromptHidden)
+        );
+        assert_eq!(
+            validate_prompt("x\u{E007F}"),
+            Err(CommandError::PromptHidden)
+        );
+        // ZWJ de un emoji compuesto sigue permitido.
+        assert!(validate_prompt("👨\u{200D}💻").is_ok());
+        assert!(validate_prompt("x\u{E0080}").is_ok());
+    }
+
+    #[test]
+    fn usable_path_dir_casos() {
+        assert!(usable_path_dir(Path::new(r"C:\x")));
+        assert!(usable_path_dir(Path::new(r"C:\Users\a b")));
+        for p in ["relativo", r"C:foo", r"\foo", r"\\srv\x", r"\\?\UNC\srv\x"] {
+            assert!(!usable_path_dir(Path::new(p)), "{p}");
+        }
+    }
+
+    fn touch(dir: &std::path::Path, name: &str) {
+        std::fs::write(dir.join(name), b"").unwrap();
+    }
+
+    #[test]
+    fn claude_exe_solo_exe() {
+        let t = TempDir::new();
+        let (d1, d2) = (t.path().join("uno"), t.path().join("dos"));
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        touch(&d1, "claude.cmd");
+        touch(&d1, "claude");
+        touch(&d1, "claude.ps1");
+        let solo_cmd = std::env::join_paths([&d1]).unwrap();
+        assert_eq!(
+            find_claude_exe(Some(&solo_cmd)),
+            Err(CommandError::ClaudeNotFound)
+        );
+        touch(&d2, "CLAUDE.EXE");
+        let ambos = std::env::join_paths([&d1, &d2]).unwrap();
+        let r = find_claude_exe(Some(&ambos)).unwrap();
+        assert!(r.starts_with(&d2));
+        assert!(r.file_name().unwrap().eq_ignore_ascii_case("claude.exe"));
+        assert_eq!(find_claude_exe(None), Err(CommandError::ClaudeNotFound));
+    }
+
+    #[test]
+    fn claude_exe_ignora_directorios_relativos_y_carpetas() {
+        let t = TempDir::new();
+        // Una carpeta llamada claude.exe no cuenta.
+        std::fs::create_dir_all(t.path().join("claude.exe")).unwrap();
+        let rel = std::env::join_paths([std::path::Path::new("relativo"), t.path()]).unwrap();
+        assert_eq!(
+            find_claude_exe(Some(&rel)),
+            Err(CommandError::ClaudeNotFound)
+        );
+    }
+}

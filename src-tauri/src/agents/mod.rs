@@ -1,0 +1,266 @@
+//! Agentes: armar y lanzar el comando `claude` por rol.
+//! Nada del prompt ni del rol se loguea ni se devuelve en los errores.
+
+pub mod command;
+mod exclude;
+
+use crate::projects::{self, ProjectError, team};
+use crate::pty::{Launch, OpenError, PtyEvent, PtyManager, claude_env};
+use command::CommandError;
+use serde::Serialize;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
+
+/// Respuesta de `task_start`: `{"pty_id":"pty-1","slug":"arreglar-login"}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskStarted {
+    pub pty_id: String,
+    pub slug: String,
+}
+
+/// Respuesta de `task_preview`: `{"slug":"arreglar-login"}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskPreview {
+    pub slug: String,
+}
+
+/// Por qué falló el prompt (códigos fijos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptReason {
+    Empty,
+    TooLong,
+    Nul,
+    Hidden,
+}
+
+/// Por qué no se pudo lanzar la tarea. Mismo estilo que `ProjectError`: campo
+/// `kind` con código fijo, sin eco del prompt, del rol ni de rutas. Los fallos
+/// de proyecto se envuelven tal cual (`{"kind":"project","error":{"kind":...}}`)
+/// para que el front reutilice lo que ya sabe de `ProjectError`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskError {
+    Project {
+        error: ProjectError,
+    },
+    /// `dev_id` inexistente, que no desarrolla, o con un rol que ya no es válido.
+    Member,
+    Prompt {
+        reason: PromptReason,
+    },
+    /// No hay slug libre (o git no pudo decirlo).
+    Slug,
+    ClaudeMissing,
+    /// No se pudo escribir `.git/info/exclude`.
+    Exclude,
+    /// Ya hay el máximo de terminales abiertas.
+    TooManyTerminals,
+    /// La terminal no se pudo abrir por otro motivo (tamaño, spawn).
+    Pty,
+}
+
+impl From<OpenError> for TaskError {
+    fn from(e: OpenError) -> Self {
+        match e {
+            OpenError::TooMany(_) => TaskError::TooManyTerminals,
+            OpenError::Other(_) => TaskError::Pty,
+        }
+    }
+}
+
+/// Slugs ya entregados por proyecto (clave: ruta canónica en minúsculas). `claude`
+/// crea la carpeta del worktree segundos DESPUÉS de que `task_start` vuelve: sin
+/// este registro, dos tareas seguidas con el mismo prompt verían "libre" el mismo
+/// slug. El `Mutex` hace que elegir + anotar sea atómico (un lock solo, sin
+/// registro, no alcanza: se soltaría antes de que exista la carpeta) y además
+/// serializa la escritura de `.git/info/exclude` del proyecto. Vive lo que la app.
+#[derive(Default)]
+pub struct SlugRegistry(Mutex<HashMap<String, HashSet<String>>>);
+
+impl From<ProjectError> for TaskError {
+    fn from(error: ProjectError) -> Self {
+        TaskError::Project { error }
+    }
+}
+
+impl From<CommandError> for TaskError {
+    fn from(e: CommandError) -> Self {
+        match e {
+            CommandError::PromptEmpty => TaskError::Prompt {
+                reason: PromptReason::Empty,
+            },
+            CommandError::PromptTooLong => TaskError::Prompt {
+                reason: PromptReason::TooLong,
+            },
+            CommandError::PromptNul => TaskError::Prompt {
+                reason: PromptReason::Nul,
+            },
+            CommandError::PromptHidden => TaskError::Prompt {
+                reason: PromptReason::Hidden,
+            },
+            CommandError::InvalidSlug => TaskError::Slug,
+            CommandError::InvalidRole => TaskError::Member,
+            CommandError::ClaudeNotFound => TaskError::ClaudeMissing,
+        }
+    }
+}
+
+/// Lo que pide el front.
+pub struct TaskRequest<'a> {
+    pub path: &'a str,
+    pub prompt: &'a str,
+    pub dev_id: &'a str,
+    pub rows: u16,
+    pub cols: u16,
+}
+
+/// Primer slug libre para `prompt` en el proyecto `root`. Libre: no está en
+/// `taken` (el registro), ni hay carpeta en `.claude/worktrees/` (de cualquier
+/// tipo), ni rama `worktree-<slug>` (o `worktree-<slug>/...`). Si git falla se
+/// anota el error y se corta el bucle. Lo comparten `task_start` y
+/// `task_preview`: así la vista previa y el slug real no pueden divergir.
+fn pick_slug(root: &Path, taken: &HashSet<String>, prompt: &str) -> Result<String, TaskError> {
+    let git_error = Cell::new(None);
+    let worktrees = root.join(".claude").join("worktrees");
+    let existe = |s: &str| {
+        taken.contains(s)
+            || worktrees.join(s).symlink_metadata().is_ok()
+            || projects::branch_exists(root, &format!("worktree-{s}")).unwrap_or_else(|e| {
+                git_error.set(Some(e));
+                false
+            })
+    };
+    let slug = command::unique_slug(&command::slug_from_prompt(prompt), existe);
+    if let Some(e) = git_error.take() {
+        return Err(e.into());
+    }
+    slug.ok_or(TaskError::Slug)
+}
+
+/// Lógica de `task_preview`: el slug que tocaría ahora. Solo lee: no reserva
+/// en el registro, no escribe `exclude` ni busca `claude.exe`.
+fn preview_task(slugs: &SlugRegistry, path: &str, prompt: &str) -> Result<TaskPreview, TaskError> {
+    let project = projects::validate(path)?;
+    let prompt = command::validate_prompt(prompt)?;
+    // Se copia el conjunto y se suelta el lock ANTES de correr git: el front llama
+    // a la vista previa con cada pausa al escribir y no debe demorar a `task_start`.
+    let taken = {
+        let reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
+        reg.get(&project.path.to_lowercase())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let slug = pick_slug(Path::new(&project.path), &taken, &prompt)?;
+    Ok(TaskPreview { slug })
+}
+
+/// Lógica de `task_start` sin Tauri. Se busca `claude.exe` ANTES de escribir
+/// nada en disco: si falta, el proyecto queda intacto.
+fn start_task<F>(
+    pty: &PtyManager,
+    data_dir: &Path,
+    path_env: Option<&OsStr>,
+    slugs: &SlugRegistry,
+    req: &TaskRequest,
+    on_event: F,
+) -> Result<TaskStarted, TaskError>
+where
+    F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
+{
+    let project = projects::validate(req.path)?;
+    let root = PathBuf::from(&project.path);
+    let members = team::load(data_dir, &project.path);
+    let (dev, _) =
+        team::pick_for_task(&members, req.dev_id, None).map_err(|_| TaskError::Member)?;
+    let prompt = command::validate_prompt(req.prompt)?;
+    let claude = command::find_claude_exe(path_env)?;
+
+    // Elegir el slug, anotarlo y escribir `exclude` van bajo el mismo lock.
+    let mut reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
+    let taken = reg.entry(project.path.to_lowercase()).or_default();
+    let slug = pick_slug(&root, taken, &prompt)?;
+    let args = command::build_args(&dev, &slug, &prompt)?;
+    // Si algo falla más abajo el slug queda reservado: es lo más simple y no
+    // cuesta nada (otro slug libre siempre existe); quitarlo no aporta.
+    taken.insert(slug.clone());
+    let common = projects::git_common_dir(&root)?;
+    exclude::ensure_excluded(&common).map_err(|_| TaskError::Exclude)?;
+    drop(reg);
+
+    let launch = Launch {
+        program: claude,
+        args,
+        cwd: Some(root),
+        env: claude_env(std::env::vars_os()),
+    };
+    let pty_id = pty.open_claude(req.rows, req.cols, launch, on_event)?;
+    Ok(TaskStarted { pty_id, slug })
+}
+
+async fn blocking<T, F>(f: F) -> Result<T, TaskError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, TaskError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| TaskError::Project {
+            error: ProjectError::Io {
+                message: "tarea interrumpida".into(),
+            },
+        })?
+}
+
+/// Vista previa del worktree (`.claude/worktrees/<slug>`) que crearía la tarea.
+/// Es informativa: si otra tarea lo ocupa antes, `task_start` elige `-2`.
+#[tauri::command]
+pub async fn task_preview(
+    slugs: State<'_, Arc<SlugRegistry>>,
+    path: String,
+    prompt: String,
+) -> Result<TaskPreview, TaskError> {
+    let slugs = slugs.inner().clone();
+    blocking(move || preview_task(&slugs, &path, &prompt)).await
+}
+
+// Tauri inyecta cada argumento por nombre: no se pueden agrupar.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn task_start(
+    app: AppHandle,
+    state: State<'_, Arc<PtyManager>>,
+    slugs: State<'_, Arc<SlugRegistry>>,
+    path: String,
+    prompt: String,
+    dev_id: String,
+    rows: u16,
+    cols: u16,
+    on_event: Channel<PtyEvent>,
+) -> Result<TaskStarted, TaskError> {
+    let dir = projects::data_dir(&app)?;
+    let pty = state.inner().clone();
+    let slugs = slugs.inner().clone();
+    blocking(move || {
+        let req = TaskRequest {
+            path: &path,
+            prompt: &prompt,
+            dev_id: &dev_id,
+            rows,
+            cols,
+        };
+        let path_env = std::env::var_os("PATH");
+        start_task(&pty, &dir, path_env.as_deref(), &slugs, &req, move |ev| {
+            on_event.send(ev).is_ok()
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests;

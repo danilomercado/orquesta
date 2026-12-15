@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { alPresionarFondo, useFocoDevuelto, useModal } from "../../shared/useModal";
 import {
   MAX_NAME,
   MAX_ROLE,
@@ -27,20 +28,14 @@ export function EditMemberDialog(p: Props) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const opener = useRef<Element | null>(document.activeElement);
   const [name, setName] = useState(p.inicial?.name ?? "");
   const [model, setModel] = useState<Model>(p.inicial?.model ?? "sonnet");
   const [kind, setKind] = useState<Kind>(p.inicial?.kind ?? "desarrolla");
   const [role, setRole] = useState(p.inicial?.role ?? "");
   const [color, setColor] = useState(p.inicial?.color ?? p.colores[0] ?? "");
 
-  useEffect(() => {
-    nameRef.current?.focus();
-    const volver = opener.current;
-    return () => {
-      if (volver instanceof HTMLElement && volver.isConnected) volver.focus();
-    };
-  }, []);
+  useFocoDevuelto();
+  useEffect(() => nameRef.current?.focus(), []);
 
   // Largos en caracteres Unicode (como Rust), no en unidades UTF-16.
   const largoNombre = [...name.trim()].length;
@@ -54,44 +49,15 @@ export function EditMemberDialog(p: Props) {
     if (p.guardando || p.error !== null) box.current?.focus();
   }, [p.guardando, p.error]);
 
-  // Escape y Tab se escuchan en document: valen aunque el foco esté en body.
+  // Escape y Tab (compartidos con los otros diálogos); mientras guarda, Escape no cancela.
   const { guardando, onCancelar } = p;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        if (!guardando) onCancelar();
-      } else if (e.key === "Tab" && box.current) {
-        const items = [
-          ...box.current.querySelectorAll<HTMLElement>(
-            "input:not(:disabled),select,button:not(:disabled)",
-          ),
-        ];
-        if (items.length === 0) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        const activo = document.activeElement;
-        const dentro = box.current.contains(activo);
-        const enBorde = e.shiftKey
-          ? !dentro || activo === first || activo === box.current
-          : !dentro || activo === last;
-        if (enBorde) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+  const cancelar = useCallback(() => {
+    if (!guardando) onCancelar();
   }, [guardando, onCancelar]);
+  useModal(box, cancelar);
 
   return (
-    <div
-      className="dlg-back"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) box.current?.focus();
-      }}
-    >
+    <div className="dlg-back" onMouseDown={(e) => alPresionarFondo(e, box)}>
       <div
         ref={box}
         className="dlg"

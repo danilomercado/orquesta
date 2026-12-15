@@ -41,7 +41,7 @@ export const PALETTE: { hex: string; name: string }[] = [
 const REASONS: Record<string, string> = {
   empty: "El equipo necesita al menos un agente.",
   too_many: "El equipo admite como máximo 6 agentes.",
-  name: "El nombre debe tener entre 1 y 24 caracteres, sin caracteres especiales.",
+  name: "El nombre debe tener entre 1 y 24 caracteres. No se admiten caracteres invisibles ni algunos emoji compuestos.",
   name_duplicate: "Ya hay un agente con ese nombre.",
   role: "El rol admite hasta 60 caracteres, sin caracteres especiales.",
   color_duplicate: "Ese color ya lo usa otro agente.",

@@ -290,6 +290,24 @@ kbd {
   background-color: var(--panel);
 }
 
+.xterm-host.sin-tarea {
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+}
+
+.step.on .bar {
+  background: var(--ink-x);
+}
+.task h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task p code {
+  font-family: var(--mono);
+}
+
 /* Abrir proyecto */
 .app {
   position: relative;
@@ -611,4 +629,68 @@ button.crumb {
 .dlg-error {
   color: #ff6b6b;
   font-size: 13px;
+}
+
+.field textarea {
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  min-height: 120px;
+  resize: vertical;
+}
+.field textarea:focus {
+  outline: 2px solid var(--ink-x);
+  outline-offset: 0;
+  border-color: transparent;
+}
+.devs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.devs label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.devs label:has(input:checked) {
+  border-color: var(--c);
+}
+.devs label:has(input:focus-visible) {
+  outline: 2px solid var(--ink-x);
+}
+.devs .dot {
+  margin-top: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.devs .mdl {
+  margin-left: auto;
+  color: var(--dim);
+  font: 12px var(--mono);
+}
+.wt {
+  color: var(--dim);
+  font-size: 12px;
+}
+.wt code {
+  font-family: var(--mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+}
+.confirm h3 {
+  font-size: 16px;
 }

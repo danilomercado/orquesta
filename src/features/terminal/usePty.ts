@@ -1,8 +1,9 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { LaunchError, type Launch } from "./launch";
 
 /** Mensajes que manda Rust por el Channel (ver `PtyEvent` en src-tauri/src/pty). */
 export type PtyMsg = { kind: "data"; data: string } | { kind: "exit"; code: number };
@@ -35,19 +36,58 @@ function color(nombre: string, respaldo: string): string {
   return v || respaldo;
 }
 
-function mensajeError(e: unknown): string {
-  const t = typeof e === "string" ? e : e instanceof Error ? e.message : "error desconocido";
-  return t.slice(0, 200);
+/** Sesión de una terminal: sobrevive al doble montaje de StrictMode (ver `usePty`). */
+interface Sesion {
+  canal: Channel<PtyMsg>;
+  lanzada: boolean;
+  id: string | null;
+  fallo: unknown;
+  hayFallo: boolean;
+  cerrada: boolean;
+  cierre: ReturnType<typeof setTimeout> | null;
+  /** Reacciones del montaje vivo (null mientras está desmontado). */
+  activa: { alId: (id: string) => void; alFallar: (e: unknown) => void } | null;
 }
 
 /**
- * Crea una terminal xterm en `ref` y la conecta a un PTY de Rust.
- * El front solo pide pty_open/write/resize/close; no arma comandos ni rutas.
+ * Crea una terminal xterm en `ref`, llama a `launch` UNA vez con su tamaño real y la conecta
+ * al PTY que devuelve. La terminal no sabe de tareas ni de comandos: quien la monta decide
+ * qué se lanza. Solo pide pty_write/resize/close.
+ *
+ * StrictMode (desarrollo) monta, desmonta y vuelve a montar el efecto: lanzar dos veces
+ * abriría dos procesos. Por eso el lanzamiento y el cierre viven en una sesión por
+ * componente, y el cierre se posterga un turno para que el remontaje lo cancele.
  */
-export function usePty(ref: RefObject<HTMLDivElement | null>): void {
+export function usePty(
+  ref: RefObject<HTMLDivElement | null>,
+  launch: Launch,
+  onExit?: (code: number) => void,
+): void {
+  const sesion = useRef<Sesion | null>(null);
+  const exitRef = useRef(onExit);
+  const launchRef = useRef(launch);
+  // Siempre lo último que pasó el padre, sin volver a montar la terminal.
+  useEffect(() => {
+    exitRef.current = onExit;
+    launchRef.current = launch;
+  });
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    sesion.current ??= {
+      canal: new Channel<PtyMsg>(),
+      lanzada: false,
+      id: null,
+      fallo: null,
+      hayFallo: false,
+      cerrada: false,
+      cierre: null,
+      activa: null,
+    };
+    const s = sesion.current;
+    if (s.cierre !== null) clearTimeout(s.cierre);
+    s.cierre = null;
 
     const term = new Terminal({
       fontFamily: color("--mono", "monospace"),
@@ -97,8 +137,7 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
       }
     };
 
-    const canal = new Channel<PtyMsg>();
-    canal.onmessage = (msg) => {
+    s.canal.onmessage = (msg) => {
       if (!activo) return;
       if (msg.kind === "data") {
         term.write(msg.data);
@@ -106,6 +145,7 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
         terminado = true;
         pendiente = [];
         avisar(`El programa terminó (código ${msg.code})`);
+        exitRef.current?.(msg.code);
       }
     };
 
@@ -141,34 +181,58 @@ export function usePty(ref: RefObject<HTMLDivElement | null>): void {
     // con la fuente de respaldo y el contenedor no cambia de tamaño, así que nadie reajusta.
     document.fonts?.ready.then(ajustar, () => {});
 
-    invoke<string>("pty_open", { rows: enviado.rows, cols: enviado.cols, onEvent: canal })
-      .then((nuevo) => {
-        if (!activo) {
-          // Se desmontó antes de tener el id: cerrar igual para no dejar huérfanas.
-          invoke("pty_close", { id: nuevo }).catch(() => {});
-          return;
-        }
+    s.activa = {
+      alId: (nuevo) => {
         id = nuevo;
+        // Para poder responderle a claude enseguida (confianza de carpeta, permisos), salvo
+        // que haya un diálogo abierto: no se le roba el foco.
+        if (!document.querySelector('[role="dialog"]')) term.focus();
         const cola = pendiente;
         pendiente = [];
         for (const data of cola) escribir(nuevo, data);
         // Si cambió el tamaño mientras esperábamos el id, aplicarlo ahora.
         ajustar();
-      })
-      .catch((e: unknown) => {
+      },
+      alFallar: (e) => {
         terminado = true;
         pendiente = [];
-        avisar(`No se pudo abrir la terminal: ${mensajeError(e)}`);
-      });
+        avisar(e instanceof LaunchError ? e.message : "No se pudo abrir la terminal.");
+      },
+    };
+    if (!s.lanzada) {
+      s.lanzada = true;
+      launchRef.current(enviado.rows, enviado.cols, s.canal).then(
+        (nuevo) => {
+          if (s.cerrada) {
+            // Se desmontó antes de tener el id: cerrar igual para no dejar huérfanas.
+            invoke("pty_close", { id: nuevo }).catch(() => {});
+            return;
+          }
+          s.id = nuevo;
+          s.activa?.alId(nuevo);
+        },
+        (e: unknown) => {
+          s.hayFallo = true;
+          s.fallo = e;
+          s.activa?.alFallar(e);
+        },
+      );
+    } else if (s.id !== null) s.activa.alId(s.id);
+    else if (s.hayFallo) s.activa.alFallar(s.fallo);
 
     return () => {
       activo = false;
+      s.activa = null;
       cancelAnimationFrame(frame);
       observer.disconnect();
       onData.dispose();
-      canal.onmessage = () => {};
-      if (id !== null) invoke("pty_close", { id }).catch(() => {});
+      s.canal.onmessage = () => {};
       term.dispose();
+      // Un turno de espera: si es el remontaje de StrictMode, el efecto lo cancela.
+      s.cierre = setTimeout(() => {
+        s.cerrada = true;
+        if (s.id !== null) invoke("pty_close", { id: s.id }).catch(() => {});
+      }, 0);
     };
   }, [ref]);
 }

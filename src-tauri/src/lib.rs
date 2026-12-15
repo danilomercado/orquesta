@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod agents;
 mod projects;
 mod pty;
 
@@ -14,6 +15,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(pty::PtyManager::default()))
+        .manage(std::sync::Arc::new(agents::SlugRegistry::default()))
         .manage(projects::RecentLock::default())
         .manage(projects::TeamLock::default())
         .manage(projects::pick::PickBusy::default())
@@ -29,7 +31,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_name,
-            pty::pty_open,
+            agents::task_start,
+            agents::task_preview,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,

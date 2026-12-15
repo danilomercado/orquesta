@@ -7,6 +7,7 @@ interface FakeTerm {
   cols: number;
   write: Mock<(d: string) => void>;
   dispose: Mock<Fn>;
+  focus: Mock<Fn>;
   handler: (d: string) => void;
   listener: { dispose: Mock<Fn> };
   opts: { theme: { background: string } };
@@ -43,6 +44,7 @@ vi.mock("@xterm/xterm", () => {
     cols = 80;
     write = vi.fn();
     dispose = vi.fn();
+    focus = vi.fn();
     loadAddon = vi.fn();
     open = vi.fn();
     handler: (d: string) => void = () => {};
@@ -68,6 +70,7 @@ vi.mock("@xterm/addon-fit", () => ({
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 
 import { Terminal } from "./Terminal";
+import { LaunchError, type Launch } from "./launch";
 
 class FakeRO {
   disconnect = vi.fn();
@@ -77,6 +80,7 @@ class FakeRO {
   }
 }
 
+let launch: Mock<Launch>;
 let abrir: (id: string) => void;
 let fallar: (e: unknown) => void;
 
@@ -86,6 +90,14 @@ const term = () => h.terms[h.terms.length - 1];
 const canal = () => h.channels[h.channels.length - 1];
 const obs = () => h.observers[h.observers.length - 1];
 const tick = () => act(async () => {});
+/** Desmonta y deja pasar el turno en que la terminal cierra su PTY. */
+const desmontar = async (unmount: () => void) => {
+  unmount();
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+};
+const montar = () => render(<Terminal launch={launch} />);
 
 beforeEach(() => {
   h.terms.length = 0;
@@ -93,15 +105,14 @@ beforeEach(() => {
   h.channels.length = 0;
   h.observers.length = 0;
   h.invoke.mockReset();
-  h.invoke.mockImplementation((cmd: unknown) => {
-    if (cmd === "pty_open") {
-      return new Promise<string>((res, rej) => {
+  h.invoke.mockImplementation(() => Promise.resolve());
+  launch = vi.fn(
+    () =>
+      new Promise<string>((res, rej) => {
         abrir = res;
         fallar = rej;
-      });
-    }
-    return Promise.resolve();
-  });
+      }),
+  );
   vi.stubGlobal("ResizeObserver", FakeRO);
   vi.stubGlobal("requestAnimationFrame", (cb: (t: number) => void) => {
     cb(0);
@@ -109,24 +120,27 @@ beforeEach(() => {
   });
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // El cierre de cada terminal corre un turno después: que no se filtre al test siguiente.
+  await new Promise((r) => setTimeout(r, 0));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   Reflect.deleteProperty(document, "fonts");
 });
 
 async function montarConId() {
-  const r = render(<Terminal />);
+  const r = montar();
   abrir("t1");
   await tick();
   return r;
 }
 
 describe("terminal", () => {
-  it("abre con el tamaño del fit y pasa el Channel; data va a term.write", async () => {
-    render(<Terminal />);
-    expect(h.invoke).toHaveBeenCalledWith("pty_open", { rows: 24, cols: 80, onEvent: canal() });
+  it("llama a launch una vez con el tamaño del fit y el Channel; data va a term.write", async () => {
+    montar();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(launch).toHaveBeenCalledWith(24, 80, canal());
     abrir("t1");
     await tick();
     canal().onmessage({ kind: "data", data: "hola" });
@@ -141,7 +155,7 @@ describe("terminal", () => {
   });
 
   it("el input anterior al id se manda en orden cuando llega", async () => {
-    render(<Terminal />);
+    montar();
     term().handler("a");
     term().handler("b");
     expect(llamadas("pty_write")).toHaveLength(0);
@@ -204,7 +218,7 @@ describe("terminal", () => {
   });
 
   it("un resize antes del id se aplica cuando llega", async () => {
-    render(<Terminal />);
+    montar();
     term().rows = 30;
     obs().cb();
     expect(llamadas("pty_resize")).toHaveLength(0);
@@ -238,7 +252,7 @@ describe("terminal", () => {
     const t = term();
     const o = obs();
     const c = canal();
-    unmount();
+    await desmontar(unmount);
     expect(h.invoke).toHaveBeenCalledWith("pty_close", { id: "t1" });
     expect(o.disconnect).toHaveBeenCalled();
     expect(t.listener.dispose).toHaveBeenCalled();
@@ -248,9 +262,9 @@ describe("terminal", () => {
   });
 
   it("desmontar antes de tener el id cierra igual cuando llega", async () => {
-    const { unmount } = render(<Terminal />);
+    const { unmount } = montar();
     term().handler("a");
-    unmount();
+    await desmontar(unmount);
     expect(llamadas("pty_close")).toHaveLength(0);
     abrir("t9");
     await tick();
@@ -258,24 +272,21 @@ describe("terminal", () => {
     expect(llamadas("pty_write")).toHaveLength(0);
   });
 
-  it("StrictMode: cada terminal abierta queda cerrada salvo la última", async () => {
+  it("StrictMode: launch se llama una sola vez y el PTY no se cierra en el remontaje", async () => {
     const { StrictMode } = await import("react");
-    const ids: string[] = [];
-    h.invoke.mockImplementation((cmd: unknown) => {
-      if (cmd === "pty_open") {
-        const id = `s${ids.length + 1}`;
-        ids.push(id);
-        return Promise.resolve(id);
-      }
-      return Promise.resolve();
-    });
-    render(
+    launch.mockImplementation(() => Promise.resolve("s1"));
+    const { unmount } = render(
       <StrictMode>
-        <Terminal />
+        <Terminal launch={launch} />
       </StrictMode>,
     );
     await tick();
-    expect(ids).toEqual(["s1", "s2"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(llamadas("pty_close")).toHaveLength(0);
+    term().handler("a");
+    await tick();
+    expect(h.invoke).toHaveBeenCalledWith("pty_write", { id: "s1", data: "a" });
+    await desmontar(unmount);
     expect(llamadas("pty_close").map((c) => c[1].id)).toEqual(["s1"]);
   });
 
@@ -287,24 +298,40 @@ describe("terminal", () => {
     expect(llamadas("pty_write")).toHaveLength(0);
   });
 
-  it("pty_open que falla: mensaje en la terminal y sin llamadas con id indefinido", async () => {
-    const { unmount } = render(<Terminal />);
+  it("launch que falla: mensaje fijo, sin texto crudo y sin llamadas con id indefinido", async () => {
+    const { unmount } = montar();
     term().handler("x");
-    fallar("sin permisos");
+    fallar("secreto-crudo en la ruta C: archivo.txt");
     await tick();
-    expect(term().write.mock.calls.some((c: string[]) => c[0].includes("sin permisos"))).toBe(true);
+    const escrito = term()
+      .write.mock.calls.map((c: string[]) => c[0])
+      .join("");
+    expect(escrito).toContain("No se pudo abrir la terminal.");
+    expect(escrito).not.toContain("secreto");
     obs().cb();
     term().rows = 40;
     obs().cb();
-    unmount();
+    await desmontar(unmount);
     for (const n of ["pty_write", "pty_resize", "pty_close"]) expect(llamadas(n)).toHaveLength(0);
+  });
+
+  it("al abrir la sesión la terminal toma el foco, salvo que haya un diálogo abierto", async () => {
+    await montarConId();
+    expect(term().focus).toHaveBeenCalledTimes(1);
+    cleanup();
+    const dlg = document.createElement("div");
+    dlg.setAttribute("role", "dialog");
+    document.body.append(dlg);
+    await montarConId();
+    expect(term().focus).not.toHaveBeenCalled();
+    dlg.remove();
   });
 
   it("el color del tema llega sin espacios", () => {
     vi.spyOn(window, "getComputedStyle").mockImplementation(
       () => ({ getPropertyValue: () => " #12101d " }) as unknown as CSSStyleDeclaration,
     );
-    render(<Terminal />);
+    montar();
     expect(term().opts.theme.background).toBe("#12101d");
   });
 
@@ -334,7 +361,7 @@ describe("terminal", () => {
     const { unmount } = await montarConId();
     const fit = h.fits[h.fits.length - 1].fit;
     term().cols = 60;
-    unmount();
+    await desmontar(unmount);
     const antes = fit.mock.calls.length;
     await act(async () => {
       listas();
@@ -369,7 +396,7 @@ describe("terminal", () => {
     term().handler("a");
     term().handler("b");
     await tick();
-    unmount();
+    await desmontar(unmount);
     resolvers[0]();
     await tick();
     expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["a"]);
@@ -450,10 +477,10 @@ describe("terminal", () => {
   it("rAF: un ajuste ajeno no libera el 'programado' y el cleanup cancela el frame", async () => {
     const frames: (() => void)[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: () => void) => frames.push(cb));
-    const { unmount } = render(<Terminal />);
+    const { unmount } = montar();
     obs().cb();
     expect(frames).toHaveLength(1);
-    // pty_open resuelve -> el `ajustar` interno no debe permitir un segundo frame.
+    // launch resuelve -> el `ajustar` interno no debe permitir un segundo frame.
     abrir("t1");
     await tick();
     obs().cb();
@@ -461,7 +488,43 @@ describe("terminal", () => {
     frames[0]();
     obs().cb();
     expect(frames).toHaveLength(2);
-    unmount();
+    await desmontar(unmount);
     expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(2);
+  });
+
+  it("launch que rechaza con LaunchError muestra solo su mensaje fijo", async () => {
+    montar();
+    fallar(new LaunchError("Hay demasiadas terminales abiertas."));
+    await tick();
+    expect(avisos("Hay demasiadas terminales abiertas.")).toBe(1);
+    expect(avisos("No se pudo abrir la terminal.")).toBe(0);
+  });
+
+  it("exit avisa al padre con el código", async () => {
+    const onExit = vi.fn();
+    render(<Terminal launch={launch} onExit={onExit} />);
+    abrir("t1");
+    await tick();
+    canal().onmessage({ kind: "exit", code: 7 });
+    expect(onExit).toHaveBeenCalledWith(7);
+  });
+
+  it("sin launch: muestra 'Sin tarea' y no abre xterm ni llama a ningún comando", () => {
+    const { getByText } = render(<Terminal launch={null} />);
+    expect(getByText("Sin tarea")).toBeTruthy();
+    expect(h.terms).toHaveLength(0);
+    expect(h.channels).toHaveLength(0);
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it("cambiar la key desmonta la terminal y cierra su PTY", async () => {
+    const { rerender } = render(<Terminal key="a" launch={launch} />);
+    abrir("t1");
+    await tick();
+    rerender(<Terminal key="b" launch={null} />);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(h.invoke).toHaveBeenCalledWith("pty_close", { id: "t1" });
   });
 });
