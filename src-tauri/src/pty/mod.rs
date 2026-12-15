@@ -12,7 +12,9 @@ mod utf8;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -135,13 +137,108 @@ impl Drop for Reservation<'_> {
     }
 }
 
-/// Programa fijo de prueba (T1.3). No viene del front.
-fn test_program() -> CommandBuilder {
-    #[cfg(windows)]
-    let prog = "cmd.exe";
-    #[cfg(not(windows))]
-    let prog = "sh";
-    CommandBuilder::new(prog)
+/// Qué programa lanzar. Siempre lo arma Rust (nunca viene del front): el
+/// `cmd.exe` fijo de `pty_open` o el `claude.exe` de `task_start`.
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// `None`: el cwd de la app.
+    pub cwd: Option<PathBuf>,
+    /// Entorno COMPLETO del hijo (se parte de cero, no se hereda nada más).
+    pub env: Vec<(OsString, OsString)>,
+}
+
+/// Variables que NO se le pasan a `claude`:
+/// - `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT`: las pone un
+///   Claude Code que ya corre (por ejemplo si Orquesta se abrió desde una
+///   sesión de `claude`). Un `claude` nuevo que las ve se cree anidado dentro
+///   de esa sesión y puede negarse a arrancar o conectarse a su IDE/servidor.
+/// - `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+///   `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`,
+///   `GIT_CEILING_DIRECTORIES`: cambian en qué repo opera `git`, y `claude` crea
+///   el worktree con `git`: apuntarían al repo equivocado.
+///
+/// El resto (PATH, USERPROFILE, `GIT_SSH*`, `GIT_ASKPASS`, `ANTHROPIC_*`,
+/// `NODE_OPTIONS`...) se hereda. Windows no distingue mayúsculas en los nombres.
+const CLAUDE_ENV_BLOCKLIST: [&str; 11] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+];
+
+/// `base` sin las variables de `CLAUDE_ENV_BLOCKLIST`. Recibe el entorno por
+/// parámetro para probarlo sin tocar el del proceso.
+pub fn claude_env(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    base.into_iter()
+        .filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            !CLAUDE_ENV_BLOCKLIST
+                .iter()
+                .any(|b| k.eq_ignore_ascii_case(b))
+        })
+        .collect()
+}
+
+/// Por qué no se abrió la terminal. El tope se distingue por tipo, no por texto.
+#[derive(Debug, PartialEq)]
+pub enum OpenError {
+    TooMany(String),
+    Other(String),
+}
+
+impl OpenError {
+    fn into_message(self) -> String {
+        match self {
+            OpenError::TooMany(m) | OpenError::Other(m) => m,
+        }
+    }
+}
+
+impl From<String> for OpenError {
+    fn from(m: String) -> Self {
+        OpenError::Other(m)
+    }
+}
+
+impl From<&str> for OpenError {
+    fn from(m: &str) -> Self {
+        OpenError::Other(m.into())
+    }
+}
+
+/// Terminal sin tarea (T1.3): `cmd.exe` fijo. Lo saca T2.4c.
+fn shell_launch() -> Launch {
+    Launch {
+        program: "cmd.exe".into(),
+        args: Vec::new(),
+        cwd: None,
+        env: std::env::vars_os().collect(),
+    }
+}
+
+/// El entorno del hijo es exactamente `l.env` (`claude` necesita PATH,
+/// USERPROFILE, etc., que vienen de la app); no se agrega ninguna variable.
+fn builder(l: &Launch) -> CommandBuilder {
+    let mut b = CommandBuilder::new(&l.program);
+    b.env_clear();
+    for (k, v) in &l.env {
+        b.env(k, v);
+    }
+    b.args(&l.args);
+    if let Some(cwd) = &l.cwd {
+        b.cwd(cwd);
+    }
+    b
 }
 
 fn size(rows: u16, cols: u16) -> Result<PtySize, String> {
@@ -170,13 +267,13 @@ impl PtyManager {
     /// Reserva un cupo. El chequeo y la reserva ocurren con el lock del mapa
     /// tomado, así dos `open` concurrentes no pueden pasar del tope; el lock
     /// se suelta antes de lanzar nada.
-    fn reserve(&self) -> Result<Reservation<'_>, String> {
+    fn reserve(&self) -> Result<Reservation<'_>, OpenError> {
         let map = self.lock();
         if map.len() + self.reserved.load(Ordering::SeqCst) >= self.max {
-            return Err(format!(
+            return Err(OpenError::TooMany(format!(
                 "Se alcanzó el máximo de {} terminales abiertas",
                 self.max
-            ));
+            )));
         }
         self.reserved.fetch_add(1, Ordering::SeqCst);
         Ok(Reservation {
@@ -185,23 +282,62 @@ impl PtyManager {
         })
     }
 
-    /// Abre una terminal con el programa fijo. `on_event` se llama desde
-    /// hilos propios con la salida y, si el programa termina solo, el aviso.
+    /// Abre una terminal con `cmd.exe`. `on_event` se llama desde hilos
+    /// propios con la salida y, si el programa termina solo, el aviso.
     pub fn open<F>(&self, rows: u16, cols: u16, on_event: F) -> Result<String, String>
     where
         F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
     {
-        self.open_with(rows, cols, on_event, attach_job)
+        self.open_with(rows, cols, shell_launch(), on_event, attach_job)
     }
 
-    /// `open` con la asignación al job inyectable (para probar el error).
+    /// Abre una terminal con `claude.exe`. Justo antes de lanzar se re-verifica
+    /// el programa (ver `verify_claude_exe`) y se lo abre sin `FILE_SHARE_DELETE`
+    /// ni `FILE_SHARE_WRITE`: mientras ese handle viva (hasta que termina el
+    /// spawn) nadie puede renombrar, borrar ni pisar el `.exe`. Si algo falla, no
+    /// se lanza nada.
+    pub fn open_claude<F>(
+        &self,
+        rows: u16,
+        cols: u16,
+        launch: Launch,
+        on_event: F,
+    ) -> Result<String, OpenError>
+    where
+        F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
+    {
+        const NOT_FOUND: &str = "no se encontró claude.exe";
+        crate::agents::command::verify_claude_exe(&launch.program).map_err(|_| NOT_FOUND)?;
+        let _pin = pin_exe(&launch.program).ok_or(NOT_FOUND)?;
+        self.open_inner(rows, cols, launch, on_event, attach_job)
+    }
+
+    /// `open_inner` con los errores como texto (para `open` y los tests).
     fn open_with<F, A>(
         &self,
         rows: u16,
         cols: u16,
+        launch: Launch,
         on_event: F,
         attach: A,
     ) -> Result<String, String>
+    where
+        F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
+        A: FnOnce(&job::Job, &(dyn Child + Send + Sync)) -> Result<(), String>,
+    {
+        self.open_inner(rows, cols, launch, on_event, attach)
+            .map_err(OpenError::into_message)
+    }
+
+    /// Abre con un `Launch` y la asignación al job inyectable (para probar el error).
+    fn open_inner<F, A>(
+        &self,
+        rows: u16,
+        cols: u16,
+        launch: Launch,
+        on_event: F,
+        attach: A,
+    ) -> Result<String, OpenError>
     where
         F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
         A: FnOnce(&job::Job, &(dyn Child + Send + Sync)) -> Result<(), String>,
@@ -226,15 +362,15 @@ impl PtyManager {
         let job = job::Job::new()?;
         let mut child = pair
             .slave
-            .spawn_command(test_program())
+            .spawn_command(builder(&launch))
             .map_err(|e| format!("no se pudo lanzar el programa: {e}"))?;
         drop(pair.slave);
         // Hay una ventana mínima entre el spawn y la asignación: portable-pty
         // llama a CreateProcessW sin CREATE_SUSPENDED, así que el hijo corre
         // un instante fuera del job. Con cmd.exe es inocuo (no lanza nada
-        // hasta recibir input y el front aún no tiene el id). Con `claude`
-        // (T2.4) hay que verificar con un test que los procesos de arranque
-        // quedan dentro del job.
+        // hasta recibir input y el front aún no tiene el id). Con `claude` los
+        // procesos de arranque quedan dentro del job (test
+        // `los_procesos_de_arranque_quedan_en_el_job`).
         #[cfg(windows)]
         let attached = attach(&job, &*child);
         #[cfg(windows)]
@@ -435,6 +571,19 @@ fn close_session(sessions: &Mutex<HashMap<String, Arc<Session>>>, id: &str) {
     if let Some(s) = removed {
         kill(&s);
     } // al soltar la sesión se cierra el master y el hilo lector termina
+}
+
+/// Abre `p` solo para lectura y compartiendo solo lectura. `None` si no se puede
+/// abrir o no es un archivo. El handle abierto se usa de "candado".
+fn pin_exe(p: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(p)
+        .ok()?;
+    f.metadata().ok()?.is_file().then_some(f)
 }
 
 /// Asigna el hijo al job con el handle de proceso que da portable-pty.
@@ -649,7 +798,7 @@ mod tests {
     fn un_open_fallido_no_consume_cupo() {
         let m = PtyManager::with_max(1);
         for _ in 0..3 {
-            let r = m.open_with(24, 80, |_| true, |_, _| Err("fallo".into()));
+            let r = m.open_with(24, 80, shell_launch(), |_| true, |_, _| Err("fallo".into()));
             assert_eq!(r.unwrap_err(), "fallo");
         }
         assert!(m.open(0, 80, |_| true).is_err()); // tamaño inválido
@@ -717,6 +866,7 @@ mod tests {
         let r = m.open_with(
             24,
             80,
+            shell_launch(),
             |_| true,
             |_, child| {
                 pid.set(child.process_id().unwrap());
@@ -927,6 +1077,7 @@ mod tests {
         let r = m.open_with(
             24,
             80,
+            shell_launch(),
             |_| true,
             |_, child| {
                 pid.set(child.process_id().unwrap());
@@ -940,6 +1091,41 @@ mod tests {
             job::wait_until(|| !job::process_alive(pid.get())),
             "hijo vivo"
         );
+    }
+
+    /// Anotación Media de T1.6: un nieto lanzado apenas arranca el programa (sin
+    /// esperar input, a diferencia de `cmd.exe` interactivo) queda dentro del job
+    /// y al cerrar la sesión no queda vivo. NO prueba la carrera spawn->asignación
+    /// con el `claude` real: eso se verifica a mano.
+    #[cfg(windows)]
+    #[test]
+    fn los_procesos_de_arranque_quedan_en_el_job() {
+        let m = PtyManager::default();
+        let launch = Launch {
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), "ping -n 8 127.0.0.1 >nul".into()],
+            cwd: None,
+            env: std::env::vars_os().collect(),
+        };
+        let id = m
+            .open_with(24, 80, launch, |_| true, attach_job)
+            .expect("abrir");
+        let s = m.get(&id).unwrap();
+        // ConPTY espera la respuesta al pedido de posición del cursor para arrancar.
+        m.write(&id, "\x1b[1;1R").unwrap();
+        let hijo = lock(&s.child).process_id().unwrap();
+        let mut nietos = Vec::new();
+        let hay = job::wait_until(|| {
+            let pids = lock(&s.job).as_ref().unwrap().process_ids().unwrap();
+            nietos = pids.into_iter().filter(|p| *p != hijo).collect();
+            !nietos.is_empty()
+        });
+        assert!(hay, "el hijo de arranque no está en el job");
+        assert!(nietos.iter().all(|p| job::process_alive(*p)));
+        m.close(&id).unwrap();
+        for p in nietos {
+            assert!(job::wait_until(|| !job::process_alive(p)), "nieto {p} vivo");
+        }
     }
 
     #[cfg(windows)]
@@ -1155,5 +1341,43 @@ mod tests {
         let exit = PtyEvent::Exit { code: 3 };
         assert_eq!(keys(exit.clone()), ["code", "kind"]);
         assert_eq!(serde_json::to_value(exit).unwrap()["kind"], "exit");
+    }
+
+    #[test]
+    fn el_tope_es_un_error_tipado() {
+        let m = PtyManager::with_max(0);
+        let launch = Launch {
+            program: "cmd.exe".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+        };
+        let e = m
+            .open_inner(24, 80, launch, |_| true, attach_job)
+            .unwrap_err();
+        assert!(matches!(e, OpenError::TooMany(_)), "{e:?}");
+        // Otro fallo (tamano invalido) NO es el tope.
+        let m = PtyManager::default();
+        let e = m.open(0, 80, |_| true);
+        assert!(e.is_err());
+    }
+
+    #[test]
+    fn pin_exe_impide_borrar_y_renombrar_pero_no_leer() {
+        let dir = std::env::temp_dir().join(format!("orquesta-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.exe");
+        std::fs::write(&f, "x").unwrap();
+        let pin = pin_exe(&f).expect("abrir");
+        assert!(std::fs::remove_file(&f).is_err());
+        assert!(std::fs::rename(&f, dir.join("b.exe")).is_err());
+        assert!(std::fs::write(&f, "y").is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "x");
+        drop(pin);
+        assert!(std::fs::remove_file(&f).is_ok());
+        // Una carpeta o un archivo que no existe no se abren como archivo.
+        assert!(pin_exe(&dir).is_none());
+        assert!(pin_exe(&dir.join("nada.exe")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

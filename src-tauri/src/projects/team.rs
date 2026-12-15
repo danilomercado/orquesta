@@ -364,8 +364,7 @@ pub enum PickError {
 }
 
 /// Elige quiénes trabajan en una tarea: un `desarrolla` y, opcionalmente, un
-/// `audita`. La firma ya impide más de uno de cada tipo. Lo usará T2.4.
-#[allow(dead_code)]
+/// `audita`. La firma ya impide más de uno de cada tipo.
 pub fn pick_for_task(
     team: &[TeamMember],
     dev_id: &str,

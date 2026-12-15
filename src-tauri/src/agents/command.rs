@@ -156,6 +156,24 @@ pub fn find_claude_exe(path_env: Option<&OsStr>) -> Result<PathBuf, CommandError
     Err(CommandError::ClaudeNotFound)
 }
 
+/// Re-verificación justo antes de lanzar: `program` debe ser un archivo existente,
+/// de nombre exactamente `claude.exe` (sin distinguir mayúsculas) y con ruta
+/// absoluta con letra de unidad. Motivo: si la ruta desapareció entre la
+/// búsqueda y el spawn, portable-pty prueba las extensiones de PATHEXT y podría
+/// terminar lanzando un `claude.cmd` (BatBadBut: `cmd.exe` interpretaría `&`,
+/// `|` o `%` del prompt).
+pub fn verify_claude_exe(program: &Path) -> Result<(), CommandError> {
+    let name_ok = program
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("claude.exe"));
+    let dir_ok = program.parent().is_some_and(usable_path_dir);
+    if name_ok && dir_ok && program.is_file() {
+        Ok(())
+    } else {
+        Err(CommandError::ClaudeNotFound)
+    }
+}
+
 /// Solo rutas con letra de unidad y raíz (`C:\...`). Descarta relativas,
 /// `C:foo`, `\foo`, UNC (`\\srv\x`, `\\?\UNC\...`): no se busca en el cwd ni en red.
 fn usable_path_dir(dir: &Path) -> bool {

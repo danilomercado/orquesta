@@ -1,0 +1,544 @@
+use super::*;
+use crate::projects::testutil::TempDir;
+use std::ffi::OsString;
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Repo git real con un commit, aislado de la config global.
+fn repo(t: &TempDir) -> PathBuf {
+    let dir = t.path().join("repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    dir
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?} falló");
+}
+
+/// Ruta de `argv_echo.exe`. `cargo test` completo ya compila los ejemplos, pero
+/// `cargo test --lib` no: en ese caso se compila una sola vez acá.
+fn argv_echo() -> PathBuf {
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    let exe = std::env::current_exe().unwrap();
+    let echo = exe
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("examples")
+        .join("argv_echo.exe");
+    BUILD.call_once(|| {
+        if !echo.is_file() {
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let st = Command::new(cargo)
+                .args(["build", "--example", "argv_echo", "--manifest-path"])
+                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+                .status()
+                .unwrap();
+            assert!(st.success(), "no se pudo compilar argv_echo");
+        }
+    });
+    assert!(echo.is_file(), "falta {echo:?}");
+    echo
+}
+
+/// Carpeta con un `claude.exe` que NO es el real: es `argv_echo` copiado.
+fn fake_claude_dir(t: &TempDir) -> PathBuf {
+    let dir = t.path().join("bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(argv_echo(), dir.join("claude.exe")).unwrap();
+    dir
+}
+
+fn path_env(dir: &Path) -> OsString {
+    std::env::join_paths([dir]).unwrap()
+}
+
+fn req<'a>(path: &'a str, prompt: &'a str, dev_id: &'a str) -> TaskRequest<'a> {
+    TaskRequest {
+        path,
+        prompt,
+        dev_id,
+        rows: 24,
+        cols: 500,
+    }
+}
+
+fn channel() -> (
+    impl Fn(PtyEvent) -> bool + Send + Sync,
+    mpsc::Receiver<PtyEvent>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    (move |ev| tx.lock().unwrap().send(ev).is_ok(), rx)
+}
+
+/// Quita secuencias CSI (`ESC [ ... letra`) y OSC (`ESC ] ... BEL|ESC \`).
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('[') => {
+                for n in it.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(n) = it.next() {
+                    if n == '\x07' || (n == '\x1b' && it.next() == Some('\\')) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Espera el `Exit` y devuelve los `[[hex]]` impresos por `argv_echo`, ya
+/// decodificados: el primero es el cwd y el resto los argumentos.
+fn echoed(m: &PtyManager, id: &str, rx: &mpsc::Receiver<PtyEvent>) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (mut out, mut replied, mut exited) = (String::new(), false, false);
+    while Instant::now() < deadline && !exited {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(PtyEvent::Data { data }) => {
+                out.push_str(&data);
+                if !replied && out.contains("\x1b[6n") {
+                    replied = true;
+                    m.write(id, "\x1b[1;1R").unwrap();
+                }
+            }
+            Ok(PtyEvent::Exit { .. }) => exited = true,
+            Err(_) => {}
+        }
+    }
+    assert!(exited, "no llegó Exit; salida: {out:?}");
+    let clean = strip_ansi(&out);
+    assert!(clean.contains("FIN"), "salida incompleta: {clean:?}");
+    let mut res = Vec::new();
+    let mut rest = clean.as_str();
+    while let Some(i) = rest.find("[[") {
+        let after = &rest[i + 2..];
+        let j = after.find("]]").expect("falta ]]");
+        // ConPTY puede partir una línea larga: se descartan los saltos de dentro.
+        let digits: String = after[..j]
+            .chars()
+            .filter(|c| c.is_ascii_hexdigit())
+            .collect();
+        let hex: Vec<u8> = (0..digits.len() / 2)
+            .map(|k| u8::from_str_radix(&digits[2 * k..2 * k + 2], 16).unwrap())
+            .collect();
+        res.push(String::from_utf8(hex).unwrap());
+        rest = &after[j + 2..];
+    }
+    res
+}
+
+fn strs(a: &[OsString]) -> Vec<String> {
+    a.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+}
+
+fn dev() -> team::TeamMember {
+    team::default_team().remove(0)
+}
+
+#[test]
+fn el_argv_llega_intacto_por_portable_pty() {
+    let t = TempDir::new();
+    let claude = fake_claude_dir(&t).join("claude.exe");
+    let prompts = [
+        r#"di "hola" y chau"#,
+        r#"con \"escape\" doble"#,
+        r#"barras \\"antes de comillas"#,
+        r"termina en barra\",
+        r#"ruta "C:\dir con espacios\" fin"#,
+        "a & b | %PATH% ^ < > ( ) ! ; ,",
+        "linea1\nlinea2",
+        "linea1\r\nlinea2",
+        "col1\tcol2",
+        "--no-soy-opcion -x",
+        "ñandú 😀 áé",
+    ];
+    let m = PtyManager::default();
+    for p in prompts {
+        let args = command::build_args(&dev(), "mi-slug", p).unwrap();
+        let (cb, rx) = channel();
+        let launch = Launch {
+            program: claude.clone(),
+            args: args.clone(),
+            cwd: Some(t.path().to_path_buf()),
+            env: claude_env(std::env::vars_os()),
+        };
+        let id = m.open_claude(24, 500, launch, cb).unwrap();
+        let got = echoed(&m, &id, &rx);
+        assert_eq!(got[0], t.path().to_str().unwrap(), "cwd");
+        assert_eq!(got[1..], strs(&args)[..], "prompt {p:?}");
+    }
+}
+
+#[test]
+fn no_se_lanza_un_programa_que_no_es_claude_exe() {
+    let t = TempDir::new();
+    let dir = fake_claude_dir(&t);
+    std::fs::write(dir.join("claude.cmd"), "@echo off\r\n").unwrap();
+    std::fs::write(dir.join("otro.exe"), "x").unwrap();
+    let m = PtyManager::default();
+    let casos = [
+        dir.join("claude.cmd"),
+        dir.join("otro.exe"),
+        dir.join("no-existe").join("claude.exe"),
+        dir.join("claude-fantasma.exe"),
+        dir.clone(), // una carpeta
+        PathBuf::from("claude.exe"),
+        PathBuf::from(r"bin\claude.exe"),
+        PathBuf::from(r"\\srv\share\claude.exe"),
+    ];
+    for program in casos {
+        let (cb, rx) = channel();
+        let launch = Launch {
+            program: program.clone(),
+            args: vec!["x".into()],
+            cwd: None,
+            env: Vec::new(),
+        };
+        assert!(m.open_claude(24, 80, launch, cb).is_err(), "{program:?}");
+        // Nada se lanzó: el canal se cierra sin un solo evento.
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+}
+
+fn start(
+    m: &PtyManager,
+    t: &TempDir,
+    r: &Path,
+    prompt: &str,
+    dev_id: &str,
+) -> (Result<TaskStarted, TaskError>, mpsc::Receiver<PtyEvent>) {
+    start_reg(m, &SlugRegistry::default(), t, r, prompt, dev_id)
+}
+
+fn start_reg(
+    m: &PtyManager,
+    reg: &SlugRegistry,
+    t: &TempDir,
+    r: &Path,
+    prompt: &str,
+    dev_id: &str,
+) -> (Result<TaskStarted, TaskError>, mpsc::Receiver<PtyEvent>) {
+    let (cb, rx) = channel();
+    let env = path_env(&fake_claude_dir_once(t));
+    let res = start_task(
+        m,
+        &t.path().join("datos"),
+        Some(&env),
+        reg,
+        &req(r.to_str().unwrap(), prompt, dev_id),
+        cb,
+    );
+    (res, rx)
+}
+
+fn fake_claude_dir_once(t: &TempDir) -> PathBuf {
+    let dir = t.path().join("bin");
+    if dir.join("claude.exe").is_file() {
+        dir
+    } else {
+        fake_claude_dir(t)
+    }
+}
+
+fn exclude_text(r: &Path) -> String {
+    std::fs::read_to_string(r.join(".git").join("info").join("exclude")).unwrap_or_default()
+}
+
+#[test]
+fn task_start_completo_con_un_claude_de_mentira() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let (res, rx) = start(&m, &t, &r, "  Arreglar el login & más  ", "a1");
+    let ok = res.unwrap();
+    assert_eq!(ok.slug, "arreglar-el-login-mas");
+    assert!(ok.pty_id.starts_with("pty-"));
+    assert!(exclude_text(&r).lines().any(|l| l == ".claude/worktrees/"));
+    let got = echoed(&m, &ok.pty_id, &rx);
+    assert_eq!(got[0], r.to_str().unwrap(), "cwd = raíz del proyecto");
+    let esperado = command::build_args(&dev(), &ok.slug, "Arreglar el login & más").unwrap();
+    assert_eq!(got[1..], strs(&esperado)[..]);
+    // No se tocó `.gitignore` ni `.claude/`.
+    assert!(!r.join(".gitignore").exists());
+    assert!(!r.join(".claude").exists());
+}
+
+#[test]
+fn slug_unico_con_carpeta_o_rama_existente() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    std::fs::create_dir_all(r.join(".claude").join("worktrees").join("tarea-x")).unwrap();
+    let (res, rx) = start(&m, &t, &r, "tarea x", "a1");
+    let ok = res.unwrap();
+    assert_eq!(ok.slug, "tarea-x-2");
+    echoed(&m, &ok.pty_id, &rx);
+
+    git(&r, &["branch", "worktree-otra-y"]);
+    let (res, rx) = start(&m, &t, &r, "otra y", "a1");
+    let ok = res.unwrap();
+    assert_eq!(ok.slug, "otra-y-2");
+    echoed(&m, &ok.pty_id, &rx);
+}
+
+#[test]
+fn sin_claude_no_se_toca_el_exclude() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let antes = exclude_text(&r);
+    let vacio = t.path().join("vacio");
+    std::fs::create_dir_all(&vacio).unwrap();
+    let (cb, _rx) = channel();
+    let m = PtyManager::default();
+    let err = start_task(
+        &m,
+        &t.path().join("datos"),
+        Some(&path_env(&vacio)),
+        &SlugRegistry::default(),
+        &req(r.to_str().unwrap(), "hola", "a1"),
+        cb,
+    )
+    .unwrap_err();
+    assert_eq!(err, TaskError::ClaudeMissing);
+    assert_eq!(exclude_text(&r), antes);
+    assert!(!antes.contains(".claude/worktrees/"));
+}
+
+#[test]
+fn errores_de_miembro_prompt_y_proyecto() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let vacio = |res: Result<TaskStarted, TaskError>| res.unwrap_err();
+    // a2 es el que audita; a9 no existe.
+    for id in ["a2", "a9", ""] {
+        assert_eq!(vacio(start(&m, &t, &r, "hola", id).0), TaskError::Member);
+    }
+    let casos = [
+        ("", PromptReason::Empty),
+        ("   \n\t ", PromptReason::Empty),
+        ("a\0b", PromptReason::Nul),
+        ("a\u{E0041}b", PromptReason::Hidden),
+        (&"x".repeat(8001), PromptReason::TooLong),
+    ];
+    for (p, reason) in casos {
+        let e = vacio(start(&m, &t, &r, p, "a1").0);
+        assert_eq!(e, TaskError::Prompt { reason });
+    }
+    // No es un repo.
+    let plano = t.path().join("plano");
+    std::fs::create_dir_all(&plano).unwrap();
+    let e = vacio(start(&m, &t, &plano, "hola", "a1").0);
+    assert_eq!(
+        e,
+        TaskError::Project {
+            error: ProjectError::NoRepo
+        }
+    );
+    // Ruta relativa: el front no puede mandar cualquier cosa.
+    let (cb, _rx) = channel();
+    let e = start_task(
+        &m,
+        t.path(),
+        None,
+        &SlugRegistry::default(),
+        &req("relativa", "hola", "a1"),
+        cb,
+    )
+    .unwrap_err();
+    assert!(matches!(e, TaskError::Project { .. }));
+}
+
+#[test]
+fn los_json_tienen_exactamente_estos_campos() {
+    fn keys(v: &impl Serialize) -> Vec<String> {
+        let v = serde_json::to_value(v).unwrap();
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    }
+    let ok = TaskStarted {
+        pty_id: "pty-1".into(),
+        slug: "x".into(),
+    };
+    assert_eq!(keys(&ok), ["pty_id", "slug"]);
+
+    let casos: [(TaskError, &str, Vec<&str>); 7] = [
+        (
+            TaskError::Project {
+                error: ProjectError::NoRepo,
+            },
+            "project",
+            vec!["error", "kind"],
+        ),
+        (TaskError::Member, "member", vec!["kind"]),
+        (
+            TaskError::Prompt {
+                reason: PromptReason::TooLong,
+            },
+            "prompt",
+            vec!["kind", "reason"],
+        ),
+        (TaskError::Slug, "slug", vec!["kind"]),
+        (TaskError::ClaudeMissing, "claude_missing", vec!["kind"]),
+        (TaskError::Exclude, "exclude", vec!["kind"]),
+        (TaskError::Pty, "pty", vec!["kind"]),
+    ];
+    for (e, kind, campos) in casos {
+        assert_eq!(keys(&e), campos, "{kind}");
+        assert_eq!(serde_json::to_value(&e).unwrap()["kind"], kind);
+    }
+    let j = serde_json::to_value(TaskError::Project {
+        error: ProjectError::NoRepo,
+    })
+    .unwrap();
+    assert_eq!(j["error"]["kind"], "no_repo");
+    let j = serde_json::to_value(TaskError::Prompt {
+        reason: PromptReason::TooLong,
+    })
+    .unwrap();
+    assert_eq!(j["reason"], "too_long");
+}
+
+#[test]
+fn dos_tareas_seguidas_con_el_mismo_prompt_no_comparten_slug() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let reg = SlugRegistry::default();
+    // El fake claude no crea la carpeta del worktree: solo el registro lo evita.
+    let (a, rx_a) = start_reg(&m, &reg, &t, &r, "x", "a1");
+    let (b, rx_b) = start_reg(&m, &reg, &t, &r, "x", "a1");
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.slug.as_str(), b.slug.as_str()), ("x", "x-2"));
+    assert!(!r.join(".claude").exists());
+    // La misma ruta con otras mayúsculas es el mismo proyecto.
+    let otra = r.to_str().unwrap().to_uppercase();
+    let (c, rx_c) = start_reg(&m, &reg, &t, Path::new(&otra), "x", "a1");
+    assert_eq!(c.unwrap().slug, "x-3");
+    // Otro proyecto tiene su propia lista.
+    let r2 = t.path().join("repo2");
+    std::fs::create_dir_all(&r2).unwrap();
+    git(&r2, &["init", "-q"]);
+    git(&r2, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let (d, rx_d) = start_reg(&m, &reg, &t, &r2, "x", "a1");
+    assert_eq!(d.unwrap().slug, "x");
+    for (id, rx) in [
+        (&a.pty_id, rx_a),
+        (&b.pty_id, rx_b),
+        (&"pty-3".to_string(), rx_c),
+        (&"pty-4".to_string(), rx_d),
+    ] {
+        echoed(&m, id, &rx);
+    }
+}
+
+#[test]
+fn una_rama_debajo_de_worktree_slug_ocupa_el_slug() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    git(&r, &["branch", "worktree-foo/bar"]);
+    let (res, rx) = start(&m, &t, &r, "foo", "a1");
+    let ok = res.unwrap();
+    assert_eq!(ok.slug, "foo-2");
+    echoed(&m, &ok.pty_id, &rx);
+}
+
+#[test]
+fn el_tope_de_terminales_tiene_su_propio_error() {
+    assert_eq!(
+        TaskError::from(OpenError::TooMany("x".into())),
+        TaskError::TooManyTerminals
+    );
+    assert_eq!(
+        TaskError::from(OpenError::Other("x".into())),
+        TaskError::Pty
+    );
+    let j = serde_json::to_value(TaskError::TooManyTerminals).unwrap();
+    assert_eq!(j, serde_json::json!({"kind": "too_many_terminals"}));
+}
+
+#[test]
+fn el_hijo_no_recibe_las_variables_bloqueadas_pero_si_las_demas() {
+    let t = TempDir::new();
+    let claude = fake_claude_dir(&t).join("claude.exe");
+    // Entorno de prueba pasado al Launch: el del proceso de tests no se toca.
+    let extra = [
+        ("CLAUDECODE", "1"),
+        ("claude_code_entrypoint", "cli"),
+        ("GIT_DIR", "x"),
+        ("git_work_tree", "y"),
+        ("GIT_ASKPASS", "askpass-ok"),
+        ("ORQ_CONTROL", "control-ok"),
+        (
+            "ARGV_ECHO_VARS",
+            "CLAUDECODE,CLAUDE_CODE_ENTRYPOINT,GIT_DIR,GIT_WORK_TREE,GIT_ASKPASS,ORQ_CONTROL",
+        ),
+    ];
+    let base = std::env::vars_os().chain(extra.map(|(k, v)| (k.into(), v.into())));
+    let launch = Launch {
+        program: claude,
+        args: vec!["a".into()],
+        cwd: Some(t.path().to_path_buf()),
+        env: claude_env(base),
+    };
+    let m = PtyManager::default();
+    let (cb, rx) = channel();
+    let id = m.open_claude(24, 500, launch, cb).unwrap();
+    let got = echoed(&m, &id, &rx);
+    assert_eq!(got[1], "a");
+    assert_eq!(
+        got[2..],
+        [
+            "CLAUDECODE-",
+            "CLAUDE_CODE_ENTRYPOINT-",
+            "GIT_DIR-",
+            "GIT_WORK_TREE-",
+            "GIT_ASKPASS=askpass-ok",
+            "ORQ_CONTROL=control-ok",
+        ]
+    );
+}
+
+#[test]
+fn claude_env_filtra_sin_distinguir_mayusculas() {
+    let k = |s: &str| (OsString::from(s), OsString::from("v"));
+    let sale = claude_env([
+        k("claudecode"),
+        k("Git_Dir"),
+        k("PATH"),
+        k("GIT_SSH_COMMAND"),
+    ]);
+    let nombres: Vec<_> = sale.iter().map(|(k, _)| k.to_str().unwrap()).collect();
+    assert_eq!(nombres, ["PATH", "GIT_SSH_COMMAND"]);
+}

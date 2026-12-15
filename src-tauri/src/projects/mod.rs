@@ -248,6 +248,49 @@ pub fn validate(path: &str) -> Result<Project, ProjectError> {
     })
 }
 
+/// Carpeta `.git` común del repo de una raíz ya validada. Suele ser `<raíz>/.git`,
+/// pero puede estar fuera de la raíz (`.git` como archivo `gitdir:`, submódulos).
+/// Pasa por `check_shape` y se canonicaliza, como en `validate`.
+pub(crate) fn git_common_dir(root: &Path) -> Result<PathBuf, ProjectError> {
+    let out = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if !out.status.success() {
+        return Err(git_error("git no pudo leer el repositorio"));
+    }
+    let text =
+        String::from_utf8(out.stdout).map_err(|_| git_error("git devolvió una ruta ilegible"))?;
+    let line = text.trim_end_matches(['\r', '\n']);
+    check_shape(Path::new(line)).map_err(|_| git_error(MSG_GIT_VIEJO))?;
+    canonical(Path::new(line))
+}
+
+/// ¿Está ocupado el nombre de rama `branch`? Sí si existe la rama (por código de
+/// salida de `show-ref`: 0 existe, 1 no, otro es un fallo) o si hay alguna rama
+/// debajo (`branch/otra`): git no puede crear `foo` si existe `foo/bar`.
+/// `branch` va como argumento aparte, nunca por un shell.
+pub(crate) fn branch_exists(root: &Path, branch: &str) -> Result<bool, ProjectError> {
+    let r = format!("refs/heads/{branch}");
+    match git(root, &["show-ref", "--verify", "--quiet", &r])?
+        .status
+        .code()
+    {
+        Some(0) => return Ok(true),
+        Some(1) => {}
+        _ => return Err(git_error("git no pudo leer las ramas")),
+    }
+    let under = format!("{r}/");
+    let out = git(
+        root,
+        &["for-each-ref", "--count=1", "--format=%(refname)", &under],
+    )?;
+    if !out.status.success() {
+        return Err(git_error("git no pudo leer las ramas"));
+    }
+    Ok(!out.stdout.trim_ascii().is_empty())
+}
+
 fn name_of(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -290,7 +333,7 @@ fn recent_in(data_dir: &Path, lock: &RecentLock) -> Vec<Project> {
     recent::load(data_dir).into_iter().map(to_project).collect()
 }
 
-fn data_dir(app: &AppHandle) -> Result<PathBuf, ProjectError> {
+pub(crate) fn data_dir(app: &AppHandle) -> Result<PathBuf, ProjectError> {
     app.path().app_data_dir().map_err(|_| ProjectError::Io {
         message: "no se encontró la carpeta de datos de la app".into(),
     })
