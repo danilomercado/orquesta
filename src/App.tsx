@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
+import { useAgentEvents } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
 import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
@@ -58,6 +59,7 @@ interface Task {
   prompt: string;
   devId: string;
   slug: string | null;
+  taskId: string | null;
   estado: "corriendo" | "error" | "terminada";
 }
 
@@ -129,7 +131,14 @@ function App() {
   }, []);
 
   const arrancar = (prompt: string, devId: string) =>
-    setTask({ key: nextKey.current++, prompt, devId, slug: null, estado: "corriendo" });
+    setTask({
+      key: nextKey.current++,
+      prompt,
+      devId,
+      slug: null,
+      taskId: null,
+      estado: "corriendo",
+    });
 
   // `launch` es lo único que la terminal sabe de la tarea. Los cambios de estado se aplican
   // solo si la tarea sigue siendo la misma (`key`): lo que llegue tarde de otra se descarta.
@@ -142,7 +151,7 @@ function App() {
     launch = async (rows, cols, canal) => {
       try {
         const r = await taskStart(path, prompt, devId, rows, cols, canal);
-        cambiar(key, { slug: r.slug });
+        cambiar(key, { slug: r.slug, taskId: r.task_id });
         return r.pty_id;
       } catch (e) {
         cambiar(key, { estado: "error" });
@@ -152,6 +161,7 @@ function App() {
   }
 
   const viva = task?.estado === "corriendo";
+  const estadoDev = useAgentEvents(task?.taskId ?? null, task?.estado === "terminada");
   // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
   const borrador =
     task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
@@ -174,7 +184,13 @@ function App() {
       )}
 
       <div className="body">
-        <TeamPanel project={project} tareaViva={viva} borrador={borrador} onArrancar={arrancar} />
+        <TeamPanel
+          project={project}
+          tareaViva={viva}
+          borrador={borrador}
+          vivo={task === null ? undefined : { agenteId: task.devId, estado: estadoDev }}
+          onArrancar={arrancar}
+        />
 
         {project === null ? (
           <main className="center vacio">

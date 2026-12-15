@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project } from "../projects/projectsApi";
 import { NewTaskDialog } from "../tasks/NewTaskDialog";
 import { EditMemberDialog } from "./EditMemberDialog";
+import { TEXTO_ESTADO, type EstadoAgente } from "./useAgentEvents";
 import {
   MAX_MEMBERS,
   PALETTE,
@@ -26,6 +27,7 @@ export function TeamPanel({
   project,
   tareaViva,
   borrador,
+  vivo,
   onArrancar,
 }: {
   project: Project | null;
@@ -33,6 +35,8 @@ export function TeamPanel({
   tareaViva: boolean;
   /** Prompt y agente de la última tarea que no pudo arrancar (para reintentar). */
   borrador?: { prompt: string; devId: string };
+  /** Estado en vivo de quien desarrolla la tarea; los demás agentes no tienen estado. */
+  vivo?: { agenteId: string; estado: EstadoAgente | null };
   onArrancar: (prompt: string, devId: string) => void;
 }) {
   const path = project?.path ?? null;
@@ -42,6 +46,7 @@ export function TeamPanel({
       path={path}
       tareaViva={tareaViva}
       borrador={borrador}
+      vivo={vivo}
       onArrancar={onArrancar}
     />
   );
@@ -51,11 +56,13 @@ function TeamRail({
   path,
   tareaViva,
   borrador,
+  vivo,
   onArrancar,
 }: {
   path: string | null;
   tareaViva: boolean;
   borrador?: { prompt: string; devId: string };
+  vivo?: { agenteId: string; estado: EstadoAgente | null };
   onArrancar: (prompt: string, devId: string) => void;
 }) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
@@ -144,27 +151,38 @@ function TeamRail({
         ) : members === null ? (
           <div className="empty">Cargando…</div>
         ) : (
-          members.map((m) => (
-            <div className="agent" key={m.id} style={{ "--c": m.color } as CSSProperties}>
-              <span className="dot" />
-              <span className="nm">
-                {m.name} <i>{m.kind === "audita" ? "Audita" : "Desarrolla"}</i>
-              </span>
-              <button
-                type="button"
-                className="edit"
-                aria-label={`Editar ${m.name}`}
-                disabled={guardando}
-                onClick={() => setEditando(m.id)}
-              >
-                Editar
-              </button>
-              <span className="sub">
-                <span className="mdl">{m.model}</span>
-                {m.role !== "" && ` · ${m.role}`}
-              </span>
-            </div>
-          ))
+          members.map((m) => {
+            const est = vivo?.agenteId === m.id ? vivo.estado : null;
+            return (
+              <div className="agent" key={m.id} style={{ "--c": m.color } as CSSProperties}>
+                <span className={est === null ? "dot" : `dot ${est.tipo}`} />
+                <span className="nm">
+                  {m.name} <i>{m.kind === "audita" ? "Audita" : "Desarrolla"}</i>
+                </span>
+                <button
+                  type="button"
+                  className="edit"
+                  aria-label={`Editar ${m.name}`}
+                  disabled={guardando}
+                  onClick={() => setEditando(m.id)}
+                >
+                  Editar
+                </button>
+                <span className="sub">
+                  <span className="mdl">{m.model}</span>
+                  {m.role !== "" && ` · ${m.role}`}
+                </span>
+                {est !== null && (
+                  <span className={`live ${est.tipo}`}>
+                    <span className="lv-estado" role="status">
+                      {TEXTO_ESTADO[est.tipo]}
+                    </span>
+                    {est.accion !== null && <span className="lv-accion">{est.accion}</span>}
+                  </span>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
       <div className="railbtns">

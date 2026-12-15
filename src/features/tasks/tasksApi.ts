@@ -56,6 +56,8 @@ export function problemaPrompt(s: string): "empty" | "too_long" | "nul" | "hidde
 export interface TaskStarted {
   pty_id: string;
   slug: string;
+  /** Identifica la tarea en los `hook-event`. */
+  task_id: string;
 }
 
 /** Todo viaja tal cual: Rust valida el proyecto, el agente y el prompt, y arma el comando. */

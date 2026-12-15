@@ -360,7 +360,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src/features/team/useAgentEvents.ts`, ajuste en `TeamPanel.tsx`.
 - Criterios de aceptación: el estado cambia sin recargar.
 - Tests: secuencia de eventos produce los estados esperados.
-- Estado: pendiente
+- Estado: hecho. `useAgentEvents.ts`: `validarEvento` (descarta payloads mal formados), reductor puro `estadoAgente`, `aplicarLote` (lotes de 100 ms; un permiso/atención del lote no se pierde) y el hook (listen/unlisten con la carrera al desmontar; ignora otros `task_id`; `terminada` por el `exit` de la terminal). `TaskStarted` suma `task_id`. La tarjeta del agente que desarrolla muestra punto, estado y última acción. Límite conocido: eventos que lleguen antes de que `task_start` responda (aún sin `task_id`) se pierden; el estado se corrige con el siguiente.
 
 ## Fase 4: revisar y decidir
 
