@@ -275,7 +275,7 @@ function App() {
                   cambios.versiones === null &&
                   cambios.errorVersion === null && <p className="diff-note">Cargando diff…</p>}
                 {cambios.seleccionado !== null && cambios.versiones !== null && (
-                  <DiffBoundary key={`${cambios.seleccionado}:${cambios.lecturas}`}>
+                  <DiffBoundary key={cambios.seleccionado} resetKey={cambios.lecturas}>
                     <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
                       <DiffView
                         path={cambios.seleccionado}

@@ -65,22 +65,29 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
   ...tasks,
 }));
 
-const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn() }));
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), montajes: 0 }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
   changesList: cambios.list,
   changesFile: cambios.file,
 }));
-vi.mock("./features/diff/DiffView", () => ({
-  DiffView: (p: { path: string; base: unknown; current: { text?: string } }) => {
-    if (p.path === "roto.ts" || p.current.text === "malo") throw new Error("Monaco falló");
-    return (
-      <div data-testid="diff">
-        {p.path}={p.current.text}
-      </div>
-    );
-  },
-}));
+vi.mock("./features/diff/DiffView", async () => {
+  const { useEffect } = await import("react");
+  return {
+    // Cuenta los montajes: un refresco con el diff sano no debe volver a montarlo.
+    DiffView: (p: { path: string; base: unknown; current: { text?: string } }) => {
+      useEffect(() => {
+        cambios.montajes++;
+      }, []);
+      if (p.path === "roto.ts" || p.current.text === "malo") throw new Error("Monaco falló");
+      return (
+        <div data-testid="diff">
+          {p.path}={p.current.text}
+        </div>
+      );
+    },
+  };
+});
 
 function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });
@@ -94,6 +101,7 @@ beforeEach(() => {
   term.montadas = 0;
   term.desmontadas = 0;
   api.projectRecent.mockResolvedValue([]);
+  cambios.montajes = 0;
   cambios.list.mockRejectedValue({ kind: "no_worktree" });
   cambios.file.mockRejectedValue({ kind: "file" });
 });
@@ -515,5 +523,22 @@ describe("el diff", () => {
     await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=bueno"));
     expect(screen.queryByText("No se pudo mostrar el diff.")).toBeNull();
     err.mockRestore();
+  });
+
+  it("un refresco con el diff sano no vuelve a montar el DiffView", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    cambios.list.mockImplementation(() => Promise.resolve(lista("a.ts")));
+    let texto = "uno";
+    cambios.file.mockImplementation(() =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: texto } }),
+    );
+    await conEquipo();
+    await arrancarTarea();
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=uno"));
+    expect(cambios.montajes).toBe(1);
+    texto = "dos";
+    fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=dos"));
+    expect(cambios.montajes).toBe(1);
   });
 });

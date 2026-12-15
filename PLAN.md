@@ -428,6 +428,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - Baja: tamaño, unas 390 líneas de TS en 4 archivos.
   - Baja: el test de lista vieja pasa con una sola de las dos defensas borrada.
   - Baja: si falla la carga del chunk lazy, `React.lazy` guarda la promesa rechazada toda la sesión y el fallo queda contenido en el panel (el `DiffBoundary` se resetea por archivo y por lectura nueva, pero el chunk no se vuelve a pedir). Es aceptable.
+  - Media (resuelta en el segundo arreglo): resetear el `DiffBoundary` con `key={archivo}:{lecturas}` desmontaba Monaco en cada refresco; ahora la `key` es el archivo y `resetKey={lecturas}` solo levanta un fallo (`getDerivedStateFromProps`).
   - Pendiente de decisión de Danilo: mientras el worktree no existe y la tarea está viva, mostrar "Preparando el worktree…" en vez del error.
 
 ### T4.3 Rechazar, aplicar y descartar
