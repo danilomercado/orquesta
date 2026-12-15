@@ -148,10 +148,15 @@ fn pick_slug(root: &Path, taken: &HashSet<String>, prompt: &str) -> Result<Strin
 fn preview_task(slugs: &SlugRegistry, path: &str, prompt: &str) -> Result<TaskPreview, TaskError> {
     let project = projects::validate(path)?;
     let prompt = command::validate_prompt(prompt)?;
-    let reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
-    let none = HashSet::new();
-    let taken = reg.get(&project.path.to_lowercase()).unwrap_or(&none);
-    let slug = pick_slug(Path::new(&project.path), taken, &prompt)?;
+    // Se copia el conjunto y se suelta el lock ANTES de correr git: el front llama
+    // a la vista previa con cada pausa al escribir y no debe demorar a `task_start`.
+    let taken = {
+        let reg = slugs.0.lock().unwrap_or_else(|e| e.into_inner());
+        reg.get(&project.path.to_lowercase())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let slug = pick_slug(Path::new(&project.path), &taken, &prompt)?;
     Ok(TaskPreview { slug })
 }
 

@@ -370,10 +370,10 @@ impl PtyManager {
         drop(pair.slave);
         // Hay una ventana mínima entre el spawn y la asignación: portable-pty
         // llama a CreateProcessW sin CREATE_SUSPENDED, así que el hijo corre
-        // un instante fuera del job. Con cmd.exe es inocuo (no lanza nada
-        // hasta recibir input y el front aún no tiene el id). Con `claude` los
-        // procesos de arranque quedan dentro del job (test
-        // `los_procesos_de_arranque_quedan_en_el_job`).
+        // un instante fuera del job. En producción este camino es solo
+        // `claude.exe`; los procesos de arranque quedan dentro del job (test
+        // `los_procesos_de_arranque_quedan_en_el_job`). Verificarlo con el
+        // `claude` real queda para la prueba del lote.
         #[cfg(windows)]
         let attached = attach(&job, &*child);
         #[cfg(windows)]

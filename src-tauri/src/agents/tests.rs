@@ -593,3 +593,20 @@ fn la_vista_previa_valida_prompt_y_proyecto() {
     let j = serde_json::to_value(TaskPreview { slug: "x".into() }).unwrap();
     assert_eq!(j.as_object().unwrap().keys().collect::<Vec<_>>(), ["slug"]);
 }
+
+#[test]
+fn la_vista_previa_ve_el_registro_con_la_ruta_en_otra_caja() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let reg = SlugRegistry::default();
+    let real = projects::validate(r.to_str().unwrap()).unwrap().path;
+    reg.0
+        .lock()
+        .unwrap()
+        .entry(real.to_lowercase())
+        .or_default()
+        .insert("arreglar-login".to_string());
+    let otra_caja = r.to_str().unwrap().to_uppercase();
+    let p = preview_task(&reg, &otra_caja, "Arreglar login").unwrap();
+    assert_eq!(p.slug, "arreglar-login-2");
+}
