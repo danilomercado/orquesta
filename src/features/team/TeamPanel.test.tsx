@@ -342,8 +342,10 @@ describe("TeamPanel", () => {
     api.teamSave.mockResolvedValue([DEFAULT[0]]);
     click("Editar Opus");
     click("Quitar del equipo");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Agregar agente" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Agregar agente" }));
+    });
   });
 });
 
