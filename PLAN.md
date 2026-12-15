@@ -287,6 +287,17 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: igual al prototipo, sin micrófono todavía. Ctrl+Enter arranca. Muestra el worktree que se va a crear.
 - Criterios de aceptación: arranca la tarea y el panel muestra al agente trabajando.
 - Tests: botón deshabilitado sin prompt o sin agentes elegidos.
+- Decisiones de Danilo (2026-12-14): el nombre del worktree se muestra antes de arrancar con una vista previa calculada en Rust (puede cambiar a `-2` si justo se ocupa); si hay una tarea corriendo y se cambia de proyecto, se pide confirmación ("Hay una tarea corriendo. Cambiar de proyecto la cierra.") y el worktree queda en disco.
+- Decisiones técnicas del orquestador: por ahora se elige solo quién desarrolla (un `desarrolla`); elegir auditor llega con T5.1. La terminal recibe del padre una función que la lanza (`task_start` con su `Channel`, filas y columnas) en lugar de abrir `cmd.exe`.
+- Estado: pendiente
+
+#### T2.5a Vista previa del worktree y sin `pty_open` (Rust)
+- Archivos: `src-tauri/src/agents/mod.rs`, `src-tauri/src/pty/mod.rs`, `src-tauri/src/lib.rs`.
+- Detalle: comando `task_preview(path, prompt) -> { slug }` que calcula el slug que tocaría sin reservarlo ni escribir nada (misma lógica que `task_start`, mirando el registro). Se quita el comando `pty_open` (cmd.exe fijo): desde T2.4c ninguna terminal abre `cmd.exe`.
+- Estado: pendiente
+
+#### T2.5b Diálogo "Nueva tarea" (pantalla)
+- Archivos: `src/features/tasks/NewTaskDialog.tsx`, `src/features/tasks/tasksApi.ts`, `src/App.tsx`.
 - Estado: pendiente
 
 ## Fase 3: saber qué hace cada agente
