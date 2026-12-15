@@ -347,40 +347,17 @@ mod tests {
     fn los_nombres_se_toman_literales_no_como_comodines() {
         let t = TempDir::new();
         let (r, wt) = setup_with(&t, |r| {
-            put(
-                r, "a1.txt", b"base
-",
-            );
-            put(
-                r,
-                "a[1].txt",
-                b"base corchetes
-",
-            );
+            put(r, "a1.txt", b"base\n");
+            put(r, "a[1].txt", b"base corchetes\n");
             commit_all(r, "a1");
         });
         let indice = |f: &str| salida(&wt, &["ls-files", "-s", "--", f]);
 
         // `rm --cached`: `a[1].txt` como comodín sacaría `a1.txt` del índice.
-        put(
-            &wt,
-            "a1.txt",
-            b"cambiado
-",
-        );
+        put(&wt, "a1.txt", b"cambiado\n");
         g(&wt, &["add", "a1.txt"]);
-        put(
-            &wt,
-            "suelto[1].txt",
-            b"s
-",
-        );
-        put(
-            &wt,
-            "suelto1.txt",
-            b"s1
-",
-        );
+        put(&wt, "suelto[1].txt", b"s\n");
+        put(&wt, "suelto1.txt", b"s1\n");
         g(&wt, &["add", "suelto1.txt"]);
         let antes = indice("a1.txt");
         rej(&t, &r, "suelto[1].txt").unwrap();
@@ -389,12 +366,7 @@ mod tests {
         assert_eq!(indice("a1.txt"), antes);
 
         // `restore`: `a[1].txt` como comodín también restauraría `a1.txt`.
-        put(
-            &wt,
-            "a[1].txt",
-            b"cambiado corchetes
-",
-        );
+        put(&wt, "a[1].txt", b"cambiado corchetes\n");
         rej(&t, &r, "a[1].txt").unwrap();
         assert_eq!(
             leer(&wt.join("a[1].txt")),
@@ -483,10 +455,7 @@ mod tests {
             g(r, &["commit", "-q", "-m", "enlaces"]);
         });
         g(&wt, &["rm", "-q", "-f", "link", "sub"]);
-        put(
-            &wt, "mod.txt", b"cambio
-",
-        );
+        put(&wt, "mod.txt", b"cambio\n");
         let estado = || {
             (
                 salida(&wt, &["ls-files", "-s"]),
@@ -508,12 +477,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let t = TempDir::new();
         let (r, wt) = setup(&t);
-        put(
-            &wt,
-            "nuevo.txt",
-            b"n
-",
-        );
+        put(&wt, "nuevo.txt", b"n\n");
         g(&wt, &["add", "nuevo.txt"]);
         let p = wt.join("nuevo.txt");
         // Abierto sin compartir el borrado (como un proceso del agente): no se puede borrar.
@@ -534,21 +498,11 @@ mod tests {
     fn archivo_donde_la_base_tiene_una_carpeta_no_se_borra() {
         let t = TempDir::new();
         let (r, wt) = setup_with(&t, |r| {
-            put(
-                r,
-                "dir/x.txt",
-                b"base
-",
-            );
+            put(r, "dir/x.txt", b"base\n");
             commit_all(r, "dir");
         });
         std::fs::remove_dir_all(wt.join("dir")).unwrap();
-        put(
-            &wt,
-            "dir",
-            b"ahora soy un archivo
-",
-        );
+        put(&wt, "dir", b"ahora soy un archivo\n");
         assert!(listados(&r).contains(&"dir/x.txt".to_string()));
         assert_eq!(rej(&t, &r, "dir/x.txt"), Err(ChangesError::File));
         assert_eq!(
