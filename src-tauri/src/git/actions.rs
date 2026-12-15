@@ -36,6 +36,7 @@ fn write_git(wt: &Path, hooks: &Path, args: &[&str]) -> Result<(), ChangesError>
     let hooks = hooks.to_str().ok_or(ChangesError::GitError)?;
     let out = run(git_command(wt)
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_EDITOR", "true") // nunca abre un editor
         .arg("--no-optional-locks")
         .arg("-c")
         .arg(format!("core.hooksPath={hooks}"))
@@ -258,51 +259,53 @@ fn is_at(p: &Path, esperado: &Path) -> bool {
 /// canonicalizar (tocar el disco) se exige forma de ruta de disco: una entrada UNC
 /// puesta en `.git/worktrees/*/gitdir` abriría SMB y filtraría NTLM. `canon` se inyecta
 /// para poder probarlo.
-fn find_mine<'a>(
-    entries: &'a [Entry],
+fn find_mine(
+    entries: &[Entry],
     wt: &Path,
     canon: &dyn Fn(&Path) -> Option<PathBuf>,
-) -> Option<&'a Entry> {
-    entries.iter().skip(1).find(|e| {
+) -> Option<usize> {
+    let ok = |e: &Entry| {
         projects::check_shape(&e.path).is_ok() && canon(&e.path).is_some_and(|c| same_path(&c, wt))
-    })
+    };
+    (1..entries.len()).find(|&i| ok(&entries[i]))
 }
 
-/// Borra el worktree de la tarea y su rama `worktree-<slug>` (los cambios se pierden:
-/// la UI ya pidió confirmación). Orden:
-/// 1. proyecto, slug, tarea viva (`busy`), ubicación sin enlaces y rama exacta (si no,
-///    `branch`: nunca se borra otra rama);
-/// 2. `worktree unlock` solo si está bloqueado (`claude` lo deja así);
-/// 3. la carpeta se borra con `remove_dir_all` y NO con `git worktree remove`: git 2.48
-///    en Windows sigue las junctions de adentro del worktree y vacía lo que hay afuera
-///    (por ejemplo `node_modules` enlazados), mientras que `remove_dir_all` de Rust
-///    borra por handle y una junction se quita como enlace, sin tocar el destino;
-/// 4. `git worktree remove` SIN `--force`, ya con la carpeta ausente: solo borra la
-///    entrada administrativa de esta tarea (no `prune`, que limpiaría las de todos los
-///    worktrees con la carpeta ausente), y se verifica que ya no esté;
-/// 5. `branch -D`.
-///
-/// Si algo falla a mitad (un archivo abierto, git), es `git_error` y reintentar lo
-/// completa: la carpeta a medias, la carpeta ya borrada con la entrada todavía en la
-/// lista, o solo la rama que quedó. Esa rama sin carpeta ni entrada solo se borra si
-/// `known` dice que el slug lo entregó esta ejecución de la app (si no, puede ser una
-/// rama que Danilo hizo a mano): después de reiniciar la app se limpia a mano.
-fn discard_worktree(
+/// Lo que `discard` y `apply` comprueban igual: proyecto, slug, ubicación, tarea viva,
+/// raíz y rama exacta. `loc` es `None` si la carpeta del worktree ya no existe.
+struct Task {
+    root: PathBuf,
+    esperado: PathBuf,
+    loc: Option<Located>,
+    entries: Vec<Entry>,
+    /// Índice (en `entries`) de la entrada de este worktree.
+    mine: Option<usize>,
+    branch: String,
+    full: String,
+}
+
+/// Valida sin tocar nada: proyecto, slug, ubicación sin enlaces (`check_location`),
+/// tarea viva (`busy`) y rama exacta `worktree-<slug>` (si no, `branch`: nunca se
+/// opera sobre otra rama; el worktree principal tampoco puede tenerla). `with_base`
+/// calcula el `merge-base` (`apply`); `discard` no lo necesita: una rama huérfana
+/// también se descarta.
+fn inspect(
     busy: &dyn Fn(&Path) -> bool,
-    known: &dyn Fn(&Path, &str) -> bool,
-    hooks: &Path,
     path: &str,
     slug: &str,
-) -> Result<(), ChangesError> {
+    with_base: bool,
+) -> Result<Task, ChangesError> {
     let project = projects::validate(path)?;
     if !is_valid_slug(slug) {
         return Err(ChangesError::Slug);
     }
     let root = PathBuf::from(&project.path);
     let esperado = root.join(".claude").join("worktrees").join(slug);
-    let presente = std::fs::symlink_metadata(&esperado).is_ok();
-    let loc = if presente {
-        let (loc, _) = locate_dir(path, slug)?;
+    let loc = if std::fs::symlink_metadata(&esperado).is_ok() {
+        let loc = if with_base {
+            locate(path, slug)?
+        } else {
+            locate_dir(path, slug)?.0
+        };
         check_location(&loc, slug)?;
         Some(loc)
     } else {
@@ -324,41 +327,185 @@ fn discard_worktree(
     }
     let mine = match &loc {
         Some(l) => find_mine(&entries, &l.worktree, &|p| canonical(p).ok()),
-        None => entries.iter().skip(1).find(|e| is_at(&e.path, &esperado)),
+        None => (1..entries.len()).find(|&i| is_at(&entries[i].path, &esperado)),
     };
-    let dir = esperado.to_str().ok_or(ChangesError::GitError)?;
-    match mine {
-        Some(m) if m.branch.as_deref() != Some(&full) => return Err(ChangesError::Branch),
-        Some(m) => {
-            check_empty_hooks(hooks)?;
-            if m.locked {
-                write_git(&root, hooks, &["worktree", "unlock", dir])?;
-            }
-        }
-        // Sin carpeta ni entrada: solo queda la rama (un reintento que falló en
-        // `branch -D`). Nadie la tiene en uso (`branch -D` además se niega) y la entregó
-        // esta ejecución; si no, `branch` y no se toca.
-        None if !presente
-            && git_out(&root, &["rev-parse", "--verify", "-q", &full]).is_ok()
-            && !entries.iter().any(|e| e.branch.as_deref() == Some(&full)) =>
-        {
-            if !known(&root, slug) {
-                return Err(ChangesError::Branch);
-            }
-            check_empty_hooks(hooks)?;
-        }
-        None => return Err(ChangesError::NoWorktree),
+    if mine.is_some_and(|i| entries[i].branch.as_deref() != Some(&full)) {
+        return Err(ChangesError::Branch);
     }
-    if let Some(l) = &loc {
+    Ok(Task {
+        root,
+        esperado,
+        loc,
+        entries,
+        mine,
+        branch,
+        full,
+    })
+}
+
+/// Quita el worktree de la tarea y su rama. `rama`: `-D` (descartar: los cambios se
+/// pierden, la UI ya pidió confirmación) o `-d` (después de un merge: solo borra si la
+/// rama está mergeada). Orden:
+/// 1. `worktree unlock` solo si está bloqueado (`claude` lo deja así);
+/// 2. la carpeta se borra con `remove_dir_all` y NO con `git worktree remove`: git 2.48
+///    en Windows sigue las junctions de adentro del worktree y vacía lo que hay afuera
+///    (por ejemplo `node_modules` enlazados), mientras que `remove_dir_all` de Rust
+///    borra por handle y una junction se quita como enlace, sin tocar el destino;
+/// 3. `git worktree remove` SIN `--force`, ya con la carpeta ausente: solo borra la
+///    entrada administrativa de esta tarea (no `prune`, que limpiaría las de todos los
+///    worktrees con la carpeta ausente), y se verifica que ya no esté;
+/// 4. `branch -D` o `-d`.
+///
+/// Si algo falla a mitad (un archivo abierto, git), es `git_error` y reintentar lo
+/// completa.
+fn teardown(task: &Task, hooks: &Path, rama: &str) -> Result<(), ChangesError> {
+    let root = &task.root;
+    let dir = task.esperado.to_str().ok_or(ChangesError::GitError)?;
+    if task.mine.is_some_and(|i| task.entries[i].locked) {
+        write_git(root, hooks, &["worktree", "unlock", dir])?;
+    }
+    if let Some(l) = &task.loc {
         std::fs::remove_dir_all(&l.worktree).map_err(|_| ChangesError::GitError)?;
     }
-    if mine.is_some() {
-        write_git(&root, hooks, &["worktree", "remove", dir])?;
-        if listed(&worktree_entries(&root)?, &esperado) {
+    if task.mine.is_some() {
+        write_git(root, hooks, &["worktree", "remove", dir])?;
+        if listed(&worktree_entries(root)?, &task.esperado) {
             return Err(ChangesError::GitError);
         }
     }
-    write_git(&root, hooks, &["branch", "-D", &branch])
+    write_git(root, hooks, &["branch", rama, &task.branch])
+}
+
+/// Borra el worktree de la tarea y su rama `worktree-<slug>` (ver `inspect` y
+/// `teardown`). Reintentar completa lo que quedó a medias: la carpeta a medias, la
+/// carpeta ya borrada con la entrada todavía en la lista, o solo la rama. Esa rama sin
+/// carpeta ni entrada solo se borra si `known` dice que el slug lo entregó esta
+/// ejecución de la app (si no, puede ser una rama que Danilo hizo a mano): después de
+/// reiniciar la app se limpia a mano.
+fn discard_worktree(
+    busy: &dyn Fn(&Path) -> bool,
+    known: &dyn Fn(&Path, &str) -> bool,
+    hooks: &Path,
+    path: &str,
+    slug: &str,
+) -> Result<(), ChangesError> {
+    let task = inspect(busy, path, slug, false)?;
+    if task.mine.is_none() {
+        // Sin carpeta ni entrada: solo queda la rama (un reintento que falló en
+        // `branch -D`). Nadie la tiene en uso (`branch -D` además se niega) y la entregó
+        // esta ejecución; si no, `branch` y no se toca.
+        let solo_rama = task.loc.is_none()
+            && git_out(&task.root, &["rev-parse", "--verify", "-q", &task.full]).is_ok()
+            && !task
+                .entries
+                .iter()
+                .any(|e| e.branch.as_deref() == Some(&task.full));
+        if !solo_rama {
+            return Err(ChangesError::NoWorktree);
+        }
+        if !known(&task.root, slug) {
+            return Err(ChangesError::Branch);
+        }
+    }
+    check_empty_hooks(hooks)?;
+    teardown(&task, hooks, "-D")
+}
+
+/// Respuesta de `changes_apply`: el merge ya está hecho; `cleaned` dice si también se
+/// pudo quitar el worktree y la rama (si no, se puede descartar después).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Applied {
+    pub cleaned: bool,
+}
+
+/// Rama actual de la raíz (`refs/heads/...`). `detached` si HEAD no apunta a una rama.
+fn root_branch(root: &Path) -> Result<String, ChangesError> {
+    let out = run(git_command(root).args(["symbolic-ref", "-q", "HEAD"]))?;
+    match out.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Some(1) => Err(ChangesError::Detached),
+        _ => Err(ChangesError::GitError),
+    }
+}
+
+/// ¿Hay una operación a medias en la raíz (merge, cherry-pick, revert, rebase)?
+fn in_progress(root: &Path) -> Result<bool, ChangesError> {
+    for name in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+    ] {
+        let out = git_out(root, &["rev-parse", "--git-path", name])?;
+        let rel = String::from_utf8_lossy(&out).trim().to_string();
+        if root.join(rel).exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Aplica la tarea a la rama actual de la raíz: merge `--no-ff` de `worktree-<slug>` y
+/// después `teardown` con `branch -d`. Nada se toca si falla una validación:
+/// `inspect`, raíz en una rama (no `detached`) que no es la de la tarea, sin operación
+/// en curso (`in_progress`), sin cambios en archivos con seguimiento (`dirty`: los
+/// archivos sin seguimiento no cuentan, `.claude/worktrees/` aparece así), worktree sin
+/// cambios sin commitear (`uncommitted`) y con al menos un commit respecto de la base
+/// (`empty`). Un conflicto se aborta (`merge --abort`) y da `conflict` con la raíz como
+/// estaba; otro fallo de git antes de crear el merge no deja nada a medias. Si el merge
+/// salió bien y la limpieza falla, no es un error: `cleaned: false`.
+fn apply_task(
+    busy: &dyn Fn(&Path) -> bool,
+    hooks: &Path,
+    path: &str,
+    slug: &str,
+) -> Result<Applied, ChangesError> {
+    let task = inspect(busy, path, slug, true)?;
+    let (Some(loc), Some(_)) = (&task.loc, task.mine) else {
+        return Err(ChangesError::NoWorktree);
+    };
+    let root = &task.root;
+    if root_branch(root)? == task.full {
+        return Err(ChangesError::Branch);
+    }
+    if in_progress(root)? {
+        return Err(ChangesError::InProgress);
+    }
+    if !git_out(
+        root,
+        &["status", "--porcelain", "-z", "--untracked-files=no"],
+    )?
+    .is_empty()
+    {
+        return Err(ChangesError::Dirty);
+    }
+    if !git_out(&loc.worktree, &["status", "--porcelain", "-z"])?.is_empty() {
+        return Err(ChangesError::Uncommitted);
+    }
+    let rango = format!("{}..{}", loc.base, task.full);
+    let n = git_out(root, &["rev-list", "--count", &rango])?;
+    if String::from_utf8_lossy(&n).trim() == "0" {
+        return Err(ChangesError::Empty);
+    }
+    check_empty_hooks(hooks)?;
+    let msg = format!("Merge {} (tarea Orquesta)", task.branch);
+    let merge = write_git(
+        root,
+        hooks,
+        &["merge", "--no-ff", "--no-edit", "-m", &msg, &task.full],
+    );
+    if merge.is_err() {
+        // Con MERGE_HEAD hay un merge a medias (conflicto): se deshace.
+        if in_progress(root)? {
+            write_git(root, hooks, &["merge", "--abort"])?;
+            return Err(ChangesError::Conflict);
+        }
+        return Err(ChangesError::GitError);
+    }
+    Ok(Applied {
+        cleaned: teardown(&task, hooks, "-d").is_ok(),
+    })
 }
 
 /// Descarta la tarea: borra su worktree y su rama. Solo con la tarea terminada; la
@@ -378,6 +525,25 @@ pub async fn changes_discard(
         let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
         let known = |root: &Path, slug: &str| slugs.has(root, slug);
         discard_worktree(&busy, &known, &hooks_dir, &path, &slug)
+    })
+    .await
+    .map_err(|_| ChangesError::GitError)?
+}
+
+/// Aplica la tarea a la rama actual del proyecto (merge `--no-ff`) y limpia el
+/// worktree. Solo con la tarea terminada; la confirmación la pide la UI.
+#[tauri::command]
+pub async fn changes_apply(
+    app: AppHandle,
+    hooks: State<'_, HooksState>,
+    path: String,
+    slug: String,
+) -> Result<Applied, ChangesError> {
+    let hooks_dir = data_dir(&app)?.join("empty-hooks");
+    let live = hooks.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
+        apply_task(&busy, &hooks_dir, &path, &slug)
     })
     .await
     .map_err(|_| ChangesError::GitError)?
@@ -1119,7 +1285,7 @@ mod tests {
             canonical(p).ok()
         };
         let m = find_mine(&entries, &canonical(&wt).unwrap(), &canon).unwrap();
-        assert_eq!(m.path, PathBuf::from(&buena));
+        assert_eq!(entries[m].path, PathBuf::from(&buena));
         // Solo se tocó el disco con la entrada de forma válida.
         assert_eq!(*vistas.borrow(), [PathBuf::from(&buena)]);
     }
@@ -1196,6 +1362,244 @@ mod tests {
         permisos.set_readonly(true);
         std::fs::set_permissions(&p, permisos).unwrap();
         assert_eq!(desc(&t, &r, "tarea"), Ok(()));
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    // ---- aplicar ----
+
+    /// Identidad en la config del repo: `merge` crea un commit y no depende de la máquina.
+    fn identidad(r: &Path) {
+        g(r, &["config", "user.name", "t"]);
+        g(r, &["config", "user.email", "t@t"]);
+    }
+
+    fn ap(t: &TempDir, r: &Path) -> Result<Applied, ChangesError> {
+        let hooks = t.path().join("hooks-vacios");
+        apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea")
+    }
+
+    /// HEAD, índice, estado y contenido de la raíz (sin lo sin seguimiento).
+    fn raiz(r: &Path) -> (String, String, String, String) {
+        (
+            salida(r, &["rev-parse", "HEAD"]),
+            salida(r, &["ls-files", "-s"]),
+            salida(r, &["status", "--porcelain", "-uno"]),
+            leer(&r.join("mod.txt")),
+        )
+    }
+
+    fn padres(r: &Path) -> usize {
+        salida(r, &["rev-list", "--parents", "-n1", "HEAD"])
+            .split_whitespace()
+            .count()
+            - 1
+    }
+
+    #[test]
+    fn aplicar_con_commits_hace_merge_no_ff_y_limpia() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        g(&r, &["branch", "otra"]);
+        put(&wt, "nuevo.txt", b"n\n");
+        put(&wt, "mod.txt", b"1\n2\n3\n4\n");
+        commit_all(&wt, "trabajo");
+        put(&r, "suelto.txt", b"sin seguimiento en la raiz\n"); // no cuenta como sucio
+        let (otra, antes) = (
+            salida(&r, &["rev-parse", "otra"]),
+            salida(&r, &["rev-parse", "HEAD"]),
+        );
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: true }));
+        assert_eq!(padres(&r), 2); // --no-ff
+        assert_eq!(salida(&r, &["rev-parse", "HEAD^1"]), antes);
+        assert_eq!(leer(&r.join("nuevo.txt")), "n\n");
+        assert_eq!(leer(&r.join("mod.txt")), "1\n2\n3\n4\n");
+        assert_eq!(leer(&r.join("suelto.txt")), "sin seguimiento en la raiz\n");
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+        assert_eq!(salida(&r, &["rev-parse", "otra"]), otra); // otra rama intacta
+        assert!(salida(&r, &["log", "-1", "--format=%s"]).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_con_cambios_sin_commitear_es_uncommitted_y_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "mod.txt", b"cambio\n");
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Uncommitted));
+        std::fs::write(wt.join("mod.txt"), "1\n2\n3\n").ok();
+        g(&wt, &["checkout", "--", "mod.txt"]);
+        put(&wt, "suelto.txt", b"s\n"); // sin seguimiento también cuenta
+        assert_eq!(ap(&t, &r), Err(ChangesError::Uncommitted));
+        assert_eq!(antes, raiz(&r));
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_con_la_raiz_detached_sucia_o_con_algo_en_curso_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        let verificar = |esperado: ChangesError| {
+            let antes = raiz(&r);
+            assert_eq!(ap(&t, &r), Err(esperado));
+            assert_eq!(antes, raiz(&r));
+            assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+            assert!(!r.join("nuevo.txt").exists());
+        };
+        // Cambio en un archivo con seguimiento, en disco y en el índice.
+        put(&r, "mod.txt", b"sucio\n");
+        verificar(ChangesError::Dirty);
+        g(&r, &["add", "mod.txt"]);
+        verificar(ChangesError::Dirty);
+        g(&r, &["reset", "-q", "--hard"]);
+        // Operaciones en curso.
+        let head = salida(&r, &["rev-parse", "HEAD"]);
+        let git = r.join(".git");
+        std::fs::write(git.join("MERGE_HEAD"), &head).unwrap();
+        verificar(ChangesError::InProgress);
+        std::fs::remove_file(git.join("MERGE_HEAD")).unwrap();
+        std::fs::write(git.join("CHERRY_PICK_HEAD"), &head).unwrap();
+        verificar(ChangesError::InProgress);
+        std::fs::remove_file(git.join("CHERRY_PICK_HEAD")).unwrap();
+        std::fs::create_dir(git.join("rebase-merge")).unwrap();
+        verificar(ChangesError::InProgress);
+        std::fs::remove_dir(git.join("rebase-merge")).unwrap();
+        // HEAD suelto.
+        g(&r, &["checkout", "-q", "--detach"]);
+        verificar(ChangesError::Detached);
+    }
+
+    #[test]
+    fn aplicar_con_la_rama_de_la_tarea_en_la_raiz_da_branch() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        g(&wt, &["checkout", "-q", "--detach"]);
+        g(&r, &["checkout", "-q", "worktree-tarea"]);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Branch));
+        assert!(wt.exists());
+    }
+
+    #[test]
+    fn aplicar_una_rama_sin_commits_es_empty() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Empty));
+        assert_eq!(antes, raiz(&r));
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_con_conflicto_lo_aborta_y_la_raiz_queda_igual() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "mod.txt", b"de la tarea\n");
+        put(&wt, "otro.txt", b"o\n");
+        commit_all(&wt, "tarea");
+        put(&r, "mod.txt", b"de la raiz\n");
+        commit_all(&r, "raiz");
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Conflict));
+        assert_eq!(antes, raiz(&r));
+        assert_eq!(leer(&r.join("mod.txt")), "de la raiz\n");
+        assert!(!r.join("otro.txt").exists());
+        assert!(!r.join(".git/MERGE_HEAD").exists());
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+        assert_eq!(leer(&wt.join("mod.txt")), "de la tarea\n");
+    }
+
+    #[test]
+    fn aplicar_con_la_tarea_viva_es_busy() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        let hooks = t.path().join("h");
+        let viva = |d: &Path| same_path(d, &wt);
+        let res = apply_task(&viva, &hooks, r.to_str().unwrap(), "tarea");
+        assert_eq!(res, Err(ChangesError::Busy));
+        assert!(!r.join("nuevo.txt").exists() && wt.exists());
+    }
+
+    #[test]
+    fn aplicar_slug_invalido_o_worktree_inexistente() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        identidad(&r);
+        let hooks = t.path().join("h");
+        let p = r.to_str().unwrap();
+        assert_eq!(
+            apply_task(&nadie, &hooks, p, "../x"),
+            Err(ChangesError::Slug)
+        );
+        assert_eq!(
+            apply_task(&nadie, &hooks, p, "otra"),
+            Err(ChangesError::NoWorktree)
+        );
+    }
+
+    #[test]
+    fn aplicar_no_ejecuta_los_hooks_del_repo() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        let (marca, marca_ctl) = (t.path().join("marca"), t.path().join("marca-control"));
+        let hook = |m: &Path| {
+            format!(
+                "#!/bin/sh\necho x > '{}'\n",
+                m.to_string_lossy().replace('\\', "/")
+            )
+        };
+        let dir = r.join(".git").join("hooks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let nombres = ["reference-transaction", "post-merge", "pre-merge-commit"];
+        for n in nombres {
+            std::fs::write(dir.join(n), hook(&marca_ctl)).unwrap();
+        }
+        g(&r, &["branch", "control"]); // sin aislar, git SÍ ejecuta el hook
+        assert!(
+            marca_ctl.exists(),
+            "el hook de control no corrió: test vacío"
+        );
+        for n in nombres {
+            std::fs::write(dir.join(n), hook(&marca)).unwrap();
+        }
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: true }));
+        assert!(!marca.exists(), "se ejecutó un hook del repo");
+        assert_eq!(padres(&r), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn aplicar_si_la_limpieza_falla_el_merge_ya_esta_hecho() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        put(&wt, "sub/abierto.txt", b"a\n");
+        commit_all(&wt, "trabajo");
+        let abierto = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(wt.join("sub/abierto.txt"))
+            .unwrap();
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: false }));
+        assert_eq!(padres(&r), 2);
+        assert_eq!(leer(&r.join("nuevo.txt")), "n\n");
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+        drop(abierto);
+        desc(&t, &r, "tarea").unwrap(); // después se puede descartar
         assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
     }
 

@@ -437,8 +437,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
-- Estado: partida en cuatro (T4.3a y T4.3b hechas).
-- Partida en cuatro:
+- Estado: partida en cinco (T4.3a y T4.3b hechas).
+- Partida en cinco:
 
 #### T4.3a Rechazar un archivo (Rust)
 - Archivos: `src-tauri/src/git/actions.rs` (nuevo), `Busy` en `ChangesError`, `valid_rel` a `pub(super)`, `Hooks::worktree_busy` en `hooks/mod.rs` y registro en `lib.rs`.
@@ -460,8 +460,17 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Notas: se probó que git 2.48.1 en Windows acepta `worktree remove` sin `--force` con la carpeta ausente, también tras `unlock` de una entrada bloqueada.
 - Riesgo aceptado: carrera microscópica entre `check_location` y `remove_dir_all` (un enlace puesto en medio); requiere un proceso local que ya podría borrar por su cuenta, y la tarea no está viva.
 
-#### T4.3c Aplicar a main (Rust)
-- Detalle: "Aplicar a main" = merge de la rama del worktree con confirmación. Mismas reglas de `busy`, hooks y rutas; cuidado con las junctions internas del worktree (ver T4.3b).
+#### T4.3c1 Aplicar a la rama actual una tarea con commits (Rust)
+- Archivos: `src-tauri/src/git/actions.rs` (`changes_apply(path, slug)` -> `{cleaned}`; `inspect` y `teardown` compartidos con `changes_discard`), kinds nuevos en `ChangesError` (`changes.rs`), registro en `lib.rs`.
+- Detalle: errores con `kind`: `project|slug|no_worktree|busy|branch|detached|in_progress|dirty|uncommitted|empty|conflict|git_error|git_missing`. Sin tocar nada si falla una validación: `inspect` (proyecto, slug, ubicación, `busy`, rama exacta `worktree-<slug>`), raíz en una rama (si no, `detached`; si es la de la tarea, `branch`), sin MERGE_HEAD/CHERRY_PICK_HEAD/REVERT_HEAD/`rebase-merge`/`rebase-apply` (`rev-parse --git-path`, `in_progress`), sin cambios en archivos con seguimiento (`status --porcelain -z --untracked-files=no`, `dirty`; lo sin seguimiento no cuenta porque `.claude/worktrees/` aparece así), worktree sin cambios sin commitear (`uncommitted`, temporal hasta T4.3c2) y con commits respecto de la base (`empty`). Merge `--no-ff --no-edit -m "Merge worktree-<slug> (tarea Orquesta)"` con hooks aislados y sin editor; si falla con MERGE_HEAD, `merge --abort` y `conflict`. Después `teardown` con `branch -d` (solo si está mergeada); si la limpieza falla no es un error: `cleaned: false` y se puede descartar después.
+- Estado: hecha (pendiente de auditoría).
+- Notas:
+  - Además de los filtros smudge/process, `merge` y `commit` ejecutan programas configurados en git (merge drivers vía `.gitattributes` + `merge.<x>.driver`, y `gpg.program` si `commit.gpgsign`). El agente puede plantarlos en `.git/config`, que es compartido. Todo va a la misma decisión pendiente de Danilo sobre "programas configurados en git".
+  - Hallazgo: con git 2.48.1 en Windows, `git add -A` sigue una junction de adentro del worktree y mete el contenido de afuera en el índice (comprobado). Por eso T4.3c2 no usa `add -A` a ciegas.
+
+#### T4.3c2 Commit automático del worktree al aplicar (Rust)
+- Detalle: si el worktree tiene cambios (incluidos archivos sin seguimiento) se commitean antes del merge y reemplaza el `uncommitted` de T4.3c1. Se commitea exactamente la lista que Danilo revisó: las rutas de `gather` (sin tope). Antes, se verifica que ninguna ruta de la lista atraviese un reparse point (`symlink_metadata` por componente desde la raíz del worktree); si alguna lo hace, kind `links` sin tocar nada (no se excluye en silencio: un archivo fuera del commit lo borraría la limpieza posterior). Las junctions ignoradas (node_modules) no aparecen en `gather`. Staging explícito `git add -A --literal-pathspecs --pathspec-from-file=- --pathspec-file-nul` por stdin con esas rutas (entran también los borrados); cinturón: `diff --cached --name-only -z <HEAD>` tiene que coincidir exactamente con la lista, si no `git reset -q` (solo el índice del worktree) y `links` o `git_error`. El commit va sin `-a` ni pathspec, con hooks aislados y la identidad de la config del usuario (sin identidad: `git_error`).
+- Con `links`, Danilo tiene que quitar el enlace a mano o descartar la tarea; `changes_reject` tampoco puede rechazar archivos bajo un enlace (lo frena `safe_path`), y es correcto. Los commits que el agente haya hecho él mismo en la rama podrían incluir contenido de afuera: Danilo lo ve en la lista de cambios antes de aplicar.
 - Estado: pendiente
 
 #### T4.3d Barra de decisión (pantalla)

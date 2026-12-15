@@ -52,6 +52,18 @@ pub enum ChangesError {
     Slug,
     /// Ruta de archivo que no es una de las cambiadas (o mal formada).
     File,
+    /// La raíz está en HEAD suelto (sin rama donde aplicar).
+    Detached,
+    /// La raíz tiene un merge, cherry-pick, revert o rebase sin terminar.
+    InProgress,
+    /// La raíz tiene cambios en archivos con seguimiento.
+    Dirty,
+    /// El worktree tiene cambios sin commitear (temporal: T4.3c2 los commitea).
+    Uncommitted,
+    /// La rama de la tarea no tiene commits respecto de la base.
+    Empty,
+    /// El merge tuvo conflictos y se abortó.
+    Conflict,
     /// La rama del worktree no es exactamente `worktree-<slug>` (o está en HEAD suelto).
     Branch,
     /// La tarea sigue viva (su `claude` no cerró): las acciones esperan a que termine.
