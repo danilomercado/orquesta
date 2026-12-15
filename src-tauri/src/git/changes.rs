@@ -1,0 +1,671 @@
+//! Cambios de un worktree de tarea respecto de su base. Solo lectura: nada de
+//! acá escribe en el repo ni en el worktree. Sin contenido de archivos en logs ni
+//! en errores.
+
+use crate::agents::command::is_valid_slug;
+use crate::projects::{self, ProjectError, canonical, git_command, run, same_path};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+/// Tope de archivos que se devuelven al front.
+const MAX_FILES: usize = 2000;
+/// Un archivo sin seguimiento más grande que esto no se cuenta (`additions: null`).
+const MAX_TEXT: u64 = 1024 * 1024;
+/// Bytes que se miran buscando un NUL para decidir si es binario.
+const SNIFF: usize = 8192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// Un archivo cambiado: `path` relativo al worktree, con `/`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub status: Status,
+    pub additions: Option<u32>,
+    pub deletions: Option<u32>,
+    pub binary: bool,
+}
+
+/// Respuesta de `changes_list`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Changes {
+    pub base: String,
+    pub files: Vec<ChangedFile>,
+    pub truncated: bool,
+}
+
+/// Por qué no se pudo listar. Códigos fijos: el mensaje de git nunca sale.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChangesError {
+    Project { error: ProjectError },
+    Slug,
+    NoWorktree,
+    GitError,
+    GitMissing,
+}
+
+impl From<ProjectError> for ChangesError {
+    fn from(error: ProjectError) -> Self {
+        match error {
+            ProjectError::GitMissing => ChangesError::GitMissing,
+            ProjectError::GitError { .. } => ChangesError::GitError,
+            error => ChangesError::Project { error },
+        }
+    }
+}
+
+/// Corre git (siempre por `git_command`) y devuelve la salida cruda si salió bien.
+/// `--no-optional-locks`: ni siquiera el refresco opcional del índice.
+fn git_out(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ChangesError> {
+    // `GIT_NO_LAZY_FETCH`: un clon parcial no baja blobs por la red.
+    let out = run(git_command(dir)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("--no-optional-locks")
+        .args(args))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(ChangesError::GitError)
+    }
+}
+
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Busca en `worktree list --porcelain -z` la entrada cuya ruta canónica es
+/// `expected` y devuelve su HEAD. Con `-z` cada campo termina en NUL y cada
+/// registro en un campo vacío; las rutas salen sin comillas.
+fn worktree_head(root: &Path, expected: &Path) -> Result<String, ChangesError> {
+    let out = git_out(root, &["worktree", "list", "--porcelain", "-z"])?;
+    find_worktree(&out, expected).ok_or(ChangesError::NoWorktree)
+}
+
+/// Esas rutas salen de `.git/worktrees/<id>/gitdir`, que otro proceso local puede
+/// editar: antes de tocar el disco se exige forma de ruta de disco (una UNC
+/// abriría SMB/NTLM) y que el último componente sea el del worktree buscado.
+fn find_worktree(out: &[u8], expected: &Path) -> Option<String> {
+    let name = expected.file_name()?.to_str()?;
+    let (mut path, mut head): (Option<PathBuf>, Option<String>) = (None, None);
+    let mut found = None;
+    let mut check = |p: Option<PathBuf>, h: Option<String>| {
+        if let (Some(p), Some(h)) = (p, h)
+            && is_sha(&h)
+            && projects::check_shape(&p).is_ok()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            && canonical(&p).is_ok_and(|c| same_path(&c, expected))
+        {
+            found = Some(h);
+        }
+    };
+    for field in out.split(|b| *b == 0) {
+        if field.is_empty() {
+            check(path.take(), head.take());
+        } else if let Some(p) = field.strip_prefix(b"worktree ") {
+            // Ruta no UTF-8: la entrada se ignora.
+            path = std::str::from_utf8(p).ok().map(PathBuf::from);
+        } else if let Some(h) = field.strip_prefix(b"HEAD ") {
+            head = std::str::from_utf8(h).ok().map(str::to_string);
+        }
+    }
+    check(path, head);
+    found
+}
+
+/// Campos separados por NUL, SIN filtrar (si no, los pares se desfasan). Se saca
+/// solo el vacío final que deja el último NUL.
+fn fields(out: &[u8]) -> Vec<&[u8]> {
+    let mut v: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    if v.last().is_some_and(|f| f.is_empty()) {
+        v.pop();
+    }
+    v
+}
+
+fn utf8(b: &[u8]) -> Option<&str> {
+    std::str::from_utf8(b).ok().filter(|s| !s.is_empty())
+}
+
+type Stat = (Option<u32>, Option<u32>, bool);
+
+/// `numstat -z --no-renames`: `<altas>\t<bajas>\t<ruta>`; `-` en binarios. Cada
+/// campo se basta solo: uno inválido se descarta sin afectar a los demás.
+fn parse_numstat(out: &[u8]) -> BTreeMap<String, Stat> {
+    let mut map = BTreeMap::new();
+    for t in fields(out).into_iter().filter_map(utf8) {
+        let mut it = t.splitn(3, '\t');
+        if let (Some(a), Some(d), Some(p)) = (it.next(), it.next(), it.next())
+            && !p.is_empty()
+        {
+            map.insert(p.to_string(), (a.parse().ok(), d.parse().ok(), a == "-"));
+        }
+    }
+    map
+}
+
+/// `name-status -z --no-renames`: pares `<letra>`, `<ruta>`. Se recorre de a
+/// pares sobre los campos crudos; si cualquiera de los dos no es texto válido o
+/// está vacío, se descarta el par entero y el siguiente sigue alineado.
+fn parse_name_status(out: &[u8]) -> Vec<(String, Status)> {
+    let mut v = Vec::new();
+    for pair in fields(out).as_chunks::<2>().0 {
+        let (Some(st), Some(p)) = (utf8(pair[0]), utf8(pair[1])) else {
+            continue;
+        };
+        let status = match st.chars().next() {
+            Some('A') => Status::Added,
+            Some('D') => Status::Deleted,
+            _ => Status::Modified,
+        };
+        v.push((p.to_string(), status));
+    }
+    v
+}
+
+/// Líneas y binario de un archivo sin seguimiento. Solo archivos comunes (un
+/// enlace no se sigue). `(None, true)` si hay un NUL en los primeros 8 KB;
+/// `(None, false)` si pesa más de 1 MB o no se pudo leer.
+fn count_untracked(worktree: &Path, rel: &str) -> (Option<u32>, bool) {
+    if !Path::new(rel)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return (None, false);
+    }
+    let full = worktree.join(rel);
+    let Ok(meta) = std::fs::symlink_metadata(&full) else {
+        return (None, false);
+    };
+    if !meta.is_file() {
+        return (None, false);
+    }
+    let Ok(file) = std::fs::File::open(&full) else {
+        return (None, false);
+    };
+    let mut buf = Vec::new();
+    if file.take(MAX_TEXT + 1).read_to_end(&mut buf).is_err() {
+        return (None, false);
+    }
+    if buf[..buf.len().min(SNIFF)].contains(&0) {
+        return (None, true);
+    }
+    if buf.len() as u64 > MAX_TEXT {
+        return (None, false);
+    }
+    let nl = buf.iter().filter(|b| **b == b'\n').count();
+    let extra = usize::from(buf.last().is_some_and(|b| *b != b'\n'));
+    (u32::try_from(nl + extra).ok(), false)
+}
+
+/// Lógica del comando, con el tope como parámetro para poder probarlo.
+fn list_changes(path: &str, slug: &str, max: usize) -> Result<Changes, ChangesError> {
+    let project = projects::validate(path)?;
+    if !is_valid_slug(slug) {
+        return Err(ChangesError::Slug);
+    }
+    let root = PathBuf::from(&project.path);
+    let worktrees = root.join(".claude").join("worktrees");
+    let expected = canonical(&worktrees.join(slug)).map_err(|_| ChangesError::NoWorktree)?;
+    // Literalmente debajo de `<raíz>\.claude\worktrees` (la raíz ya es canónica):
+    // una junction en `.claude` o `worktrees` hace que el canónico caiga afuera.
+    if !expected.parent().is_some_and(|p| same_path(p, &worktrees)) {
+        return Err(ChangesError::NoWorktree);
+    }
+    let wt_head = worktree_head(&root, &expected)?;
+    let base_out = git_out(&root, &["merge-base", "HEAD", &wt_head])?;
+    let base = String::from_utf8_lossy(&base_out).trim().to_string();
+    if !is_sha(&base) {
+        return Err(ChangesError::GitError);
+    }
+
+    let diff = |mode: &'static str| {
+        git_out(
+            &expected,
+            &[
+                "diff",
+                mode,
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                &base,
+                "--",
+            ],
+        )
+    };
+    let stats = parse_numstat(&diff("--numstat")?);
+    let named = parse_name_status(&diff("--name-status")?);
+    let others = git_out(
+        &expected,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+
+    // El `bool` marca los archivos sin seguimiento (hay que mirar el disco).
+    let mut all: BTreeMap<String, (ChangedFile, bool)> = BTreeMap::new();
+    for (p, status) in named {
+        let (additions, deletions, binary) = stats.get(&p).copied().unwrap_or((None, None, false));
+        let file = ChangedFile {
+            path: p.clone(),
+            status,
+            additions,
+            deletions,
+            binary,
+        };
+        all.insert(p, (file, false));
+    }
+    // Un repo anidado sin seguimiento sale como `sub/`: no es un archivo.
+    for p in fields(&others).into_iter().filter_map(utf8) {
+        if p.ends_with('/') {
+            continue;
+        }
+        let file = ChangedFile {
+            path: p.to_string(),
+            status: Status::Added,
+            additions: None,
+            deletions: None,
+            binary: false,
+        };
+        all.entry(p.to_string()).or_insert((file, true));
+    }
+
+    let truncated = all.len() > max;
+    let files = all
+        .into_values()
+        .take(max)
+        .map(|(mut f, untracked)| {
+            if untracked {
+                (f.additions, f.binary) = count_untracked(&expected, &f.path);
+                f.deletions = f.additions.map(|_| 0);
+            }
+            f
+        })
+        .collect();
+    Ok(Changes {
+        base,
+        files,
+        truncated,
+    })
+}
+
+/// Cambios del worktree `.claude/worktrees/<slug>` del proyecto `path`.
+#[tauri::command]
+pub async fn changes_list(path: String, slug: String) -> Result<Changes, ChangesError> {
+    tauri::async_runtime::spawn_blocking(move || list_changes(&path, &slug, MAX_FILES))
+        .await
+        .map_err(|_| ChangesError::GitError)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::testutil::TempDir;
+    use serde_json::json;
+
+    fn g(dir: &Path, args: &[&str]) {
+        let out = git_command(dir)
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} falló");
+    }
+
+    fn put(dir: &Path, rel: &str, bytes: &[u8]) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn commit_all(dir: &Path, msg: &str) {
+        g(dir, &["add", "-A"]);
+        g(dir, &["commit", "-q", "-m", msg]);
+    }
+
+    /// Repo con archivos base commiteados y un worktree `tarea`.
+    fn setup(t: &TempDir) -> (PathBuf, PathBuf) {
+        let r = t.path().join("repo");
+        std::fs::create_dir_all(&r).unwrap();
+        g(&r, &["init", "-q"]);
+        put(&r, "a.txt", b"uno\ndos\n");
+        put(&r, "borrar.txt", b"x\ny\n");
+        put(&r, "mod.txt", b"1\n2\n3\n");
+        commit_all(&r, "base");
+        g(
+            &r,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                ".claude/worktrees/tarea",
+                "-b",
+                "worktree-tarea",
+            ],
+        );
+        let wt = r.join(".claude").join("worktrees").join("tarea");
+        (r, wt)
+    }
+
+    fn list(r: &Path, slug: &str) -> Result<Changes, ChangesError> {
+        list_changes(r.to_str().unwrap(), slug, MAX_FILES)
+    }
+
+    fn file<'a>(c: &'a Changes, p: &str) -> &'a ChangedFile {
+        c.files.iter().find(|f| f.path == p).expect(p)
+    }
+
+    #[test]
+    fn sin_cambios_lista_vacia() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        let c = list(&r, "tarea").unwrap();
+        assert!(c.files.is_empty() && !c.truncated);
+        assert!(is_sha(&c.base));
+    }
+
+    #[test]
+    fn nuevo_commiteado_modificado_y_borrado() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "src/nuevo.ts", b"a\nb\nc\n");
+        commit_all(&wt, "nuevo");
+        put(&wt, "mod.txt", b"1\nDOS\n3\n4\n"); // sin commitear
+        std::fs::remove_file(wt.join("borrar.txt")).unwrap();
+        let c = list(&r, "tarea").unwrap();
+        let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["borrar.txt", "mod.txt", "src/nuevo.ts"]);
+        let n = file(&c, "src/nuevo.ts");
+        assert_eq!(
+            (n.status, n.additions, n.deletions),
+            (Status::Added, Some(3), Some(0))
+        );
+        let m = file(&c, "mod.txt");
+        assert_eq!(
+            (m.status, m.additions, m.deletions),
+            (Status::Modified, Some(2), Some(1))
+        );
+        let b = file(&c, "borrar.txt");
+        assert_eq!(
+            (b.status, b.additions, b.deletions),
+            (Status::Deleted, Some(0), Some(2))
+        );
+    }
+
+    #[test]
+    fn sin_seguimiento_texto_y_binario() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "suelto.txt", b"a\nb");
+        put(&wt, "vacio.txt", b"");
+        put(&wt, "img.bin", b"ab\0cd");
+        let c = list(&r, "tarea").unwrap();
+        let s = file(&c, "suelto.txt");
+        assert_eq!(
+            (s.status, s.additions, s.binary),
+            (Status::Added, Some(2), false)
+        );
+        assert_eq!(file(&c, "vacio.txt").additions, Some(0));
+        let b = file(&c, "img.bin");
+        assert_eq!((b.additions, b.deletions, b.binary), (None, None, true));
+    }
+
+    #[test]
+    fn sin_seguimiento_grande_no_se_cuenta() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "grande.txt", &vec![b'a'; MAX_TEXT as usize + 10]);
+        let f = list(&r, "tarea").unwrap().files.remove(0);
+        assert_eq!((f.additions, f.binary), (None, false));
+    }
+
+    #[test]
+    fn binario_commiteado_usa_numstat() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "img.png", b"\x89PNG\0\0\0");
+        commit_all(&wt, "bin");
+        let c = list(&r, "tarea").unwrap();
+        let f = file(&c, "img.png");
+        assert_eq!((f.additions, f.deletions, f.binary), (None, None, true));
+    }
+
+    #[test]
+    fn ruta_con_espacio_y_tilde() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "mi carpeta/año (x) 'y'.txt", b"hola\n");
+        commit_all(&wt, "raro");
+        put(&wt, "otra carpeta/ñandú.txt", b"x\n");
+        let c = list(&r, "tarea").unwrap();
+        assert_eq!(file(&c, "mi carpeta/año (x) 'y'.txt").additions, Some(1));
+        assert_eq!(file(&c, "otra carpeta/ñandú.txt").status, Status::Added);
+    }
+
+    #[test]
+    fn la_base_es_el_merge_base_no_el_head_de_main() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let base = String::from_utf8(git_out(&r, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        put(&wt, "wt.txt", b"w\n");
+        commit_all(&wt, "wt");
+        put(&r, "main.txt", b"m\n");
+        commit_all(&r, "main avanzó");
+        let c = list(&r, "tarea").unwrap();
+        assert_eq!(c.base, base.trim());
+        let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["wt.txt"]);
+    }
+
+    #[test]
+    fn slug_invalido() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        for s in ["..\\x", "con", "", "../x", "A"] {
+            assert_eq!(list(&r, s), Err(ChangesError::Slug), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn slug_valido_sin_worktree() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        assert_eq!(list(&r, "otra"), Err(ChangesError::NoWorktree));
+    }
+
+    #[test]
+    fn carpeta_que_no_es_un_worktree_registrado() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        put(&r, ".claude/worktrees/falsa/x.txt", b"x");
+        assert_eq!(list(&r, "falsa"), Err(ChangesError::NoWorktree));
+    }
+
+    #[test]
+    fn proyecto_invalido() {
+        let t = TempDir::new();
+        let c = list_changes(t.path().to_str().unwrap(), "tarea", MAX_FILES);
+        assert!(matches!(c, Err(ChangesError::Project { .. })));
+        assert!(matches!(
+            list_changes("relativa", "tarea", MAX_FILES),
+            Err(ChangesError::Project {
+                error: ProjectError::Unsupported
+            })
+        ));
+    }
+
+    #[test]
+    fn tope_de_archivos() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        for i in 0..5 {
+            put(&wt, &format!("f{i}.txt"), b"x\n");
+        }
+        let c = list_changes(r.to_str().unwrap(), "tarea", 3).unwrap();
+        assert_eq!(c.files.len(), 3);
+        assert!(c.truncated);
+        let c = list_changes(r.to_str().unwrap(), "tarea", 5).unwrap();
+        assert!(!c.truncated && c.files.len() == 5);
+    }
+
+    #[test]
+    fn json_exacto() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "n.txt", b"a\n");
+        let c = list(&r, "tarea").unwrap();
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "base": c.base,
+                "files": [{"path": "n.txt", "status": "added", "additions": 1,
+                           "deletions": 0, "binary": false}],
+                "truncated": false
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ChangesError::NoWorktree).unwrap(),
+            json!({"kind": "no_worktree"})
+        );
+        assert_eq!(
+            serde_json::to_value(ChangesError::Project {
+                error: ProjectError::NotFound
+            })
+            .unwrap(),
+            json!({"kind": "project", "error": {"kind": "not_found"}})
+        );
+    }
+
+    #[test]
+    fn no_escribe_en_el_repo() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "n.txt", b"a\n");
+        // El índice del worktree se mide ANTES de correr `git status`, que sí lo
+        // puede reescribir.
+        let dir = git_out(&wt, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        let index = PathBuf::from(String::from_utf8(dir).unwrap().trim()).join("index");
+        let snap = || {
+            (
+                std::fs::metadata(&index).unwrap().modified().unwrap(),
+                std::fs::read(&index).unwrap(),
+            )
+        };
+        let (m0, c0) = snap();
+        list(&r, "tarea").unwrap();
+        assert!(snap() == (m0, c0), "el índice cambió");
+        let st = |d: &Path| String::from_utf8(git_out(d, &["status", "--porcelain"]).unwrap());
+        let antes = st(&wt).unwrap();
+        list(&r, "tarea").unwrap();
+        assert_eq!(antes, st(&wt).unwrap());
+    }
+
+    #[test]
+    fn renombrar_da_borrado_mas_agregado() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(&wt, &["mv", "a.txt", "b.txt"]);
+        let c = list(&r, "tarea").unwrap();
+        assert_eq!(file(&c, "a.txt").status, Status::Deleted);
+        assert_eq!(file(&c, "b.txt").status, Status::Added);
+        assert_eq!(c.files.len(), 2);
+    }
+
+    #[test]
+    fn repo_anidado_sin_seguimiento_se_ignora() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let sub = wt.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        g(&sub, &["init", "-q"]);
+        put(&sub, "x.txt", b"x\n");
+        g(&sub, &["add", "x.txt"]);
+        g(&sub, &["commit", "-q", "-m", "x"]);
+        put(&wt, "real.txt", b"r\n");
+        let c = list(&r, "tarea").unwrap();
+        let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["real.txt"]);
+    }
+
+    #[test]
+    fn junction_en_claude_no_vale() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        let fuera = t.path().join("fuera");
+        std::fs::create_dir_all(&fuera).unwrap();
+        std::fs::rename(r.join(".claude"), fuera.join(".claude")).unwrap();
+        let st = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(r.join(".claude"))
+            .arg(fuera.join(".claude"))
+            .output();
+        if !st.is_ok_and(|o| o.status.success()) {
+            eprintln!("no se pudo crear la junction: test omitido");
+            return;
+        }
+        assert_eq!(list(&r, "tarea"), Err(ChangesError::NoWorktree));
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn entry(path: &str) -> Vec<u8> {
+        format!("worktree {path}\0HEAD {SHA}\0branch refs/heads/x\0\0").into_bytes()
+    }
+
+    #[test]
+    fn name_status_malformado_no_se_desfasa() {
+        assert_eq!(
+            parse_name_status(b"M\0\xff\0A\0foo\0"),
+            [("foo".to_string(), Status::Added)]
+        );
+        assert_eq!(
+            parse_name_status(b"\0x\0D\0bar\0M\0"),
+            [("bar".to_string(), Status::Deleted)]
+        );
+        assert!(parse_name_status(b"").is_empty());
+    }
+
+    #[test]
+    fn numstat_malformado_no_se_desfasa() {
+        let m = parse_numstat(b"1\t2\t\xff\0\0basura\x003\t4\tok.txt\0-\t-\tb.bin\x001\t1\t\0");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["ok.txt"], (Some(3), Some(4), false));
+        assert_eq!(m["b.bin"], (None, None, true));
+    }
+
+    #[test]
+    fn worktree_list_malformado_y_unc() {
+        let t = TempDir::new();
+        let exp = t.path().join("tarea");
+        std::fs::create_dir_all(&exp).unwrap();
+        let unc = r"\\host-que-no-existe\share\tarea";
+        assert!(projects::check_shape(Path::new(unc)).is_err());
+        let mut out = entry(unc);
+        out.extend_from_slice(b"worktree \xff\xfe\0HEAD ");
+        out.extend_from_slice(SHA.as_bytes());
+        out.extend_from_slice(b"\0\0");
+        out.extend(entry("otra/carpeta/x"));
+        assert_eq!(find_worktree(&out, &exp), None);
+        out.extend(entry(&exp.to_string_lossy().replace('\\', "/")));
+        assert_eq!(find_worktree(&out, &exp).as_deref(), Some(SHA));
+    }
+}

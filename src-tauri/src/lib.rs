@@ -1,6 +1,7 @@
 use tauri::{Emitter, Manager};
 
 mod agents;
+mod git;
 mod hooks;
 mod projects;
 mod pty;
@@ -61,7 +62,8 @@ pub fn run() {
             projects::team::team_get,
             projects::team::team_save,
             projects::init::project_init,
-            projects::pick::project_pick
+            projects::pick::project_pick,
+            git::changes::changes_list
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

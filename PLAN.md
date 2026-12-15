@@ -373,6 +373,24 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: `git diff --numstat <base>...HEAD` más los no commiteados; versión base con `git show <base>:<ruta>`.
 - Seguridad: ruta validada dentro del worktree.
 - Tests: en un repo temporal: archivo nuevo, modificado, borrado; ruta con `..` rechazada.
+- Estado: partida en dos (T4.1a hecha, T4.1b pendiente).
+- Partida en dos:
+
+#### T4.1a Listar los cambios del worktree (Rust)
+- Archivos: `src-tauri/src/git/mod.rs`, `src-tauri/src/git/changes.rs`, registro en `lib.rs` (y `projects::{git_command, run, git, canonical, same_path, check_shape}` pasan a `pub(crate)`, sin cambiar su comportamiento).
+- Detalle: comando `changes_list(path, slug)`. Re-valida el proyecto y el slug, verifica el worktree `<raíz>/.claude/worktrees/<slug>` contra `git worktree list --porcelain -z`, calcula la base (`merge-base` del HEAD del repo y el del worktree) y devuelve `{base, files[{path,status,additions,deletions,binary}], truncated}` (tope de 2000). Cambios = `diff --numstat` y `--name-status` contra la base (commiteado y no commiteado) más `ls-files --others` (sin seguimiento: líneas si es texto y pesa hasta 1 MB, binario si hay NUL en los primeros 8 KB). Errores con `kind`: `project`, `slug`, `no_worktree`, `git_error`, `git_missing`.
+- Estado: hecha, auditada (cambios pedidos y aplicados por amend: parsers de `-z` sin desfase, rutas de `worktree list` filtradas con `check_shape` y por nombre antes de canonicalizar, junction en `.claude` rechazada, repos anidados ignorados, `GIT_NO_LAZY_FETCH=1`). Re-auditoría: aprobada con anotaciones.
+- Anotaciones de la auditoría (pendientes):
+  - Media (decisión de Danilo pendiente): `git diff <base>` contra el árbol de trabajo ejecuta los filtros `clean`/`process` definidos en la config del repo (git-lfs, git-crypt). Para que sea un programa arbitrario hace falta escribir `.git/config`, y Claude Code igual corre `git status` ahí. Mitigación posible: `--attr-source=<árbol vacío>` (git 2.40 o más) con `-c core.attributesFile=NUL`.
+  - Baja: carreras entre verificar y usar (el worktree o una carpeta intermedia de un archivo sin seguimiento cambiados por una junction después de verificar). Solo se filtra una lista de rutas o un conteo de líneas, y solo al front local.
+  - Baja: los tests leen la config global real de git del usuario.
+  - Baja: tamaño, 4 archivos (dos son de 1 o 2 líneas).
+  - Baja: `no_escribe_en_el_repo` no detecta si se quita `--no-optional-locks`, porque diff-index no refresca el índice igual.
+  - Baja: `junction_en_claude_no_vale` pasa en verde si no se puede crear la junction.
+
+#### T4.1b Las dos versiones de un archivo (Rust)
+- Archivos: `src-tauri/src/git/changes.rs` (o `versions.rs`).
+- Detalle: versión base con `git show <base>:<ruta>` y versión actual del worktree, con la ruta validada dentro del worktree (`..` rechazada, canonicalizada).
 - Estado: pendiente
 
 ### T4.2 Lista de archivos y diff Monaco
