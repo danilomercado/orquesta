@@ -115,6 +115,16 @@ impl From<OpenError> for TaskError {
 #[derive(Default)]
 pub struct SlugRegistry(Mutex<HashMap<String, HashSet<String>>>);
 
+impl SlugRegistry {
+    /// ¿Entregó `task_start` este slug para este proyecto en esta ejecución de la app?
+    pub fn has(&self, root: &Path, slug: &str) -> bool {
+        let reg = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        root.to_str()
+            .and_then(|r| reg.get(&r.to_lowercase()))
+            .is_some_and(|s| s.contains(slug))
+    }
+}
+
 impl From<ProjectError> for TaskError {
     fn from(error: ProjectError) -> Self {
         TaskError::Project { error }

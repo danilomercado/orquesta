@@ -52,6 +52,8 @@ pub enum ChangesError {
     Slug,
     /// Ruta de archivo que no es una de las cambiadas (o mal formada).
     File,
+    /// La rama del worktree no es exactamente `worktree-<slug>` (o está en HEAD suelto).
+    Branch,
     /// La tarea sigue viva (su `claude` no cerró): las acciones esperan a que termine.
     Busy,
     NoWorktree,
@@ -219,11 +221,26 @@ pub(super) struct Located {
     /// Ruta canónica del worktree.
     pub worktree: PathBuf,
     pub base: String,
+    /// Raíz canónica del proyecto.
+    pub root: PathBuf,
 }
 
 /// Re-valida proyecto, slug y worktree, y calcula la base. Lo comparten
 /// `changes_list` y `changes_file`: las mismas validaciones para los dos.
 pub(super) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
+    let (mut loc, wt_head) = locate_dir(path, slug)?;
+    let base_out = git_out(&loc.root, &["merge-base", "HEAD", &wt_head])?;
+    let base = String::from_utf8_lossy(&base_out).trim().to_string();
+    if !is_sha(&base) {
+        return Err(ChangesError::GitError);
+    }
+    loc.base = base;
+    Ok(loc)
+}
+
+/// Lo mismo sin calcular la base (`base` queda vacía), y con el HEAD del worktree:
+/// descartar no necesita un ancestro común (una rama huérfana no lo tiene).
+pub(super) fn locate_dir(path: &str, slug: &str) -> Result<(Located, String), ChangesError> {
     let project = projects::validate(path)?;
     if !is_valid_slug(slug) {
         return Err(ChangesError::Slug);
@@ -237,15 +254,12 @@ pub(super) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
         return Err(ChangesError::NoWorktree);
     }
     let wt_head = worktree_head(&root, &expected)?;
-    let base_out = git_out(&root, &["merge-base", "HEAD", &wt_head])?;
-    let base = String::from_utf8_lossy(&base_out).trim().to_string();
-    if !is_sha(&base) {
-        return Err(ChangesError::GitError);
-    }
-    Ok(Located {
+    let loc = Located {
         worktree: expected,
-        base,
-    })
+        base: String::new(),
+        root,
+    };
+    Ok((loc, wt_head))
 }
 
 /// Lógica del comando, con el tope como parámetro para poder probarlo.

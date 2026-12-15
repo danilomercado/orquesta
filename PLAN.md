@@ -437,8 +437,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
-- Estado: partida en tres (T4.3a hecha).
-- Partida en tres:
+- Estado: partida en cuatro (T4.3a y T4.3b hechas).
+- Partida en cuatro:
 
 #### T4.3a Rechazar un archivo (Rust)
 - Archivos: `src-tauri/src/git/actions.rs` (nuevo), `Busy` en `ChangesError`, `valid_rel` a `pub(super)`, `Hooks::worktree_busy` en `hooks/mod.rs` y registro en `lib.rs`.
@@ -446,18 +446,27 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - "Tarea viva": el registro de `Hooks` (task_id -> worktree) se llena en `task_start` y se vacía cuando la sesión del PTY termina (`TaskCleanup` en `on_end`); `worktree_busy` lo consulta. Sin servidor de hooks no hay tareas, así que no hay nada vivo.
 - Estado: hecha, auditada (arreglos por amend: test de comodines que prueba `--literal-pathspecs` en `rm` y en `restore`, test de enlace y submódulo en la base, `git_error` si falla el borrado tras sacar del índice (reintentar lo completa), `safe_path` exige que el ancestro sea carpeta).
 - Anotaciones de la auditoría (pendientes):
-  - Media (pendiente de decisión de Danilo, junto con los filtros de T4.1a): `restore` ejecuta los filtros smudge/process de la config (LFS, o un filtro plantado por el agente en `.git/config` más `.gitattributes`); igual que el checkout de `claude --worktree`. Va junto a la decisión pendiente sobre filtros de T4.1a. La alternativa es escribir el blob con `cat-file`, pero se pierde autocrlf.
-  - Baja (para T4.3c): casos de archivo contra carpeta que no se pueden rechazar (`sub` archivo sin seguimiento contra carpeta `sub/` en la base, `rm` sin `-r`; carpeta `x/` contra archivo `x`) y las carpetas vacías que quedan tras borrar.
+  - Media (pendiente de decisión de Danilo, junto con los filtros de T4.1a): `restore` ejecuta los filtros smudge/process de la config (LFS, o un filtro plantado por el agente en `.git/config` más `.gitattributes`); igual que el checkout de `claude --worktree`. La alternativa es escribir el blob con `cat-file`, pero se pierde autocrlf.
+  - Baja (para T4.3d): casos de archivo contra carpeta que no se pueden rechazar (`sub` archivo sin seguimiento contra carpeta `sub/` en la base, `rm` sin `-r`; carpeta `x/` contra archivo `x`) y las carpetas vacías que quedan tras borrar.
   - Baja: `worktree_busy` no ve un `claude` lanzado a mano desde una terminal cmd, ni procesos de fondo que dejó el agente. Para T4.4 y "continuar tarea", todo relanzamiento sobre el slug tiene que pasar por `set_worktree`.
   - Baja: tamaño, el commit toca 6 archivos (4 son de 1 o 2 líneas de registro).
 
-#### T4.3b Aplicar a main y descartar el worktree (Rust)
-- Detalle: "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación. Mismas reglas de `busy`, hooks y rutas.
+#### T4.3b Descartar el worktree y la rama de una tarea (Rust)
+- Archivos: `src-tauri/src/git/actions.rs` (`changes_discard(path, slug)`), `Branch` en `ChangesError` y `root` en `Located` (`changes.rs`), registro en `lib.rs`.
+- Detalle: errores con `kind`: `project|slug|no_worktree|busy|branch|git_error|git_missing`. Orden: `validate` + slug, ubicación (`locate_dir` (sin merge-base: una rama huérfana también se descarta) + `check_location`: `.claude`, `worktrees` y el worktree son carpetas reales y la ruta canónica es la esperada), `busy`, rama exactamente `worktree-<slug>` (la de la entrada de `worktree list --porcelain -z`; HEAD suelto u otra rama = `branch`; el worktree principal no puede tener esa rama), `worktree unlock` solo si la entrada dice `locked`, la carpeta se borra con `std::fs::remove_dir_all`, `git worktree remove` sin `--force` con la carpeta ya ausente (solo borra la entrada administrativa de la tarea; no `prune`, que limpia las de todos los worktrees; se verifica que ya no esté), `branch -D worktree-<slug>`. Hooks aislados con `core.hooksPath=<app_data>\empty-hooks`.
+- Por qué no `git worktree remove`: con git 2.48.1 en Windows `worktree remove --force` sigue las junctions de adentro del worktree y vacía el destino (se comprobó: una junction a una carpeta de afuera quedó sin sus archivos). `remove_dir_all` de Rust borra por handle sin seguir reparse points: la junction se quita como enlace. Importa para T4.3c: cualquier comando de git que borre o reescriba el worktree (`merge`, `checkout`, `clean`) puede seguir esas junctions.
+- Reintentos: si el borrado falla a mitad (archivo abierto) es `git_error` y reintentar lo completa; también si la carpeta ya no existe pero la entrada sigue, o si solo quedó la rama `worktree-<slug>` sin uso y el slug lo entregó `task_start` en esta ejecución (`SlugRegistry::has`; si no, `branch` y no se toca: puede ser una rama hecha a mano; después de reiniciar la app esa rama se limpia a mano). Sin carpeta, sin entrada y sin rama = `no_worktree`.
+- Estado: hecha, auditada (arreglos por amend: entradas UNC de `worktree list` no se canonicalizan, `worktree remove` sin `--force` en vez de `prune`, rama sobrante solo si el slug es de esta ejecución, `locate_dir` sin base, tests de bloqueado con carpeta borrada y de solo lectura). Re-auditoría pendiente.
+- Notas: se probó que git 2.48.1 en Windows acepta `worktree remove` sin `--force` con la carpeta ausente, también tras `unlock` de una entrada bloqueada.
+- Riesgo aceptado: carrera microscópica entre `check_location` y `remove_dir_all` (un enlace puesto en medio); requiere un proceso local que ya podría borrar por su cuenta, y la tarea no está viva.
+
+#### T4.3c Aplicar a main (Rust)
+- Detalle: "Aplicar a main" = merge de la rama del worktree con confirmación. Mismas reglas de `busy`, hooks y rutas; cuidado con las junctions internas del worktree (ver T4.3b).
 - Estado: pendiente
 
-#### T4.3c Barra de decisión (pantalla)
-- Archivos: `src/features/changes/DecisionBar.tsx`, `changesApi.ts` (cliente de `changes_reject`, `busy`), `App.tsx`.
-- Detalle: botones Rechazar (por archivo), Aplicar y Descartar con confirmación en la UI; mensaje fijo para `busy`.
+#### T4.3d Barra de decisión (pantalla)
+- Archivos: `src/features/changes/DecisionBar.tsx`, `changesApi.ts` (clientes de `changes_reject` y `changes_discard`, `busy`, `branch`), `App.tsx`.
+- Detalle: botones Rechazar (por archivo), Aplicar y Descartar con confirmación en la UI; mensajes fijos para `busy` y `branch`.
 - Estado: pendiente
 
 ### T4.4 Tareas en paralelo
