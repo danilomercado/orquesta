@@ -197,6 +197,7 @@ fn model_arg(m: Model) -> &'static str {
 pub fn build_args(
     member: &TeamMember,
     slug: &str,
+    settings: &Path,
     prompt: &str,
 ) -> Result<Vec<OsString>, CommandError> {
     if !is_valid_slug(slug) {
@@ -220,6 +221,8 @@ pub fn build_args(
         "default"
     };
     a.extend(["--permission-mode".into(), mode.into()]);
+    // Hooks de esta tarea (archivo temporal propio, no `.claude/` del proyecto).
+    a.extend(["--settings".into(), settings.as_os_str().to_owned()]);
     if !member.role.is_empty() {
         a.extend([
             "--append-system-prompt".into(),
@@ -251,6 +254,10 @@ mod tests {
         a.iter().map(|s| s.to_string_lossy().into_owned()).collect()
     }
 
+    fn cfg() -> &'static Path {
+        Path::new(r"C:\datos\hooks\t-1.json")
+    }
+
     const KINDS: [Kind; 2] = [Kind::Desarrolla, Kind::Audita];
     const MODELS: [Model; 3] = [Model::Sonnet, Model::Opus, Model::Haiku];
 
@@ -259,8 +266,9 @@ mod tests {
         for kind in KINDS {
             for model in MODELS {
                 for role in ["", "escribe tests"] {
-                    let a =
-                        strs(&build_args(&member(kind, model, role), "mi-slug", "hola").unwrap());
+                    let a = strs(
+                        &build_args(&member(kind, model, role), "mi-slug", cfg(), "hola").unwrap(),
+                    );
                     let sep = a.iter().position(|x| x == "--").unwrap();
                     // Solo se miran los argumentos antes de `--`: lo que va después
                     // es el prompt, texto libre de Danilo.
@@ -282,6 +290,16 @@ mod tests {
                         "default"
                     };
                     assert_eq!(a[modos[0].0 + 1], esperado);
+                    // `--settings` una sola vez y antes de `--`.
+                    let cfgs: Vec<_> = a
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, x)| *x == "--settings")
+                        .map(|(i, _)| i)
+                        .collect();
+                    assert_eq!(cfgs.len(), 1);
+                    assert!(cfgs[0] + 1 < sep);
+                    assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
                     assert_eq!(a.len() - sep, 2);
                     assert_eq!(a[sep + 1], "hola");
                 }
@@ -295,6 +313,7 @@ mod tests {
             &build_args(
                 &member(Kind::Desarrolla, Model::Opus, "documenta"),
                 "x-1",
+                cfg(),
                 "hacé",
             )
             .unwrap(),
@@ -308,6 +327,8 @@ mod tests {
                 "opus",
                 "--permission-mode",
                 "default",
+                "--settings",
+                r"C:\datos\hooks\t-1.json",
                 "--append-system-prompt",
                 "Tu rol en este equipo: documenta",
                 "--",
@@ -324,7 +345,7 @@ mod tests {
             "-x --model opus",
             "a & b | %PATH%",
         ] {
-            let a = strs(&build_args(&m, "s", p).unwrap());
+            let a = strs(&build_args(&m, "s", cfg(), p).unwrap());
             assert_eq!(a[a.len() - 2], "--");
             assert_eq!(a[a.len() - 1], p);
             assert_eq!(a.iter().filter(|x| *x == p).count(), 1);
@@ -334,11 +355,14 @@ mod tests {
     #[test]
     fn rol_con_etiqueta_o_slug_malo_se_rechaza() {
         let bad = member(Kind::Desarrolla, Model::Sonnet, "a\u{E0041}");
-        assert_eq!(build_args(&bad, "s", "p"), Err(CommandError::InvalidRole));
+        assert_eq!(
+            build_args(&bad, "s", cfg(), "p"),
+            Err(CommandError::InvalidRole)
+        );
         let ok = member(Kind::Desarrolla, Model::Sonnet, "");
         for s in ["", "A", "a--b", "-a", "a-", "a b", "../x", &"a".repeat(41)] {
             assert_eq!(
-                build_args(&ok, s, "p"),
+                build_args(&ok, s, cfg(), "p"),
                 Err(CommandError::InvalidSlug),
                 "{s}"
             );
@@ -411,7 +435,10 @@ mod tests {
         assert!(is_valid_slug("com10"));
         assert!(is_valid_slug("console"));
         let m = member(Kind::Desarrolla, Model::Sonnet, "");
-        assert_eq!(build_args(&m, "nul", "p"), Err(CommandError::InvalidSlug));
+        assert_eq!(
+            build_args(&m, "nul", cfg(), "p"),
+            Err(CommandError::InvalidSlug)
+        );
     }
 
     #[test]

@@ -320,14 +320,50 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Seguridad: token por sesión; sin token o token incorrecto → 401 y se descarta. No loguear `tool_input` completo.
 - Criterios de aceptación: al editar un archivo, la app recibe el evento.
 - Tests: token faltante, token incorrecto, JSON inválido, evento válido.
-- Estado: pendiente
+- Decisión de Danilo (2026-12-14): servidor propio sobre `std::net::TcpListener`, con `httparse` (lectura del pedido HTTP) y `getrandom` (token), ambas ya presentes en `Cargo.lock` como dependencias de Tauri; versión exacta de la que ya está en el lock.
+- Decisiones técnicas del orquestador:
+  - Los hooks solo observan: los permisos se siguen aprobando en la terminal (CLAUDE.md). La app nunca responde un permiso por hook.
+  - Un token por tarea (no por app): el servidor identifica la tarea por su token. Comparación en tiempo constante.
+  - Límites: solo `POST`, solo `127.0.0.1`, cabeceras ≤ 8 KB, cuerpo ≤ 64 KB con `Content-Length` obligatorio, timeout de lectura corto, conexiones simultáneas acotadas.
+  - Al front solo sale lo necesario: tarea, tipo de evento, nombre de herramienta y ruta del archivo si la hay. Nunca `tool_input` completo ni el texto del agente.
+  - El archivo de `--settings` va en la carpeta de datos de la app (lleva el token), se borra al terminar la tarea y al salir, y suma `permissions.disableBypassPermissionsMode: "disable"` (anotación de T2.4a).
+- Partida en dos:
+
+#### T3.1a Servidor de hooks (Rust)
+- Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/hooks/server.rs`, `Cargo.toml` (dependencias directas `httparse` y `getrandom`).
+- Detalle: servidor, registro de tokens por tarea, lectura y validación del pedido, extracción del evento. Sin integrar todavía con `task_start`.
+- Estado: hecha (servidor, tokens por tarea, límites y extracción del evento; cuerpo hasta 4 MB y evento `activity` si lo supera con token válido; sin integrar con `task_start`)
+- Auditoría: 0ace11d aprobada con anotaciones; arreglos por amend (límite de cuerpo 4 MB con evento `activity` si se pasa, pausa si `accept` falla, `shutdown` que no se cuelga, sin eventos tras apagar, cabeceras repetidas → 400). Re-auditado: aprobado con anotaciones.
+- Anotaciones de la auditoría (pendientes):
+  - Media (riesgo conocido): un proceso local sin token puede ocupar los 8 cupos con conexiones mudas y dejar la UI sin eventos. No expone datos.
+  - Baja: cerrar con bytes sin leer manda RST en Windows y el cliente puede no ver el código (drenar antes de cerrar); httparse re-parsea el buffer entero en cada lectura.
+  - Baja: carrera de microsegundos entre la revisión de `stop` y `on_event`; `shutdown` no espera a las conexiones en curso.
+  - Baja (T3.2): agrupar eventos repetidos por tarea (p. ej. uno cada ~100 ms) en el front.
+  - Baja: tamaño, unas 366 líneas de producción en `server.rs`.
+
+#### T3.1b Settings por tarea e integración (Rust)
+- Archivos: `src-tauri/src/hooks/settings.rs`, `src-tauri/src/agents/mod.rs`, `src-tauri/src/agents/command.rs`.
+- Detalle: genera el JSON de `--settings` por tarea, lo pasa en `build_args`, registra el token en el servidor, emite el evento al front y limpia al terminar.
+- Estado: hecha, auditada (aprobada con anotaciones). `HookServer` arranca en el setup (`HooksState`, `TaskError::Hooks` si no); `task_id` `t-<n>` en `TaskStarted`; `settings.rs` escribe `<data>/hooks/<nonce>-<task_id>.json` (atómico, nonce por ejecución, hooks con `timeout` de 5 s) y al arrancar limpia solo los de más de 24 h; `build_args` agrega `--settings <ruta>` antes de `--`; `Launch.on_end` (lo corre la sesión una vez, en `kill` y `close_all_on_exit`) suelta `TaskCleanup`, que desregistra el token y borra el archivo en `Drop` (también en los errores de `start_task`); evento `hook-event` `{task_id, kind, tool, file}` con `tool`/`file` saneados y `file` relativo al worktree.
+  - Pendiente con el `claude` real: que lea `--settings` y mande `X-Token`, y que no mande `Expect: 100-continue`.
+- Auditoría: 08858e7 aprobada con anotaciones; arreglos por amend (timeout de 5 s en los hooks, nonce por ejecución en el nombre del settings y limpieza solo de archivos de más de 24 h, tests de cierre exactamente una vez, `notebook_path`, comparación ASCII).
+- Anotaciones de la auditoría (pendientes):
+  - Baja (T3.2): puede llegar un `hook-event` de una tarea ya terminada; el front ignora tareas cerradas o desconocidas, y agrupa eventos repetidos.
+  - Baja: `emit` es global; si hay más ventanas, usar `emit_to`.
+  - Baja: si la app sale durante un F5, un settings puede quedar en disco hasta 24 h (el token muere con el proceso).
+  - Baja (T4.x): `file` es léxico; si alguna función lo usa para leer, re-canonicalizar en Rust (junctions dentro del worktree).
+  - Baja: tamaño, 12 archivos y unas 330 líneas de producción (regla ~300, 1 a 3 archivos).
+  - Pendiente con el `claude` real (prueba del lote): que lea `--settings` y mande `X-Token`, sin `Expect: 100-continue`; que `PermissionRequest` con 200 vacío muestre el pedido normal en la terminal; que Shift+Tab no ofrezca bypass; si relee el settings en caliente; qué pasa si el repo del cliente tiene `disableAllHooks: true`.
+  - Baja (re-auditoría): `clean_stale` puede borrar el settings de otra instancia viva si su tarea lleva más de 24 h o si el reloj salta; solo importa si `claude` relee el settings en caliente.
 
 ### T3.2 Estado en vivo del equipo
 - Objetivo: cada tarjeta muestra trabajando, pidiendo permiso, terminó, y la última acción.
 - Archivos: `src/features/team/useAgentEvents.ts`, ajuste en `TeamPanel.tsx`.
 - Criterios de aceptación: el estado cambia sin recargar.
 - Tests: secuencia de eventos produce los estados esperados.
-- Estado: pendiente
+- Estado: hecho. `useAgentEvents.ts`: `validarEvento` (descarta payloads mal formados), reductor puro `estadoAgente`, `aplicarLote` (lotes de 100 ms; un permiso/atención del lote no se pierde) y el hook (listen/unlisten con la carrera al desmontar; ignora otros `task_id`; `terminada` por el `exit` de la terminal). `TaskStarted` suma `task_id`. La tarjeta del agente que desarrolla muestra punto, estado y última acción. Límite conocido: eventos que lleguen antes de que `task_start` responda (aún sin `task_id`) se pierden; el estado se corrige con el siguiente.
+- Auditoría: 2ed22ff aprobada con anotaciones; arreglos en `T3.2: arreglos de la auditoría` (permiso pegajoso que se libera con la misma herramienta, `stop` o input de Danilo en esa terminal; notificación y `activity` no pisan el permiso; límites de largo; región `status` siempre montada).
+- Anotaciones (pendientes): se pierden los eventos que llegan antes de que `task_start` responda o antes de que `listen` resuelva (claude tarda segundos en mandar el primero); sin hook de rechazo, tras un Esc el estado puede quedar en permiso hasta que Danilo escriba o llegue otro evento; tamaño, 6 archivos de producción (regla 1 a 3); un `post_tool` paralelo de la misma herramienta libera el permiso antes de tiempo (haría falta `tool_use_id`, que Rust no emite). caracteres compuestos con tecla muerta o IME pueden no disparar `onKey`; no afecta responder un permiso (Enter, números, Esc sí); con permiso, la tarjeta muestra la última acción anterior, no la herramienta que pide permiso. El arreglo tocó también la terminal (`usePty`/`Terminal`: señal `onInput` desde `onKey` y `paste`, no desde `onData`).
 
 ## Fase 4: revisar y decidir
 

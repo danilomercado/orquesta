@@ -62,13 +62,16 @@ export function usePty(
   ref: RefObject<HTMLDivElement | null>,
   launch: Launch,
   onExit?: (code: number) => void,
+  onInput?: () => void,
 ): void {
   const sesion = useRef<Sesion | null>(null);
   const exitRef = useRef(onExit);
+  const inputRef = useRef(onInput);
   const launchRef = useRef(launch);
   // Siempre lo último que pasó el padre, sin volver a montar la terminal.
   useEffect(() => {
     exitRef.current = onExit;
+    inputRef.current = onInput;
     launchRef.current = launch;
   });
 
@@ -155,6 +158,18 @@ export function usePty(
       else escribir(id, data);
     });
 
+    // `onData` también emite respuestas automáticas de xterm (posición del cursor, foco,
+    // atributos del terminal): no son de Danilo. La señal de "hubo input" sale solo de
+    // teclas reales (`onKey`) y del pegado; nunca lleva el texto.
+    const onKey = term.onKey(() => {
+      if (!terminado) inputRef.current?.();
+    });
+    const alPegar = () => {
+      if (!terminado) inputRef.current?.();
+    };
+    // En captura: xterm frena el evento (stopPropagation) en un hijo, y en burbuja no llegaría.
+    el.addEventListener("paste", alPegar, true);
+
     const ajustar = () => {
       if (!activo) return;
       fit.fit();
@@ -226,6 +241,8 @@ export function usePty(
       cancelAnimationFrame(frame);
       observer.disconnect();
       onData.dispose();
+      onKey.dispose();
+      el.removeEventListener("paste", alPegar, true);
       s.canal.onmessage = () => {};
       term.dispose();
       // Un turno de espera: si es el remontaje de StrictMode, el efecto lo cancela.

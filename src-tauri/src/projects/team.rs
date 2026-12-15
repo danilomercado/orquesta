@@ -144,7 +144,7 @@ pub fn default_team() -> Vec<TeamMember> {
 
 /// Caracteres de formato invisibles y separadores que no son de control pero
 /// permiten esconder o reordenar texto (p. ej. U+202E invierte el sentido).
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{200B}'..='\u{200F}'
         | '\u{2028}' | '\u{2029}'

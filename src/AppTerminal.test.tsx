@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 // App con la Terminal REAL: solo se simulan `invoke`, xterm y el observador de tamaño.
 const h = vi.hoisted(() => ({
   invoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(),
+  teclear: (() => {}) as () => void,
+  evento: (() => {}) as (e: { payload: unknown }) => void,
 }));
 vi.mock("@tauri-apps/api/core", () => {
   class Channel {
@@ -21,6 +23,16 @@ vi.mock("@xterm/xterm", () => ({
     loadAddon = vi.fn();
     open = vi.fn();
     onData = () => ({ dispose: vi.fn() });
+    onKey(fn: () => void) {
+      h.teclear = fn;
+      return { dispose: vi.fn() };
+    }
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (_n: string, fn: (e: { payload: unknown }) => void) => {
+    h.evento = fn;
+    return Promise.resolve(() => {});
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({
@@ -106,5 +118,40 @@ describe("App con la terminal real", () => {
     expect(h.invoke).toHaveBeenCalledWith("pty_close", { id: "tarde-1" });
     expect(screen.queryByText(/slug-tardio/)).toBeNull();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+  });
+
+  it("teclear en la terminal con un permiso abierto pasa la tarjeta a trabajando", async () => {
+    h.invoke.mockReset();
+    h.invoke.mockImplementation((cmd) => {
+      switch (cmd) {
+        case "project_recent":
+          return Promise.resolve([P]);
+        case "project_open":
+          return Promise.resolve(P);
+        case "team_get":
+          return Promise.resolve([DEV]);
+        case "task_start":
+          return Promise.resolve({ pty_id: "p1", slug: "x", task_id: "t1" });
+        default:
+          return Promise.resolve();
+      }
+    });
+    render(<App />);
+    await screen.findByText("Sonnet");
+    fireEvent.click(screen.getByRole("button", { name: "Nueva tarea" }));
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "hacé X" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await act(async () => {
+      h.evento({ payload: { task_id: "t1", kind: "permission", tool: "Bash", file: null } });
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(screen.getByText("Pide permiso en la terminal")).toBeTruthy();
+    act(() => h.teclear());
+    expect(screen.getByText("Trabajando")).toBeTruthy();
   });
 });

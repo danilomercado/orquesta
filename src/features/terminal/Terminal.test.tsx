@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 
 type Fn = (...a: unknown[]) => unknown;
 interface FakeTerm {
@@ -9,6 +9,7 @@ interface FakeTerm {
   dispose: Mock<Fn>;
   focus: Mock<Fn>;
   handler: (d: string) => void;
+  keyHandler: (...a: unknown[]) => void;
   listener: { dispose: Mock<Fn> };
   opts: { theme: { background: string } };
 }
@@ -48,7 +49,12 @@ vi.mock("@xterm/xterm", () => {
     loadAddon = vi.fn();
     open = vi.fn();
     handler: (d: string) => void = () => {};
+    keyHandler: () => void = () => {};
     listener = { dispose: vi.fn() };
+    onKey(fn: () => void) {
+      this.keyHandler = fn;
+      return { dispose: vi.fn() };
+    }
     onData(fn: (d: string) => void) {
       this.handler = fn;
       return this.listener;
@@ -152,6 +158,60 @@ describe("terminal", () => {
     term().handler("ls\r");
     await tick();
     expect(h.invoke).toHaveBeenCalledWith("pty_write", { id: "t1", data: "ls\r" });
+  });
+
+  describe("señal de input", () => {
+    it("una tecla real llama a onInput una vez y sin argumentos", async () => {
+      const onInput = vi.fn();
+      render(<Terminal launch={launch} onInput={onInput} />);
+      abrir("t1");
+      await tick();
+      term().keyHandler({ key: "y", domEvent: {} });
+      expect(onInput).toHaveBeenCalledTimes(1);
+      expect(onInput).toHaveBeenCalledWith();
+    });
+
+    it("las respuestas automáticas de xterm no cuentan, pero siguen llegando al PTY", async () => {
+      const onInput = vi.fn();
+      render(<Terminal launch={launch} onInput={onInput} />);
+      abrir("t1");
+      await tick();
+      term().handler("[12;40R");
+      term().handler("[O");
+      await tick();
+      expect(onInput).not.toHaveBeenCalled();
+      expect(llamadas("pty_write").map((c) => c[1].data)).toEqual(["[12;40R", "[O"]);
+    });
+
+    it("un pegado cuenta y su texto sigue llegando al PTY", async () => {
+      const onInput = vi.fn();
+      const r = render(<Terminal launch={launch} onInput={onInput} />);
+      abrir("t1");
+      await tick();
+      fireEvent.paste(r.getByTestId("terminal"));
+      term().handler("pegado");
+      await tick();
+      expect(onInput).toHaveBeenCalledTimes(1);
+      expect(onInput).toHaveBeenCalledWith();
+      expect(h.invoke).toHaveBeenCalledWith("pty_write", { id: "t1", data: "pegado" });
+    });
+
+    it("el pegado cuenta aunque un hijo (como xterm) frene la propagación", async () => {
+      const onInput = vi.fn();
+      const r = render(<Terminal launch={launch} onInput={onInput} />);
+      abrir("t1");
+      await tick();
+      const hijo = document.createElement("textarea");
+      hijo.addEventListener("paste", (ev) => ev.stopPropagation());
+      r.getByTestId("terminal").appendChild(hijo);
+      fireEvent.paste(hijo);
+      expect(onInput).toHaveBeenCalledTimes(1);
+    });
+
+    it("sin onInput y tras terminar no pasa nada", async () => {
+      await montarConId();
+      expect(() => term().keyHandler({ key: "a" })).not.toThrow();
+    });
   });
 
   it("el input anterior al id se manda en orden cuando llega", async () => {

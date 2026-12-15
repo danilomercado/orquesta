@@ -104,7 +104,7 @@ fn write(dir: &Path, list: &[Entry]) -> Result<(), String> {
 
 /// Escribe `dir/file` de forma atómica (tmp + `sync_all` + rename). Compartido
 /// con `team.rs`. La carpeta debe existir.
-pub(super) fn atomic_write(dir: &Path, file: &str, json: &str) -> std::io::Result<()> {
+pub(crate) fn atomic_write(dir: &Path, file: &str, json: &str) -> std::io::Result<()> {
     let tmp = dir.join(format!("{file}.tmp"));
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(json.as_bytes())?;

@@ -414,3 +414,77 @@ describe("TeamPanel: Nueva tarea", () => {
     expect(alerta.textContent).toContain("emoji compuestos");
   });
 });
+
+describe("estado en vivo", () => {
+  it("la tarjeta de quien desarrolla muestra estado y última acción; la otra no", async () => {
+    render(
+      <TeamPanel
+        project={PA}
+        tareaViva
+        vivo={{
+          agenteId: "a1",
+          estado: { tipo: "permiso", accion: "Edit · src/login.ts", herramienta: null },
+        }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Sonnet");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByText("Pide permiso en la terminal")).toBeTruthy();
+    expect(screen.getByText("Edit · src/login.ts")).toBeTruthy();
+  });
+
+  it("la última acción se muestra como texto, no como HTML", async () => {
+    const { container } = render(
+      <TeamPanel
+        project={PA}
+        tareaViva
+        vivo={{
+          agenteId: "a1",
+          estado: { tipo: "trabajando", accion: "Edit · <b>x</b>.ts", herramienta: null },
+        }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Sonnet");
+    expect(screen.getByText("Edit · <b>x</b>.ts")).toBeTruthy();
+    expect(container.querySelector(".lv-accion b")).toBeNull();
+  });
+
+  it("sin estado en vivo no hay línea de estado", async () => {
+    await cargado();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+describe("región de estado", () => {
+  it("queda montada en la tarjeta de quien desarrolla aunque aún no haya estado", async () => {
+    render(
+      <TeamPanel
+        project={PA}
+        tareaViva
+        vivo={{ agenteId: "a1", estado: null }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Sonnet");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("solo anuncia el estado, no la acción", async () => {
+    render(
+      <TeamPanel
+        project={PA}
+        tareaViva
+        vivo={{
+          agenteId: "a1",
+          estado: { tipo: "trabajando", accion: "Edit · a.ts", herramienta: null },
+        }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Sonnet");
+    expect(screen.getByRole("status").textContent).toBe("Trabajando");
+  });
+});

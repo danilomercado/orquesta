@@ -5,6 +5,7 @@
 pub mod init;
 pub mod pick;
 mod recent;
+pub(crate) use recent::atomic_write;
 pub mod team;
 
 use serde::Serialize;
