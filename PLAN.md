@@ -320,6 +320,23 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Seguridad: token por sesión; sin token o token incorrecto → 401 y se descarta. No loguear `tool_input` completo.
 - Criterios de aceptación: al editar un archivo, la app recibe el evento.
 - Tests: token faltante, token incorrecto, JSON inválido, evento válido.
+- Decisión de Danilo (2026-12-14): servidor propio sobre `std::net::TcpListener`, con `httparse` (lectura del pedido HTTP) y `getrandom` (token), ambas ya presentes en `Cargo.lock` como dependencias de Tauri; versión exacta de la que ya está en el lock.
+- Decisiones técnicas del orquestador:
+  - Los hooks solo observan: los permisos se siguen aprobando en la terminal (CLAUDE.md). La app nunca responde un permiso por hook.
+  - Un token por tarea (no por app): el servidor identifica la tarea por su token. Comparación en tiempo constante.
+  - Límites: solo `POST`, solo `127.0.0.1`, cabeceras ≤ 8 KB, cuerpo ≤ 64 KB con `Content-Length` obligatorio, timeout de lectura corto, conexiones simultáneas acotadas.
+  - Al front solo sale lo necesario: tarea, tipo de evento, nombre de herramienta y ruta del archivo si la hay. Nunca `tool_input` completo ni el texto del agente.
+  - El archivo de `--settings` va en la carpeta de datos de la app (lleva el token), se borra al terminar la tarea y al salir, y suma `permissions.disableBypassPermissionsMode: "disable"` (anotación de T2.4a).
+- Partida en dos:
+
+#### T3.1a Servidor de hooks (Rust)
+- Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/hooks/server.rs`, `Cargo.toml` (dependencias directas `httparse` y `getrandom`).
+- Detalle: servidor, registro de tokens por tarea, lectura y validación del pedido, extracción del evento. Sin integrar todavía con `task_start`.
+- Estado: pendiente
+
+#### T3.1b Settings por tarea e integración (Rust)
+- Archivos: `src-tauri/src/hooks/settings.rs`, `src-tauri/src/agents/mod.rs`, `src-tauri/src/agents/command.rs`.
+- Detalle: genera el JSON de `--settings` por tarea, lo pasa en `build_args`, registra el token en el servidor, emite el evento al front y limpia al terminar.
 - Estado: pendiente
 
 ### T3.2 Estado en vivo del equipo
