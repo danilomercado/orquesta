@@ -332,7 +332,14 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 #### T3.1a Servidor de hooks (Rust)
 - Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/hooks/server.rs`, `Cargo.toml` (dependencias directas `httparse` y `getrandom`).
 - Detalle: servidor, registro de tokens por tarea, lectura y validación del pedido, extracción del evento. Sin integrar todavía con `task_start`.
-- Estado: pendiente
+- Estado: hecha (servidor, tokens por tarea, límites y extracción del evento; cuerpo hasta 4 MB y evento `activity` si lo supera con token válido; sin integrar con `task_start`)
+- Auditoría: 0ace11d aprobada con anotaciones; arreglos por amend (límite de cuerpo 4 MB con evento `activity` si se pasa, pausa si `accept` falla, `shutdown` que no se cuelga, sin eventos tras apagar, cabeceras repetidas → 400). Re-auditado: aprobado con anotaciones.
+- Anotaciones de la auditoría (pendientes):
+  - Media (riesgo conocido): un proceso local sin token puede ocupar los 8 cupos con conexiones mudas y dejar la UI sin eventos. No expone datos.
+  - Baja: cerrar con bytes sin leer manda RST en Windows y el cliente puede no ver el código (drenar antes de cerrar); httparse re-parsea el buffer entero en cada lectura.
+  - Baja: carrera de microsegundos entre la revisión de `stop` y `on_event`; `shutdown` no espera a las conexiones en curso.
+  - Baja (T3.2): agrupar eventos repetidos por tarea (p. ej. uno cada ~100 ms) en el front.
+  - Baja: tamaño, unas 366 líneas de producción en `server.rs`.
 
 #### T3.1b Settings por tarea e integración (Rust)
 - Archivos: `src-tauri/src/hooks/settings.rs`, `src-tauri/src/agents/mod.rs`, `src-tauri/src/agents/command.rs`.
