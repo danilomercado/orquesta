@@ -41,6 +41,9 @@ pub struct Changes {
     pub base: String,
     pub files: Vec<ChangedFile>,
     pub truncated: bool,
+    /// Rama actual de la raíz (sin `refs/heads/`); `None` con HEAD suelto. Es la rama a la
+    /// que `changes_apply` aplicaría: la UI la muestra y la manda de vuelta para verificarla.
+    pub root_branch: Option<String>,
 }
 
 /// Por qué no se pudo listar. Códigos fijos: el mensaje de git nunca sale.
@@ -82,6 +85,8 @@ pub enum ChangesError {
     WouldOverwrite,
     /// El merge falló y la raíz no volvió a como estaba: la UI tiene que avisar fuerte.
     RootDirtyAfterError,
+    /// La rama actual de la raíz no es la que Danilo vio al confirmar (o el dato no es válido).
+    BranchChanged,
     /// La rama del worktree no es exactamente `worktree-<slug>` (o está en HEAD suelto).
     Branch,
     /// La tarea sigue viva (su `claude` no cerró): las acciones esperan a que termine.
@@ -358,6 +363,25 @@ pub(super) fn gather(loc: &Located) -> Result<Gathered, ChangesError> {
     Ok(all)
 }
 
+/// Rama actual de la raíz sin `refs/heads/`, o `None` si HEAD está suelto (o apunta a algo
+/// que no es una rama). Solo lectura: `symbolic-ref` no toca el árbol ni el índice.
+pub(super) fn current_branch(root: &Path) -> Result<Option<String>, ChangesError> {
+    let out = run(git_command(root).args(["symbolic-ref", "-q", "HEAD"]))?;
+    match out.status.code() {
+        Some(0) => {
+            let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(full.strip_prefix("refs/heads/").map(str::to_string))
+        }
+        Some(1) => Ok(None),
+        _ => Err(ChangesError::GitError),
+    }
+}
+
+/// La rama es solo un dato para mostrar: si no se puede leer, la lista sale igual sin ella.
+fn branch_for_list(root: &Path) -> Option<String> {
+    current_branch(root).ok().flatten()
+}
+
 /// Lista con tope: solo a los que quedan se les cuentan las líneas del disco.
 pub(super) fn list_at(loc: &Located, max: usize) -> Result<Changes, ChangesError> {
     let (expected, base) = (&loc.worktree, loc.base.clone());
@@ -378,6 +402,7 @@ pub(super) fn list_at(loc: &Located, max: usize) -> Result<Changes, ChangesError
         base,
         files,
         truncated,
+        root_branch: branch_for_list(&loc.root),
     })
 }
 
@@ -616,6 +641,42 @@ pub(crate) mod tests {
         assert!(!c.truncated && c.files.len() == 5);
     }
 
+    /// Nombre de la rama actual según git (el `init` puede crear `master` o `main`).
+    pub(crate) fn rama_actual(r: &Path) -> String {
+        let out = git_out(r, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        String::from_utf8(out).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn root_branch_con_rama_y_con_head_suelto() {
+        let t = TempDir::new();
+        let (r, _wt) = setup(&t);
+        let c = list(&r, "tarea").unwrap();
+        assert_eq!(c.root_branch, Some(rama_actual(&r)));
+        g(&r, &["checkout", "-q", "-b", "feature/uno"]);
+        let c = list(&r, "tarea").unwrap();
+        assert_eq!(c.root_branch.as_deref(), Some("feature/uno"));
+        g(&r, &["checkout", "-q", "--detach"]);
+        let c = list(&r, "tarea").unwrap();
+        assert_eq!(c.root_branch, None);
+        assert_eq!(
+            serde_json::to_value(&c).unwrap()["root_branch"],
+            json!(null)
+        );
+    }
+
+    #[test]
+    fn si_no_se_puede_leer_la_rama_la_lista_sale_sin_ella() {
+        let t = TempDir::new();
+        let (r, _wt) = setup(&t);
+        assert_eq!(branch_for_list(&r), Some(rama_actual(&r)));
+        // Una carpeta que no es un repo: `symbolic-ref` falla (ni 0 ni 1).
+        let fuera = t.path().join("fuera");
+        std::fs::create_dir_all(&fuera).unwrap();
+        assert!(current_branch(&fuera).is_err());
+        assert_eq!(branch_for_list(&fuera), None);
+    }
+
     #[test]
     fn json_exacto() {
         let t = TempDir::new();
@@ -629,8 +690,13 @@ pub(crate) mod tests {
                 "base": c.base,
                 "files": [{"path": "n.txt", "status": "added", "additions": 1,
                            "deletions": 0, "binary": false}],
-                "truncated": false
+                "truncated": false,
+                "root_branch": rama_actual(&r)
             })
+        );
+        assert_eq!(
+            serde_json::to_value(ChangesError::BranchChanged).unwrap(),
+            json!({"kind": "branch_changed"})
         );
         assert_eq!(
             serde_json::to_value(ChangesError::NoWorktree).unwrap(),

@@ -3,7 +3,8 @@
 //! nunca la raíz del proyecto, `main` ni los refs. Sin contenido en logs ni errores.
 
 use super::changes::{
-    ChangesError, Located, fields, gather, git_out, is_sha, locate, locate_dir, utf8,
+    ChangesError, Located, current_branch, fields, gather, git_out, is_sha, locate, locate_dir,
+    utf8,
 };
 use super::guard::check_claude_dir;
 use super::versions::valid_rel;
@@ -457,14 +458,15 @@ pub struct Applied {
     pub cleaned: bool,
 }
 
-/// Rama actual de la raíz (`refs/heads/...`). `detached` si HEAD no apunta a una rama.
-fn root_branch(root: &Path) -> Result<String, ChangesError> {
-    let out = run(git_command(root).args(["symbolic-ref", "-q", "HEAD"]))?;
-    match out.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-        Some(1) => Err(ChangesError::Detached),
-        _ => Err(ChangesError::GitError),
+/// Última comprobación antes del merge: la raíz sigue en la rama que Danilo vio y HEAD no se
+/// movió desde las validaciones. Achica la ventana de carrera (queda la de los pocos
+/// milisegundos entre esta lectura y el `merge`). Si no coincide no se toca la raíz; solo
+/// puede quedar el commit que `commit_pending` ya hizo en el worktree.
+fn still_on(root: &Path, branch: &str, head_before: &str) -> Result<(), ChangesError> {
+    if current_branch(root)?.as_deref() != Some(branch) || rev(root, "HEAD")? != head_before {
+        return Err(ChangesError::BranchChanged);
     }
+    Ok(())
 }
 
 /// ¿Hay una operación a medias en la raíz (merge, cherry-pick, revert, rebase, secuencia)?
@@ -700,6 +702,12 @@ fn commit_pending(
     r
 }
 
+/// Nombre de rama que manda el front: no vacío, de largo razonable y sin caracteres de
+/// control. No dice si existe: eso lo compara `apply_task` con la rama real.
+fn valid_branch_arg(b: &str) -> bool {
+    !b.is_empty() && b.len() <= 255 && !b.chars().any(char::is_control)
+}
+
 /// Aplica la tarea a la rama actual de la raíz: merge `--no-ff` de `worktree-<slug>` y
 /// después `teardown` con `branch -d`. Nada se toca si falla una validación:
 /// `inspect`, identidad de git (`git_identity`), raíz en una rama (no `detached`) que
@@ -712,21 +720,38 @@ fn commit_pending(
 /// estaba (`conflict`, `git_error`) o avisa si no pudo (`root_dirty_after_error`). Si el
 /// merge salió bien y la limpieza falla, no es un error: `cleaned: false`. Las carreras
 /// con ediciones de Danilo en la raíz mientras corre son un riesgo aceptado.
+///
+/// `branch` es la rama que Danilo vio en la pantalla: se verifica al principio y de nuevo
+/// justo antes del merge (`still_on`); si cambió, `branch_changed` sin tocar la raíz. Pasada
+/// la primera verificación, el worktree puede haber quedado con el commit automático de lo
+/// pendiente (igual que con `empty` o `would_overwrite`).
 pub(super) fn apply_task(
     busy: &dyn Fn(&Path) -> bool,
     hooks: &Path,
     path: &str,
     slug: &str,
+    branch: &str,
 ) -> Result<Applied, ChangesError> {
+    // El argumento viene del front: se valida antes de tocar nada.
+    if !valid_branch_arg(branch) {
+        return Err(ChangesError::BranchChanged);
+    }
     let task = inspect(busy, path, slug, true)?;
     let (Some(loc), Some(_)) = (&task.loc, task.mine) else {
         return Err(ChangesError::NoWorktree);
     };
     let root = &task.root;
+    // La rama que Danilo vio en la pantalla tiene que ser la actual: si alguien cambió de
+    // rama en el medio, el merge iría a otro lado. HEAD suelto: `detached`.
+    let actual = match current_branch(root)? {
+        None => return Err(ChangesError::Detached),
+        Some(actual) if actual != branch => return Err(ChangesError::BranchChanged),
+        Some(actual) => actual,
+    };
     if !has_identity(root)? {
         return Err(ChangesError::GitIdentity);
     }
-    if root_branch(root)? == task.full {
+    if actual == task.branch {
         return Err(ChangesError::Branch);
     }
     if in_progress(root)? {
@@ -755,6 +780,7 @@ pub(super) fn apply_task(
     }
     check_merge_paths(root, &loc.base, &task.full)?;
     check_empty_hooks(hooks)?;
+    still_on(root, branch, &head_before)?;
     let branch_sha = rev(root, &task.full)?;
     let msg = format!("Merge {} (tarea Orquesta)", task.branch);
     let args = ["merge", "--no-ff", "--no-edit", "-m", &msg, &task.full];
@@ -796,12 +822,13 @@ pub async fn changes_apply(
     hooks: State<'_, HooksState>,
     path: String,
     slug: String,
+    branch: String,
 ) -> Result<Applied, ChangesError> {
     let hooks_dir = data_dir(&app)?.join("empty-hooks");
     let live = hooks.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
-        apply_task(&busy, &hooks_dir, &path, &slug)
+        apply_task(&busy, &hooks_dir, &path, &slug, &branch)
     })
     .await
     .map_err(|_| ChangesError::GitError)?
@@ -1633,7 +1660,13 @@ mod tests {
 
     fn ap(t: &TempDir, r: &Path) -> Result<Applied, ChangesError> {
         let hooks = t.path().join("hooks-vacios");
-        apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea")
+        let rama = rama_actual(r).unwrap_or_else(|| "sin-rama".into());
+        apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea", &rama)
+    }
+
+    /// Rama actual de la raíz según git; `None` con HEAD suelto.
+    fn rama_actual(r: &Path) -> Option<String> {
+        current_branch(r).unwrap()
     }
 
     /// HEAD, índice, estado y contenido de la raíz (sin lo sin seguimiento).
@@ -1972,6 +2005,102 @@ mod tests {
     }
 
     #[test]
+    fn aplicar_con_otra_rama_en_la_raiz_da_branch_changed_sin_tocar_nada() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        let vista = rama_actual(&r).unwrap(); // la que Danilo vio en la lista
+        g(&r, &["checkout", "-q", "-b", "otra-rama"]);
+        let antes = raiz(&r);
+        let wt_antes = salida(&wt, &["rev-parse", "HEAD"]);
+        let hooks = t.path().join("hooks-vacios");
+        let res = apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea", &vista);
+        assert_eq!(res, Err(ChangesError::BranchChanged));
+        assert_eq!(antes, raiz(&r));
+        assert_eq!(wt_antes, salida(&wt, &["rev-parse", "HEAD"]));
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+        assert!(!r.join("nuevo.txt").exists());
+    }
+
+    #[test]
+    fn still_on_detecta_cambio_de_rama_y_de_head() {
+        let t = TempDir::new();
+        let (r, _wt) = setup(&t);
+        let rama = rama_actual(&r).unwrap();
+        let head = salida(&r, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(still_on(&r, &rama, &head), Ok(()));
+        // HEAD se movió (un commit nuevo en la misma rama).
+        put(&r, "otro.txt", b"o\n");
+        commit_all(&r, "otro");
+        assert_eq!(still_on(&r, &rama, &head), Err(ChangesError::BranchChanged));
+        // Otra rama.
+        let head = salida(&r, &["rev-parse", "HEAD"]).trim().to_string();
+        g(&r, &["checkout", "-q", "-b", "otra"]);
+        assert_eq!(still_on(&r, &rama, &head), Err(ChangesError::BranchChanged));
+        // HEAD suelto.
+        g(&r, &["checkout", "-q", "--detach"]);
+        assert_eq!(
+            still_on(&r, "otra", &head),
+            Err(ChangesError::BranchChanged)
+        );
+    }
+
+    #[test]
+    fn aplicar_con_la_rama_correcta_hace_el_merge() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        g(&r, &["checkout", "-q", "-b", "feature/x"]);
+        let hooks = t.path().join("hooks-vacios");
+        let res = apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea", "feature/x");
+        assert_eq!(res, Ok(Applied { cleaned: true }));
+        assert!(r.join("nuevo.txt").exists());
+    }
+
+    #[test]
+    fn aplicar_con_argumento_de_rama_invalido_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        let antes = raiz(&r);
+        let hooks = t.path().join("hooks-vacios");
+        let larga = "a".repeat(256);
+        for malo in [
+            "",
+            "ma\nin",
+            "ma\u{7}in",
+            "x\0y",
+            larga.as_str(),
+            "no-existe",
+        ] {
+            let res = apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea", malo);
+            assert_eq!(res, Err(ChangesError::BranchChanged), "{malo:?}");
+        }
+        assert_eq!(antes, raiz(&r));
+        assert!(wt.exists());
+    }
+
+    #[test]
+    fn aplicar_con_head_suelto_sigue_dando_detached() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        let vista = rama_actual(&r).unwrap();
+        g(&r, &["checkout", "-q", "--detach"]);
+        let hooks = t.path().join("hooks-vacios");
+        let res = apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea", &vista);
+        assert_eq!(res, Err(ChangesError::Detached));
+    }
+
+    #[test]
     fn aplicar_con_la_rama_de_la_tarea_en_la_raiz_da_branch() {
         let t = TempDir::new();
         let (r, wt) = setup(&t);
@@ -2022,7 +2151,13 @@ mod tests {
         commit_all(&wt, "trabajo");
         let hooks = t.path().join("h");
         let viva = |d: &Path| same_path(d, &wt);
-        let res = apply_task(&viva, &hooks, r.to_str().unwrap(), "tarea");
+        let res = apply_task(
+            &viva,
+            &hooks,
+            r.to_str().unwrap(),
+            "tarea",
+            &rama_actual(&r).unwrap(),
+        );
         assert_eq!(res, Err(ChangesError::Busy));
         assert!(!r.join("nuevo.txt").exists() && wt.exists());
     }
@@ -2035,11 +2170,11 @@ mod tests {
         let hooks = t.path().join("h");
         let p = r.to_str().unwrap();
         assert_eq!(
-            apply_task(&nadie, &hooks, p, "../x"),
+            apply_task(&nadie, &hooks, p, "../x", "main"),
             Err(ChangesError::Slug)
         );
         assert_eq!(
-            apply_task(&nadie, &hooks, p, "otra"),
+            apply_task(&nadie, &hooks, p, "otra", "main"),
             Err(ChangesError::NoWorktree)
         );
     }

@@ -534,9 +534,10 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha
 
 #### T4.3d4 Rama destino visible y verificada
-- Archivos: Rust (`changes.rs`, `actions.rs`) y pantalla (`changesApi.ts`, `DecisionBar.tsx`, `App.tsx`).
+- Archivos: Rust (`changes.rs`, `actions.rs`, un ajuste en los tests de `guard.rs`) y pantalla (`changesApi.ts`, `DecisionBar.tsx`, `App.tsx`).
 - Detalle: `changes_list` devuelve `root_branch` (rama actual de la raíz, `null` con HEAD suelto). `changes_apply` recibe `branch` (la que vio Danilo) y, antes de tocar nada, verifica que sea exactamente la rama actual; si no, kind `branch_changed`. Pantalla: el diálogo de Aplicar dice "Aplicar la tarea a <rama>", sin rama (HEAD suelto) Aplicar queda apagado con el motivo, y `branch_changed` se explica y refresca.
-- Estado: parte Rust en curso (pantalla pendiente de la auditoría).
+- Rust: justo antes del `merge` se repite la verificación de rama y de HEAD (`still_on`); si cambió, `branch_changed` sin tocar la raíz (puede quedar el commit automático en el worktree, como con `empty`). Queda la ventana de milisegundos entre esa lectura y el `merge`. La rama de `changes_list` es solo para mostrar: si no se puede leer, sale `null`. Una sola función de lectura (`current_branch`).
+- Estado: parte Rust hecha (a re-auditar); pantalla pendiente. Mientras tanto el front no manda `branch` y `changes_apply` no funciona en la app real.
 
 ### T4.4 Tareas en paralelo
 - Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).

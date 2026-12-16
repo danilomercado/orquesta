@@ -203,7 +203,8 @@ mod tests {
 
     fn ap(t: &TempDir, r: &Path) -> Result<Applied, ChangesError> {
         let hooks = t.path().join("hooks-vacios");
-        apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea")
+        let rama = crate::git::changes::current_branch(r).unwrap().unwrap();
+        apply_task(&nadie, &hooks, r.to_str().unwrap(), "tarea", &rama)
     }
 
     /// Estado observable de la raíz y del worktree: nada de esto debe cambiar.
