@@ -5,6 +5,7 @@
 use super::changes::{
     ChangesError, Located, fields, gather, git_out, is_sha, locate, locate_dir, utf8,
 };
+use super::guard::check_claude_dir;
 use super::versions::valid_rel;
 use crate::agents::SlugRegistry;
 use crate::agents::command::is_valid_slug;
@@ -144,7 +145,7 @@ fn safe_path(worktree: &Path, file: &str) -> Result<PathBuf, ChangesError> {
 /// tarea terminada, lista blanca (una de las rutas de `gather`, como `changes_file`).
 /// En la base: `restore --source=<base> --staged --worktree`. No está: se saca del
 /// índice y se borra del disco. `busy` dice si el worktree tiene una tarea viva.
-fn reject_file(
+pub(super) fn reject_file(
     busy: &dyn Fn(&Path) -> bool,
     hooks: &Path,
     path: &str,
@@ -420,7 +421,7 @@ fn teardown(task: &Task, hooks: &Path, rama: &str) -> Result<(), ChangesError> {
 /// carpeta ni entrada solo se borra si `known` dice que el slug lo entregó esta
 /// ejecución de la app (si no, puede ser una rama que Danilo hizo a mano): después de
 /// reiniciar la app se limpia a mano.
-fn discard_worktree(
+pub(super) fn discard_worktree(
     busy: &dyn Fn(&Path) -> bool,
     known: &dyn Fn(&Path, &str) -> bool,
     hooks: &Path,
@@ -711,7 +712,7 @@ fn commit_pending(
 /// estaba (`conflict`, `git_error`) o avisa si no pudo (`root_dirty_after_error`). Si el
 /// merge salió bien y la limpieza falla, no es un error: `cleaned: false`. Las carreras
 /// con ediciones de Danilo en la raíz mientras corre son un riesgo aceptado.
-fn apply_task(
+pub(super) fn apply_task(
     busy: &dyn Fn(&Path) -> bool,
     hooks: &Path,
     path: &str,
@@ -737,6 +738,7 @@ fn apply_task(
     }
     // Todo lo anterior no toca nada: recién ahora se commitea en el worktree.
     let pending = pending_paths(&loc.worktree)?;
+    check_claude_dir(&loc.worktree, &loc.base, &pending)?;
     if !pending.is_empty() {
         check_empty_hooks(hooks)?;
         commit_pending(&loc.worktree, hooks, slug, &pending)?;
@@ -1798,7 +1800,8 @@ mod tests {
 ",
         );
         g(&r, &["config", "commit.gpgsign", "true"]);
-        g(&r, &["config", "gpg.program", "no-existe-xyz"]);
+        g(&r, &["config", "gpg.format", "ssh"]); // firma por ssh con una clave que no existe
+        g(&r, &["config", "user.signingkey", "no-existe-xyz.pub"]);
         let head = wt_head(&wt);
         assert_eq!(ap(&t, &r), Err(ChangesError::GitError));
         wt_sin_commitear(&wt, &head);
@@ -2120,7 +2123,8 @@ mod tests {
         let t = TempDir::new();
         let (r, wt) = con_trabajo(&t);
         g(&r, &["config", "commit.gpgsign", "true"]);
-        g(&r, &["config", "gpg.program", "no-existe-xyz"]);
+        g(&r, &["config", "gpg.format", "ssh"]); // firma por ssh con una clave que no existe
+        g(&r, &["config", "user.signingkey", "no-existe-xyz.pub"]);
         let antes = raiz(&r);
         assert_eq!(ap(&t, &r), Err(ChangesError::GitError));
         intacto(&r, &wt, &antes);

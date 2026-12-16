@@ -2,6 +2,7 @@
 //! acá escribe en el repo ni en el worktree. Sin contenido de archivos en logs ni
 //! en errores.
 
+use super::guard::check_programs;
 use crate::agents::command::is_valid_slug;
 use crate::projects::{self, ProjectError, canonical, git_command, run, same_path};
 use serde::Serialize;
@@ -60,6 +61,15 @@ pub enum ChangesError {
     Dirty,
     /// El worktree tiene cambios sin commitear (temporal: T4.3c2 los commitea).
     Uncommitted,
+    /// La config local de git define programas que se ejecutarían (filtros, merge drivers,
+    /// firma, includes...): se listan los nombres de clave, nunca los valores.
+    GitPrograms {
+        keys: Vec<String>,
+    },
+    /// Algo que entraría al merge está bajo `.claude/` (primeras rutas, con tope).
+    ClaudeDir {
+        paths: Vec<String>,
+    },
     /// La rama de la tarea no tiene commits respecto de la base.
     Empty,
     /// El merge tuvo conflictos y se abortó.
@@ -249,6 +259,10 @@ pub(super) struct Located {
 /// `changes_list` y `changes_file`: las mismas validaciones para los dos.
 pub(super) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
     let (mut loc, wt_head) = locate_dir(path, slug)?;
+    // Antes de cualquier git sobre el árbol de trabajo (diff, status, restore, add):
+    // los filtros y programas de la config local se ejecutarían. `locate_dir` (descartar)
+    // no frena: Danilo siempre puede descartar.
+    check_programs(&[&loc.root, &loc.worktree])?;
     let base_out = git_out(&loc.root, &["merge-base", "HEAD", &wt_head])?;
     let base = String::from_utf8_lossy(&base_out).trim().to_string();
     if !is_sha(&base) {
