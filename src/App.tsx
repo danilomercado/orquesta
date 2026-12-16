@@ -313,25 +313,29 @@ function App() {
                 )}
               </nav>
               <div className="diffwrap">
-                {cambios.errorVersion !== null && (
+                {task?.decision != null && <p className="diff-note">Sin cambios para mostrar.</p>}
+                {task?.decision == null && cambios.errorVersion !== null && (
                   <p className="diff-note" role="alert">
                     {cambios.errorVersion}
                   </p>
                 )}
-                {cambios.seleccionado !== null &&
+                {task?.decision == null &&
+                  cambios.seleccionado !== null &&
                   cambios.versiones === null &&
                   cambios.errorVersion === null && <p className="diff-note">Cargando diff…</p>}
-                {cambios.seleccionado !== null && cambios.versiones !== null && (
-                  <DiffBoundary key={cambios.seleccionado} resetKey={cambios.lecturas}>
-                    <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
-                      <DiffView
-                        path={cambios.seleccionado}
-                        base={cambios.versiones.base}
-                        current={cambios.versiones.current}
-                      />
-                    </Suspense>
-                  </DiffBoundary>
-                )}
+                {task?.decision == null &&
+                  cambios.seleccionado !== null &&
+                  cambios.versiones !== null && (
+                    <DiffBoundary key={cambios.seleccionado} resetKey={cambios.lecturas}>
+                      <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
+                        <DiffView
+                          path={cambios.seleccionado}
+                          base={cambios.versiones.base}
+                          current={cambios.versiones.current}
+                        />
+                      </Suspense>
+                    </DiffBoundary>
+                  )}
               </div>
             </section>
 

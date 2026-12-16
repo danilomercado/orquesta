@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => h.invoke(...a) }));
 
 import { DecisionBar } from "./DecisionBar";
+import { readFileSync } from "node:fs";
 
 const TODOS = ["Rechazar archivo", "Descartar worktree", "Aplicar a la rama actual"];
 
@@ -418,5 +419,18 @@ describe("DecisionBar: bloqueo de raíz dudosa y Actualizar a mitad de la acció
     // Un Actualizar posterior sí lo levanta.
     rerender(<DecisionBar {...p} refrescoManual={5} />);
     expect(apagado("Aplicar a la rama actual")).toBe(false);
+  });
+});
+
+describe("DecisionBar: layout", () => {
+  // jsdom no calcula el layout: no se puede medir el desborde a 390 px. Este test solo cuida
+  // que la regla que lo evita (la fila de botones hace wrap y los botones pueden encogerse)
+  // no se borre sin querer.
+  it("la fila de botones hace wrap y los botones tienen min-width: 0", () => {
+    const css = readFileSync("src/App.css", "utf8");
+    const fila = /\.decide \.row \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(fila).toMatch(/flex-wrap:\s*wrap/);
+    const btn = /\.decide \.row \.btn \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(btn).toMatch(/min-width:\s*0/);
   });
 });

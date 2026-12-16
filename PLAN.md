@@ -542,6 +542,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - Ningún test falla si se borra la llamada a `still_on` en `apply_task`: haría falta un punto de inyección `#[cfg(test)]`. Aceptado como segunda barrera de una carrera documentada.
   - El test `si_no_se_puede_leer_la_rama_la_lista_sale_sin_ella` asume que la carpeta temporal no está dentro de un repo (no se puede usar `GIT_CEILING_DIRECTORIES` porque `git_command` limpia las variables `GIT_*`).
   - Excepción consciente de tamaño: la pantalla de T4.3d4 toca 7 archivos de código (unas 90 líneas) porque hay que pasar props por la cadena (`useChanges`, `App`, barra, panel, lista); partirlo dejaba Aplicar roto a mitad de camino. Además mezcló los arreglos de la auditoría de T4.3d3 (B1 a B5); la próxima vez van en su propio commit.
+  - Mejora posible (visto en la prueba visual): si un refresco de la lista falla con `git_programs`, se sigue viendo la lista vieja arriba del mensaje y Aplicar queda habilitado con la rama anterior (Rust igual lo frena). Con `git_programs` convendría ocultar la lista vieja.
+  - Prueba visual: a 390 px la fila de botones de la barra desbordaba 38 px (columna de decisión de 300 px fija y botones sin `flex-wrap`); se arregló con `flex-wrap` y `min-width: 0`. Tras aplicar o descartar el diff muestra "Sin cambios para mostrar.".
   - Aplicar queda apagado con motivo si `root_branch` no se pudo leer, es `null` (HEAD suelto) o mide más de 255 bytes (Rust lo rechazaría siempre).
 - Estado: hecha (auditada)
 

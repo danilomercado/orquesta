@@ -580,9 +580,13 @@ describe("barra de decisión en la app", () => {
 
   it("tras aplicar bien, muestra Tarea aplicada y no el error de la lista", async () => {
     await listaParaAplicar();
+    expect(await screen.findByTestId("diff")).toBeTruthy(); // antes de aplicar hay diff
     cambios.apply.mockResolvedValue({ cleaned: true });
     fireEvent.click(botonDelDialogo("Aplicar"));
     expect((await screen.findAllByText("Tarea aplicada")).length).toBeGreaterThan(0);
+    // El worktree ya no existe: tampoco se muestra el diff del último archivo.
+    expect(screen.queryByTestId("diff")).toBeNull();
+    expect(screen.getByText("Sin cambios para mostrar.")).toBeTruthy();
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(screen.queryByText(/todavía no existe/)).toBeNull();
   });
