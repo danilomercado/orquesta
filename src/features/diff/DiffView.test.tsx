@@ -4,14 +4,47 @@ import { cleanup, render, screen } from "@testing-library/react";
 const h = vi.hoisted(() => ({
   editor: vi.fn<(p: Record<string, unknown>) => void>(),
   setup: vi.fn(),
+  /** Orden de lo que pasa al desmontar: nuestro cleanup contra el de la librería. */
+  log: [] as string[],
 }));
 
-vi.mock("@monaco-editor/react", () => ({
-  DiffEditor: (p: Record<string, unknown>) => {
-    h.editor(p);
-    return <div data-testid="diff" />;
+vi.mock("@monaco-editor/react", async () => {
+  const { useEffect } = await import("react");
+  return {
+    // Como la real: avisa `onMount` con el editor y, al desmontarse, dispone los modelos que
+    // el widget todavía tenga y después el widget.
+    DiffEditor: (p: Record<string, unknown>) => {
+      h.editor(p);
+      useEffect(() => {
+        (p.onMount as (e: unknown) => void)?.(fakeEditor);
+        return () => {
+          const m = fakeEditor.getModel();
+          h.log.push(m === null ? "libreria: sin modelos" : "libreria: dispone modelos");
+          m?.original.dispose();
+          m?.modified.dispose();
+          h.log.push("libreria: dispone widget");
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      return <div data-testid="diff" />;
+    },
+  };
+});
+
+const modelos = {
+  original: { dispose: vi.fn(() => h.log.push("modelo original dispuesto")) },
+  modified: { dispose: vi.fn(() => h.log.push("modelo modificado dispuesto")) },
+};
+const fakeEditor = {
+  current: modelos as typeof modelos | null,
+  getModel() {
+    return this.current;
   },
-}));
+  setModel: vi.fn(function (this: { current: unknown }, m: unknown) {
+    h.log.push(`setModel(${m === null ? "null" : "modelo"})`);
+    this.current = m as typeof modelos | null;
+  }),
+};
 vi.mock("./monaco", () => ({ setupMonaco: h.setup, THEME: "orquesta" }));
 
 import { DiffView } from "./DiffView";
@@ -19,6 +52,8 @@ import { DiffView } from "./DiffView";
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  h.log.length = 0;
+  fakeEditor.current = modelos;
 });
 
 describe("DiffView", () => {
@@ -75,5 +110,39 @@ describe("DiffView", () => {
     expect(screen.getByText("Archivo muy grande (más de 1 MB).")).toBeTruthy();
     expect(h.editor).not.toHaveBeenCalled();
     expect(h.setup).not.toHaveBeenCalled();
+  });
+
+  it("al desmontar suelta los modelos del widget ANTES de disponerlos y la librería ya no los toca", () => {
+    const { unmount } = render(
+      <DiffView
+        path="a.ts"
+        base={{ kind: "text", text: "a" }}
+        current={{ kind: "text", text: "b" }}
+      />,
+    );
+    unmount();
+    expect(h.log).toEqual([
+      "setModel(null)",
+      "modelo original dispuesto",
+      "modelo modificado dispuesto",
+      "libreria: sin modelos",
+      "libreria: dispone widget",
+    ]);
+    expect(modelos.original.dispose).toHaveBeenCalledTimes(1);
+    expect(modelos.modified.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("si el editor ya fue limpiado por la librería, desmontar no rompe", () => {
+    const { unmount } = render(
+      <DiffView
+        path="a.ts"
+        base={{ kind: "text", text: "a" }}
+        current={{ kind: "text", text: "b" }}
+      />,
+    );
+    fakeEditor.setModel.mockImplementationOnce(() => {
+      throw new Error("editor disposed");
+    });
+    expect(() => unmount()).not.toThrow();
   });
 });
