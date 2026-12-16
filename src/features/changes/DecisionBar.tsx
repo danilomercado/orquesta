@@ -8,15 +8,6 @@ import {
   limpio,
 } from "./changesApi";
 
-interface Props {
-  path: string | null;
-  slug: string | null;
-  /** Archivo seleccionado en la lista: es el que "Rechazar archivo" restaura a la base. */
-  archivo: string | null;
-  /** Se llama al terminar cada acción (bien o mal): la lista se vuelve a leer. */
-  onHecho: () => void;
-}
-
 /** Lo que se está por hacer. `archivo` se fija al abrir el diálogo, por si la selección cambia. */
 type Pedido = { accion: "rechazar"; archivo: string } | { accion: "aplicar" | "descartar" };
 
@@ -24,7 +15,7 @@ type Pedido = { accion: "rechazar"; archivo: string } | { accion: "aplicar" | "d
 type Fin = null | "aplicada" | "sin_limpiar" | "descartada";
 
 interface Aviso {
-  tipo: "ok" | "aviso" | "error";
+  tipo: "ok" | "aviso" | "error" | "fuerte";
   texto: string;
 }
 
@@ -111,31 +102,79 @@ function textos(p: Pedido): { titulo: string; texto: string; etiqueta: string; p
   }
 }
 
+/** Cómo terminó la tarea para la pantalla: la lista deja de leerse porque el worktree ya no está. */
+export type Decision = "aplicada" | "descartada";
+
+interface Props {
+  path: string | null;
+  slug: string | null;
+  /** Archivo seleccionado en la lista: es el que "Rechazar archivo" restaura a la base. */
+  archivo: string | null;
+  /** La tarea sigue corriendo: las tres acciones esperan (Rust también lo frena con `busy`). */
+  tareaViva?: boolean;
+  /** Cuenta los "Actualizar" que hace Danilo a mano (no los refrescos automáticos). */
+  refrescoManual?: number;
+  /** Se llama al terminar cada acción (bien o mal): la lista se vuelve a leer. */
+  onHecho: () => void;
+  /** Sube a `App` si hay una acción corriendo: mientras dure no se cambia de proyecto ni de tarea. */
+  onEnCurso: (enCurso: boolean) => void;
+  /** Aplicada o descartada por completo: la tarea terminó. */
+  onFin: (d: Decision) => void;
+}
+
 /**
  * Barra de decisión: rechazar un archivo, aplicar la tarea o descartarla. Las tres acciones
  * piden confirmación y no corren dos a la vez. El front solo manda `path`, `slug` y el
  * archivo tal cual vino de la lista; Rust valida todo.
  */
-export function DecisionBar({ path, slug, archivo, onHecho }: Props) {
+export function DecisionBar({
+  path,
+  slug,
+  archivo,
+  tareaViva = false,
+  refrescoManual = 0,
+  onHecho,
+  onEnCurso,
+  onFin,
+}: Props) {
   const [pedido, setPedido] = useState<Pedido | null>(null);
   const [ocupado, setOcupado] = useState(false);
   const [fin, setFin] = useState<Fin>(null);
   const [aviso, setAviso] = useState<Aviso | null>(null);
+  // Si la raíz quedó rara tras un error, Aplicar y Rechazar esperan a un "Actualizar" manual.
+  const [raizEn, setRaizEn] = useState<number | null>(null);
   // `ocupado` (estado) se actualiza en el próximo render: dos clics seguidos podrían pasar
   // los dos. La ref cambia al instante y es la que de verdad frena la segunda acción.
   const corriendo = useRef(false);
+  const zona = useRef<HTMLDivElement>(null);
+  const enfocar = useRef(false);
 
+  // Al confirmar, el diálogo se va y el foco no puede quedar en un botón ya deshabilitado:
+  // pasa a la zona de la barra (que no es un botón, pero acepta foco por código).
+  useEffect(() => {
+    if (pedido === null && enfocar.current) {
+      enfocar.current = false;
+      zona.current?.focus();
+    }
+  }, [pedido]);
+
+  const raizSucia = raizEn !== null && raizEn === refrescoManual;
   const cerrada = fin === "aplicada" || fin === "descartada";
-  const bloqueado = path === null || slug === null || ocupado || cerrada;
-  // Con el merge hecho pero sin limpiar solo queda Descartar.
-  const soloDescartar = bloqueado || fin === "sin_limpiar";
+  const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada;
+  // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
+  const soloDescartar = bloqueado || fin === "sin_limpiar" || raizSucia;
 
   const ejecutar = async (p: Pedido) => {
     if (corriendo.current || path === null || slug === null) return;
     corriendo.current = true;
+    enfocar.current = true;
+    onEnCurso(true);
     setPedido(null);
     setOcupado(true);
-    setAviso(null);
+    setAviso({
+      tipo: "aviso",
+      texto: "Trabajando… No cambies de proyecto ni arranques otra tarea hasta que termine.",
+    });
     try {
       if (p.accion === "rechazar") {
         await changesReject(path, slug, p.archivo);
@@ -144,6 +183,7 @@ export function DecisionBar({ path, slug, archivo, onHecho }: Props) {
         await changesDiscard(path, slug);
         setFin("descartada");
         setAviso({ tipo: "ok", texto: "Tarea descartada: se borraron el worktree y la rama." });
+        onFin("descartada");
       } else {
         const r = await changesApply(path, slug);
         if (r.cleaned) {
@@ -152,6 +192,7 @@ export function DecisionBar({ path, slug, archivo, onHecho }: Props) {
             tipo: "ok",
             texto: "Tarea aplicada a la rama actual. Se borraron el worktree y la rama.",
           });
+          onFin("aplicada");
         } else {
           setFin("sin_limpiar");
           setAviso({
@@ -162,10 +203,14 @@ export function DecisionBar({ path, slug, archivo, onHecho }: Props) {
         }
       }
     } catch (e) {
-      setAviso({ tipo: "error", texto: changesErrorMessage(e, p.accion) });
+      const fuerte = (e as { kind?: unknown } | null)?.kind === "root_dirty_after_error";
+      if (fuerte) setRaizEn(refrescoManual);
+      setAviso({ tipo: fuerte ? "fuerte" : "error", texto: changesErrorMessage(e, p.accion) });
     } finally {
       corriendo.current = false;
       setOcupado(false);
+      // Siempre se avisa, aunque la barra ya no esté montada: si no, App quedaría bloqueada.
+      onEnCurso(false);
       onHecho();
     }
   };
@@ -175,15 +220,16 @@ export function DecisionBar({ path, slug, archivo, onHecho }: Props) {
   };
 
   return (
-    <div className="decide">
-      {aviso !== null && (
-        <p
-          className={aviso.tipo === "error" ? "dlg-error" : "note"}
-          role={aviso.tipo === "error" ? "alert" : "status"}
-        >
-          {aviso.texto}
-        </p>
-      )}
+    <div className="decide" ref={zona} tabIndex={-1}>
+      {/* Siempre montada: el lector de pantalla anuncia los cambios de texto. */}
+      <p
+        className={`decide-aviso ${aviso?.tipo ?? ""}`}
+        role="status"
+        aria-live={aviso?.tipo === "error" || aviso?.tipo === "fuerte" ? "assertive" : "polite"}
+      >
+        {aviso?.texto ?? ""}
+      </p>
+      {tareaViva && <p className="note">La tarea sigue corriendo. Esperá a que termine.</p>}
       <button
         type="button"
         className="btn"

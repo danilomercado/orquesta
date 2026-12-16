@@ -117,17 +117,24 @@ const TOPE_LISTA = 20;
 
 /** Lo que Rust manda como texto (claves, rutas) se muestra limpio: sin control ni bidi, y acotado. */
 export function limpio(x: string): string {
+  // Por puntos de código (no por unidades UTF-16): no se parte un carácter en dos.
+  const chars = Array.from(x);
   let s = "";
-  for (const ch of x.slice(0, 200)) {
+  for (const ch of chars.slice(0, 200)) {
     const c = ch.codePointAt(0) ?? 0;
     const raro =
       c < 32 ||
       (c >= 127 && c <= 159) ||
+      c === 0x061c ||
+      (c >= 0x200b && c <= 0x200f) ||
+      c === 0x2028 ||
+      c === 0x2029 ||
       (c >= 0x202a && c <= 0x202e) ||
-      (c >= 0x2066 && c <= 0x2069);
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff;
     s += raro ? "?" : ch;
   }
-  return s;
+  return chars.length > 200 ? `${s}…` : s;
 }
 
 /** " (a, b)" con hasta 20 elementos de texto, o "" si no llegó una lista de textos. */
@@ -141,7 +148,7 @@ function lista(v: unknown): string {
 const POR_ACCION: Record<Accion, { git: string; otro: string }> = {
   listar: { git: "git falló al leer los cambios.", otro: "No se pudieron leer los cambios." },
   rechazar: {
-    git: "git falló al rechazar el archivo. Podés reintentar.",
+    git: "git falló al rechazar el archivo. Si sigue fallando, resolvelo a mano.",
     otro: "No se pudo rechazar el archivo.",
   },
   aplicar: {

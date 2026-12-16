@@ -5,6 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => h.invoke(.
 
 import {
   changesApply,
+  limpio,
   changesDiscard,
   changesErrorMessage,
   changesFile,
@@ -214,7 +215,9 @@ describe("changesErrorMessage de las acciones", () => {
   });
 
   it("git_error y lo desconocido dependen de la acción", () => {
-    expect(changesErrorMessage({ kind: "git_error" }, "rechazar")).toMatch(/rechazar/);
+    expect(changesErrorMessage({ kind: "git_error" }, "rechazar")).toMatch(
+      /Si sigue fallando, resolvelo a mano/,
+    );
     expect(changesErrorMessage({ kind: "git_error" }, "aplicar")).toMatch(/aplicar/);
     expect(changesErrorMessage({ kind: "git_error" }, "descartar")).toMatch(/descartar/);
     expect(changesErrorMessage({ kind: "raro" }, "descartar")).toBe(
@@ -223,5 +226,21 @@ describe("changesErrorMessage de las acciones", () => {
     expect(changesErrorMessage({ kind: "raro" }, "rechazar")).toBe(
       "No se pudo rechazar el archivo.",
     );
+  });
+});
+
+describe("limpio", () => {
+  it("reemplaza control, bidi, ancho cero y separadores de línea", () => {
+    const raros = [0x0, 0x7f, 0x61c, 0x200b, 0x200f, 0x2028, 0x2029, 0x202e, 0x2066, 0xfeff];
+    for (const c of raros) expect(limpio(`a${String.fromCodePoint(c)}b`), String(c)).toBe("a?b");
+    expect(limpio("normal ñ/é.ts")).toBe("normal ñ/é.ts");
+  });
+
+  it("corta a 200 puntos de código con puntos suspensivos, sin partir un emoji", () => {
+    const r = limpio("😀".repeat(250));
+    expect(Array.from(r)).toHaveLength(201);
+    expect(r.endsWith("…")).toBe(true);
+    expect(r.startsWith("😀".repeat(200))).toBe(true);
+    expect(limpio("a".repeat(200))).toBe("a".repeat(200));
   });
 });

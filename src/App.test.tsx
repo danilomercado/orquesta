@@ -65,11 +65,12 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
   ...tasks,
 }));
 
-const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), montajes: 0 }));
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), apply: vi.fn(), montajes: 0 }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
   changesList: cambios.list,
   changesFile: cambios.file,
+  changesApply: cambios.apply,
 }));
 vi.mock("./features/diff/DiffView", async () => {
   const { useEffect } = await import("react");
@@ -545,5 +546,64 @@ describe("el diff", () => {
     fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
     await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=dos"));
     expect(cambios.montajes).toBe(1);
+  });
+});
+
+describe("barra de decisión en la app", () => {
+  const unaLista = {
+    base: "b",
+    truncated: false,
+    files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+  };
+  const decidir = (n: string) => screen.getByRole("button", { name: n });
+
+  /** Arranca una tarea, la deja terminar (la terminal sale) y abre el diálogo de Aplicar. */
+  async function listaParaAplicar() {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x", task_id: "t1" });
+    cambios.list.mockResolvedValue(unaLista);
+    cambios.file.mockResolvedValue({
+      base: { kind: "missing" },
+      current: { kind: "text", text: "" },
+    });
+    await conEquipo();
+    await arrancarTarea();
+    expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(true); // viva
+    act(() => term.onExit?.(0));
+    await waitFor(() =>
+      expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(decidir("Aplicar a la rama actual"));
+  }
+  const botonDelDialogo = (n: string) =>
+    [...screen.getByRole("dialog").querySelectorAll("button")].find((b) => b.textContent === n)!;
+
+  it("tras aplicar bien, muestra Tarea aplicada y no el error de la lista", async () => {
+    await listaParaAplicar();
+    cambios.apply.mockResolvedValue({ cleaned: true });
+    fireEvent.click(botonDelDialogo("Aplicar"));
+    expect((await screen.findAllByText("Tarea aplicada")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByText(/todavía no existe/)).toBeNull();
+  });
+
+  it("con una acción en curso no se cambia de proyecto ni se arranca otra tarea, y el resultado se ve", async () => {
+    await listaParaAplicar();
+    let terminar!: (v: { cleaned: boolean }) => void;
+    cambios.apply.mockReturnValue(new Promise((ok) => (terminar = ok)));
+    fireEvent.click(botonDelDialogo("Aplicar"));
+    await waitFor(() => expect(cambios.apply).toHaveBeenCalled());
+    // Cambiar de proyecto: no pasa nada (ni siquiera se llega a project_open).
+    api.projectPick.mockResolvedValue(String.raw`C:\proy\otro`);
+    api.projectOpen.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await act(async () => {});
+    expect(api.projectOpen).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "demo" })).toBeTruthy();
+    // Otra tarea: el botón sigue apagado.
+    expect(nueva().disabled).toBe(true);
+    await act(async () => terminar({ cleaned: false }));
+    expect((await screen.findAllByText(/El merge se hizo/)).length).toBeGreaterThan(0);
+    expect(nueva().disabled).toBe(false);
   });
 });

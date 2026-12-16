@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import "./App.css";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
-import { DecisionBar } from "./features/changes/DecisionBar";
+import { DecisionBar, type Decision } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
@@ -70,6 +70,8 @@ interface Task {
   slug: string | null;
   taskId: string | null;
   estado: "corriendo" | "error" | "terminada";
+  /** Cómo se resolvió: con el worktree ya borrado, la lista de cambios no tiene qué mostrar. */
+  decision: Decision | null;
 }
 
 function App() {
@@ -80,6 +82,16 @@ function App() {
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   const nextKey = useRef(1);
+  // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
+  // Mientras dure no se cambia de proyecto ni se arranca otra tarea: el resultado se vería
+  // en una barra que ya no es la de esa tarea. El ref lo leen los callbacks sin re-crearse.
+  const [accion, setAccion] = useState(false);
+  const accionRef = useRef(false);
+  const enCurso = useCallback((v: boolean) => {
+    accionRef.current = v;
+    setAccion(v);
+  }, []);
+  const [manual, setManual] = useState(0);
   const actual = useRef({ project, viva: false });
   useEffect(() => {
     actual.current = { project, viva: task?.estado === "corriendo" };
@@ -92,6 +104,7 @@ function App() {
 
   const abrirProyecto = useCallback((p: Project) => {
     const otro = p.path !== actual.current.project?.path;
+    if (otro && accionRef.current) return; // acción en curso: no se cambia nada
     if (otro && actual.current.viva) {
       if (!permiso.current) return; // sin confirmación no se cambia nada
       permiso.current = false;
@@ -106,6 +119,7 @@ function App() {
   // toque nada (project_open, y por lo tanto tampoco project_init): Cancelar no deja rastros.
   const confirmarCambio = useCallback((path: string) => {
     permiso.current = false;
+    if (accionRef.current) return Promise.resolve(false); // antes de tocar nada
     const actualPath = actual.current.project?.path;
     if (!actual.current.viva || (actualPath !== undefined && mismaRuta(path, actualPath)))
       return Promise.resolve(true);
@@ -147,6 +161,7 @@ function App() {
       slug: null,
       taskId: null,
       estado: "corriendo",
+      decision: null,
     });
 
   // `launch` es lo único que la terminal sabe de la tarea. Los cambios de estado se aplican
@@ -204,7 +219,7 @@ function App() {
       <div className="body">
         <TeamPanel
           project={project}
-          tareaViva={viva}
+          tareaViva={viva || accion}
           borrador={borrador}
           vivo={task === null ? undefined : { agenteId: task.devId, estado: estadoDev }}
           onArrancar={arrancar}
@@ -220,7 +235,15 @@ function App() {
               <div>
                 {conTarea ? (
                   <>
-                    <h1>{task.estado === "terminada" ? "La tarea terminó" : task.prompt}</h1>
+                    <h1>
+                      {task.decision === "aplicada"
+                        ? "Tarea aplicada"
+                        : task.decision === "descartada"
+                          ? "Tarea descartada"
+                          : task.estado === "terminada"
+                            ? "La tarea terminó"
+                            : task.prompt}
+                    </h1>
                     <p>
                       {task.slug === null ? (
                         "Arrancando…"
@@ -254,7 +277,14 @@ function App() {
 
             <section className="review" aria-label="Cambios">
               <nav className="files" aria-label="Archivos cambiados">
-                {task?.slug != null && (
+                {task?.decision != null && (
+                  <p className="files-note" role="status">
+                    {task.decision === "aplicada"
+                      ? "La tarea se aplicó a la rama actual."
+                      : "La tarea se descartó: ya no hay worktree."}
+                  </p>
+                )}
+                {task?.slug != null && task.decision === null && (
                   <ChangesList
                     files={cambios.files}
                     seleccionado={cambios.seleccionado}
@@ -262,7 +292,10 @@ function App() {
                     error={cambios.error}
                     cargando={cambios.cargando}
                     onElegir={cambios.elegir}
-                    onRefrescar={cambios.refrescar}
+                    onRefrescar={() => {
+                      setManual((n) => n + 1);
+                      cambios.refrescar();
+                    }}
                   />
                 )}
               </nav>
@@ -319,7 +352,11 @@ function App() {
             path={project?.path ?? null}
             slug={task?.slug ?? null}
             archivo={cambios.seleccionado}
+            tareaViva={viva}
+            refrescoManual={manual}
             onHecho={cambios.refrescar}
+            onEnCurso={enCurso}
+            onFin={(d) => task !== null && cambiar(task.key, { decision: d })}
           />
         </aside>
       </div>

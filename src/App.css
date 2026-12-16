@@ -265,6 +265,36 @@
   flex-direction: column;
   gap: 10px;
 }
+.decide:focus {
+  outline: none;
+}
+.decide-aviso {
+  margin: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+.decide-aviso:empty {
+  display: none;
+}
+.decide-aviso.ok {
+  color: var(--ok);
+}
+.decide-aviso.aviso {
+  color: var(--dim);
+}
+.decide-aviso.error {
+  color: var(--bad);
+}
+.decide-aviso.fuerte {
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--bad);
+  border-left-width: 4px;
+  border-radius: 7px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
 .decide .row {
   display: flex;
   gap: 8px;

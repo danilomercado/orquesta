@@ -437,8 +437,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
-- Estado: partida en seis (T4.3a a T4.3c3 hechas).
-- Partida en seis:
+- Estado: partida en ocho (T4.3a a T4.3d3 hechas; falta T4.3d4).
+- Partida en ocho:
 
 #### T4.3a Rechazar un archivo (Rust)
 - Archivos: `src-tauri/src/git/actions.rs` (nuevo), `Busy` en `ChangesError`, `valid_rel` a `pub(super)`, `Hooks::worktree_busy` en `hooks/mod.rs` y registro en `lib.rs`.
@@ -517,6 +517,26 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src/features/changes/DecisionBar.tsx` (nuevo), `App.tsx`, `App.css`.
 - Detalle: botones Rechazar archivo (el seleccionado), Aplicar y Descartar, los tres con confirmación en un diálogo que dice qué va a pasar. Una sola acción a la vez (ref síncrona + botones deshabilitados). Después de cada acción se refresca la lista. `cleaned: false` avisa que el merge se hizo y que se puede descartar después (queda solo Descartar). Tras aplicar o descartar con éxito la barra queda cerrada. El botón pasó a "Aplicar a la rama actual" (el merge va a la rama de la raíz, no siempre `main`). Los mensajes de `git_programs` aparecen en la lista de cambios (vía `useChanges`) y Descartar sigue disponible.
 - Estado: hecha (sin prueba visual ni con `claude` real).
+
+#### T4.3d3 Arreglos de la barra de decisión (pantalla)
+- Archivos: `DecisionBar.tsx`, `App.tsx` (más `changesApi.ts` y `App.css`, líneas sueltas).
+- Detalle (anotaciones de la auditoría de T4.3d1/T4.3d2 y dudas de Danilo):
+  - M1: `App` guarda "hay una acción en curso" (estado + ref síncrona). Mientras dure no se cambia de proyecto (`confirmarCambio` devuelve `false` antes de tocar nada y `abrirProyecto` no cambia) ni se arranca otra tarea (`TeamPanel` recibe `tareaViva || accion`). `DecisionBar` avisa `onEnCurso(false)` en el `finally` aunque ya no esté montada.
+  - B4: test con dos confirmaciones en el mismo `act` (solo la ref `corriendo` las frena). Probado con mutación.
+  - M2: tests de foco (Cancelar al abrir, Enter ahí no ejecuta, Tab atrapado, foco vuelve al botón que abrió, foco a la zona de la barra tras confirmar) y de cambio de tarea con una promesa pendiente.
+  - B5 y duda 3: con la tarea viva los tres botones están apagados y se lee "La tarea sigue corriendo" (Rust con `busy` es la segunda barrera).
+  - Duda 1: tras aplicar o descartar bien, `Task.decision` pasa a `aplicada`/`descartada`: el título dice "Tarea aplicada/descartada" y se oculta la lista (no se muestra el error `no_worktree`). Con `cleaned: false` se mantiene el aviso y el botón Descartar.
+  - B6: `git_error` al rechazar dice "Si sigue fallando, resolvelo a mano".
+  - B7: `root_dirty_after_error` con estilo fuerte (`--bad`, borde grueso) y sin Aplicar ni Rechazar hasta un "Actualizar" manual de la lista (contador `refrescoManual`; los refrescos automáticos no cuentan); Descartar queda.
+  - B8: `limpio` corta por puntos de código (200, con "…") y reemplaza también U+200B a U+200F, U+061C, U+FEFF, U+2028 y U+2029.
+  - B9: tras confirmar el foco va a la zona de la barra (`tabIndex=-1`); la región viva (`role=status`, `aria-live` asertivo en errores) está siempre montada.
+  - Duda 2 de Danilo: no se agrega Descartar dentro del mensaje de la lista.
+- Estado: hecha
+
+#### T4.3d4 Rama destino visible y verificada
+- Archivos: Rust (`changes.rs`, `actions.rs`) y pantalla (`changesApi.ts`, `DecisionBar.tsx`, `App.tsx`).
+- Detalle: `changes_list` devuelve `root_branch` (rama actual de la raíz, `null` con HEAD suelto). `changes_apply` recibe `branch` (la que vio Danilo) y, antes de tocar nada, verifica que sea exactamente la rama actual; si no, kind `branch_changed`. Pantalla: el diálogo de Aplicar dice "Aplicar la tarea a <rama>", sin rama (HEAD suelto) Aplicar queda apagado con el motivo, y `branch_changed` se explica y refresca.
+- Estado: parte Rust en curso (pantalla pendiente de la auditoría).
 
 ### T4.4 Tareas en paralelo
 - Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).
