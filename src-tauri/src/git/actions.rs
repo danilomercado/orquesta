@@ -33,16 +33,54 @@ fn check_empty_hooks(dir: &Path) -> Result<(), ChangesError> {
 /// `fsmonitor` apagado), sin hooks, sin red y con rutas literales (`[`, `*` y `?` de
 /// un nombre de archivo no son comodines).
 fn write_git(wt: &Path, hooks: &Path, args: &[&str]) -> Result<(), ChangesError> {
+    write_git_in(wt, hooks, args, None)
+}
+
+/// Como `write_git`, con `input` por stdin (lista de rutas para `--pathspec-from-file=-`).
+fn write_git_in(
+    wt: &Path,
+    hooks: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<(), ChangesError> {
+    use std::io::Write;
     let hooks = hooks.to_str().ok_or(ChangesError::GitError)?;
-    let out = run(git_command(wt)
-        .env("GIT_NO_LAZY_FETCH", "1")
+    let mut cmd = git_command(wt);
+    cmd.env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_EDITOR", "true") // nunca abre un editor
         .arg("--no-optional-locks")
         .arg("-c")
         .arg(format!("core.hooksPath={hooks}"))
         .arg("--literal-pathspecs")
         .args(args)
-        .stdin(Stdio::null()))?;
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ChangesError::GitMissing,
+        _ => ChangesError::GitError,
+    })?;
+    // Se escribe en un hilo: si git llena la pipe de salida mientras nosotros seguimos
+    // escribiendo, los dos se esperarían para siempre. El stdin se cierra al soltarlo;
+    // un `BrokenPipe` (git murió antes de leer) lo dice el estado de salida.
+    let writer = match (input, child.stdin.take()) {
+        (Some(data), Some(mut stdin)) => {
+            let data = data.to_vec();
+            Some(std::thread::spawn(move || {
+                let _ = stdin.write_all(&data);
+            }))
+        }
+        _ => None,
+    };
+    let out = child.wait_with_output();
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    let out = out.map_err(|_| ChangesError::GitError)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -469,6 +507,34 @@ fn settled(root: &Path, head_before: &str) -> Result<bool, ChangesError> {
     Ok(rev(root, "HEAD")? == head_before && git_out(root, &status)?.is_empty())
 }
 
+/// Recorre `p` (relativa, con `/`) componente por componente desde `base`:
+/// - `links`: la ruta no es válida (`valid_rel`) o algún componente que existe es un
+///   reparse point (git escribiría o leería afuera). Con `core.protectNTFS=false` git
+///   acepta `\` o `..` en el árbol: `x\algo.txt` sería un solo componente y se
+///   saltearía el chequeo de la junction `x`;
+/// - `would_overwrite` (solo con `files_block`): un componente que no es el último
+///   existe y no es carpeta; git lo borraría para crear la carpeta (`.env` ignorado
+///   contra una rama que agrega `.env/x`).
+fn check_components(base: &Path, p: &str, files_block: bool) -> Result<(), ChangesError> {
+    if !valid_rel(p) {
+        return Err(ChangesError::Links);
+    }
+    let mut cur = base.to_path_buf();
+    let mut partes = p.split('/').peekable();
+    while let Some(c) = partes.next() {
+        cur.push(c);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_symlink() => return Err(ChangesError::Links),
+            Ok(m) if files_block && partes.peek().is_some() && !m.is_dir() => {
+                return Err(ChangesError::WouldOverwrite);
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 /// Lo que el merge va a escribir en la raíz: `diff --name-status` entre la base y la
 /// rama. Antes de mergear (si no, el merge escribiría igual):
 /// - `links`: algún componente que ya existe en la raíz es un reparse point (una junction
@@ -491,26 +557,7 @@ fn check_merge_paths(root: &Path, base: &str, full: &str) -> Result<(), ChangesE
         return Err(ChangesError::GitError);
     }
     for (_, p) in &items {
-        // Con `core.protectNTFS=false` git acepta `\` o `..` en el árbol: `x\algo.txt`
-        // sería un solo componente y se saltearía el chequeo de la junction `x`.
-        if !valid_rel(p) {
-            return Err(ChangesError::Links);
-        }
-        let mut cur = root.to_path_buf();
-        let mut partes = p.split('/').peekable();
-        while let Some(c) = partes.next() {
-            cur.push(c);
-            match std::fs::symlink_metadata(&cur) {
-                Ok(m) if m.is_symlink() => return Err(ChangesError::Links),
-                // Un archivo en medio de la ruta: git lo borraría para crear la carpeta
-                // (`.env` ignorado contra una rama que agrega `.env/x`).
-                Ok(m) if partes.peek().is_some() && !m.is_dir() => {
-                    return Err(ChangesError::WouldOverwrite);
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
+        check_components(root, p, true)?;
     }
     let nuevas: Vec<&str> = items
         .iter()
@@ -573,12 +620,92 @@ fn after_failed_merge(
     r.unwrap_or(ChangesError::RootDirtyAfterError)
 }
 
+/// Rutas con cambios sin commitear del worktree, sin tope: distintas de HEAD (incluye lo
+/// ya en el índice y los borrados) y sin seguimiento. Con un repo anidado sin seguimiento
+/// (`sub/`) es `uncommitted`.
+fn pending_paths(wt: &Path) -> Result<Vec<String>, ChangesError> {
+    let tracked = git_out(
+        wt,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+            "--",
+        ],
+    )?;
+    let others = git_out(wt, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut set = std::collections::BTreeSet::new();
+    for p in fields(&tracked).into_iter().chain(fields(&others)) {
+        // Un repo anidado sin seguimiento sale como `sub/` (git no entra a otro repo):
+        // no se puede commitear y la limpieza lo borraría. Se corta sin tocar nada.
+        if p.ends_with(b"/") {
+            return Err(ChangesError::Uncommitted);
+        }
+        set.insert(utf8(p).ok_or(ChangesError::GitError)?.to_string());
+    }
+    Ok(set.into_iter().collect())
+}
+
+/// Commitea en el worktree exactamente `paths` (los cambios que Danilo vio):
+/// 1. ninguna ruta atraviesa un reparse point (`links`): `add` seguiría la junction;
+/// 2. staging explícito `add -A --pathspec-from-file=- --pathspec-file-nul` (rutas por
+///    stdin separadas por NUL: sin límite de largo ni problemas con nombres raros);
+/// 3. cinturón: lo que quedó en el índice tiene que ser el mismo conjunto (si no,
+///    `git_error`);
+/// 4. commit sin `-a` ni pathspec, con hooks aislados.
+///
+/// Si algo falla después del staging, `reset -q` deja el índice del worktree limpio
+/// (los archivos no se tocan nunca).
+fn commit_pending(
+    wt: &Path,
+    hooks: &Path,
+    slug: &str,
+    paths: &[String],
+) -> Result<(), ChangesError> {
+    for p in paths {
+        check_components(wt, p, false)?;
+    }
+    let input = paths.join("\0");
+    let add = ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"];
+    let r = (|| {
+        write_git_in(wt, hooks, &add, Some(input.as_bytes()))?;
+        let staged = git_out(
+            wt,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "HEAD",
+                "--",
+            ],
+        )?;
+        let staged: std::collections::BTreeSet<&[u8]> = fields(&staged).into_iter().collect();
+        let want: std::collections::BTreeSet<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
+        if staged != want {
+            return Err(ChangesError::GitError);
+        }
+        let msg = format!("Cambios de la tarea {slug} (Orquesta)");
+        write_git(wt, hooks, &["commit", "-q", "-m", &msg])
+    })();
+    if r.is_err() {
+        let _ = write_git(wt, hooks, &["reset", "-q"]);
+    }
+    r
+}
+
 /// Aplica la tarea a la rama actual de la raíz: merge `--no-ff` de `worktree-<slug>` y
 /// después `teardown` con `branch -d`. Nada se toca si falla una validación:
 /// `inspect`, identidad de git (`git_identity`), raíz en una rama (no `detached`) que
 /// no es la de la tarea, sin operación en curso (`in_progress`), sin cambios en archivos
 /// con seguimiento (`dirty`: los archivos sin seguimiento no cuentan, `.claude/worktrees/`
-/// aparece así), worktree sin cambios sin commitear (`uncommitted`), con al menos un
+/// aparece así). Si el worktree tiene cambios sin commitear se commitean (`commit_pending`:
+/// `links`, `git_error`; `uncommitted` solo si lo pendiente no es un archivo). Con al menos un
 /// commit respecto de la base (`empty`) y sin enlaces ni archivos de Danilo que el merge
 /// pise (`check_merge_paths`). Si el merge falla, `after_failed_merge` deja la raíz como
 /// estaba (`conflict`, `git_error`) o avisa si no pudo (`root_dirty_after_error`). Si el
@@ -608,6 +735,14 @@ fn apply_task(
     if !settled(root, &head_before)? {
         return Err(ChangesError::Dirty);
     }
+    // Todo lo anterior no toca nada: recién ahora se commitea en el worktree.
+    let pending = pending_paths(&loc.worktree)?;
+    if !pending.is_empty() {
+        check_empty_hooks(hooks)?;
+        commit_pending(&loc.worktree, hooks, slug, &pending)?;
+    }
+    // Lo que no entró (submódulo sucio, lo que `pending` no vio): no se mergea. Si ya se
+    // commiteó, el worktree queda con ese commit.
     if !git_out(&loc.worktree, &["status", "--porcelain", "-z"])?.is_empty() {
         return Err(ChangesError::Uncommitted);
     }
@@ -1541,20 +1676,259 @@ mod tests {
         assert!(salida(&r, &["log", "-1", "--format=%s"]).contains("worktree-tarea"));
     }
 
+    fn wt_head(wt: &Path) -> String {
+        salida(wt, &["rev-parse", "HEAD"])
+    }
+
+    /// Nada se commiteó en el worktree: mismo HEAD, índice vacío y los archivos siguen.
+    fn wt_sin_commitear(wt: &Path, head: &str) {
+        assert_eq!(wt_head(wt), head);
+        assert_eq!(salida(wt, &["diff", "--cached", "--name-only"]), "");
+    }
+
     #[test]
-    fn aplicar_con_cambios_sin_commitear_es_uncommitted_y_no_toca_nada() {
+    fn aplicar_commitea_modificado_nuevo_y_borrado_del_worktree() {
         let t = TempDir::new();
         let (r, wt) = setup(&t);
         identidad(&r);
-        put(&wt, "mod.txt", b"cambio\n");
+        put(
+            &wt,
+            "mod.txt",
+            b"1
+2
+3
+4
+",
+        );
+        put(
+            &wt,
+            "dir/nuevo.txt",
+            b"n
+",
+        ); // sin seguimiento
+        std::fs::remove_file(wt.join("borrar.txt")).unwrap();
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: true }));
+        assert_eq!(
+            leer(&r.join("mod.txt")),
+            "1
+2
+3
+4
+"
+        );
+        assert_eq!(
+            leer(&r.join("dir/nuevo.txt")),
+            "n
+"
+        );
+        assert!(!r.join("borrar.txt").exists());
+        let log = salida(&r, &["log", "--format=%s"]);
+        assert!(log.contains("Cambios de la tarea tarea (Orquesta)"));
+        assert!(salida(&r, &["status", "--porcelain", "-uno"]).is_empty());
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_con_el_worktree_limpio_no_hace_un_commit_extra() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        let head = wt_head(&wt);
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: true }));
+        let log = salida(&r, &["log", "--format=%s"]);
+        assert!(!log.contains("Cambios de la tarea"));
+        assert_eq!(salida(&r, &["rev-parse", "HEAD^2"]), head);
+    }
+
+    #[test]
+    fn aplicar_sin_identidad_no_commitea_en_el_worktree() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        put(
+            &wt,
+            "extra.txt",
+            b"e
+",
+        );
+        g(&r, &["config", "user.name", ""]);
+        let head = wt_head(&wt);
+        assert_eq!(ap(&t, &r), Err(ChangesError::GitIdentity));
+        wt_sin_commitear(&wt, &head);
+        assert!(wt.join("extra.txt").exists());
+    }
+
+    #[test]
+    fn aplicar_si_la_raiz_esta_sucia_no_commitea_en_el_worktree() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        put(
+            &wt,
+            "extra.txt",
+            b"e
+",
+        );
+        put(
+            &r,
+            "mod.txt",
+            b"sucio en la raiz
+",
+        );
+        let head = wt_head(&wt);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Dirty));
+        wt_sin_commitear(&wt, &head);
+        assert!(wt.join("extra.txt").exists());
+        assert_eq!(
+            leer(&r.join("mod.txt")),
+            "sucio en la raiz
+"
+        );
+    }
+
+    #[test]
+    fn aplicar_si_la_firma_falla_el_indice_del_worktree_queda_igual() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        put(
+            &wt, "mod.txt", b"cambio
+",
+        );
+        put(
+            &wt,
+            "extra.txt",
+            b"e
+",
+        );
+        g(&r, &["config", "commit.gpgsign", "true"]);
+        g(&r, &["config", "gpg.program", "no-existe-xyz"]);
+        let head = wt_head(&wt);
+        assert_eq!(ap(&t, &r), Err(ChangesError::GitError));
+        wt_sin_commitear(&wt, &head);
+        assert_eq!(
+            leer(&wt.join("mod.txt")),
+            "cambio
+"
+        );
+        assert_eq!(
+            leer(&wt.join("extra.txt")),
+            "e
+"
+        );
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_con_una_junction_en_la_lista_del_worktree_es_links_y_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        let fuera = t.path().join("fuera");
+        std::fs::create_dir_all(&fuera).unwrap();
+        std::fs::write(
+            fuera.join("dato.txt"),
+            "afuera
+",
+        )
+        .unwrap();
+        if !junction(&wt.join("enlace"), &fuera) {
+            eprintln!("no se pudo crear la junction: test omitido");
+            return;
+        }
+        put(
+            &wt,
+            "extra.txt",
+            b"e
+",
+        );
+        let head = wt_head(&wt);
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Links));
+        wt_sin_commitear(&wt, &head);
+        assert_eq!(antes, raiz(&r));
+        assert_eq!(
+            leer(&wt.join("extra.txt")),
+            "e
+"
+        );
+        assert_eq!(
+            leer(&fuera.join("dato.txt")),
+            "afuera
+"
+        );
+        assert_eq!(fuera.read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn aplicar_con_un_repo_anidado_sin_seguimiento_es_uncommitted_y_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        g(&wt, &["init", "-q", "herramienta"]);
+        put(
+            &wt,
+            "herramienta/dato.txt",
+            b"d
+",
+        );
+        put(
+            &wt, "mod.txt", b"cambio
+",
+        );
+        let head = wt_head(&wt);
         let antes = raiz(&r);
         assert_eq!(ap(&t, &r), Err(ChangesError::Uncommitted));
-        std::fs::write(wt.join("mod.txt"), "1\n2\n3\n").ok();
-        g(&wt, &["checkout", "--", "mod.txt"]);
-        put(&wt, "suelto.txt", b"s\n"); // sin seguimiento también cuenta
-        assert_eq!(ap(&t, &r), Err(ChangesError::Uncommitted));
+        wt_sin_commitear(&wt, &head);
         assert_eq!(antes, raiz(&r));
+        assert!(wt.join("herramienta/.git").exists());
+        assert_eq!(
+            leer(&wt.join("herramienta/dato.txt")),
+            "d
+"
+        );
+        assert_eq!(
+            leer(&wt.join("mod.txt")),
+            "cambio
+"
+        );
         assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_si_el_cinturon_no_coincide_es_git_error_y_limpia_el_indice() {
+        // El índice tiene algo que no está en la lista: no se commitea.
+        let t = TempDir::new();
+        let (_, wt) = con_trabajo(&t);
+        put(
+            &wt,
+            "extra.txt",
+            b"e
+",
+        );
+        let head = wt_head(&wt);
+        let hooks = t.path().join("hooks-vacios");
+        std::fs::create_dir_all(&hooks).unwrap();
+        g(&wt, &["add", "mod.txt"]); // ya en el índice, fuera de la lista
+        put(
+            &wt, "mod.txt", b"otro
+",
+        );
+        g(&wt, &["add", "mod.txt"]);
+        let lista = vec!["extra.txt".to_string()];
+        assert_eq!(
+            commit_pending(&wt, &hooks, "tarea", &lista),
+            Err(ChangesError::GitError)
+        );
+        wt_sin_commitear(&wt, &head);
+    }
+
+    #[test]
+    fn rutas_no_validas_o_con_enlaces_son_links() {
+        let t = TempDir::new();
+        let d = t.path();
+        for p in ["x\\algo.txt", "a/../b", "a/./b", ""] {
+            assert_eq!(
+                check_components(d, p, false),
+                Err(ChangesError::Links),
+                "{p}"
+            );
+        }
+        assert_eq!(check_components(d, "a/b.txt", false), Ok(()));
     }
 
     #[test]
