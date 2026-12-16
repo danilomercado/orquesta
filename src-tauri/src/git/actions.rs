@@ -428,7 +428,7 @@ fn root_branch(root: &Path) -> Result<String, ChangesError> {
     }
 }
 
-/// ¿Hay una operación a medias en la raíz (merge, cherry-pick, revert, rebase)?
+/// ¿Hay una operación a medias en la raíz (merge, cherry-pick, revert, rebase, secuencia)?
 fn in_progress(root: &Path) -> Result<bool, ChangesError> {
     for name in [
         "MERGE_HEAD",
@@ -436,6 +436,7 @@ fn in_progress(root: &Path) -> Result<bool, ChangesError> {
         "REVERT_HEAD",
         "rebase-merge",
         "rebase-apply",
+        "sequencer",
     ] {
         let out = git_out(root, &["rev-parse", "--git-path", name])?;
         let rel = String::from_utf8_lossy(&out).trim().to_string();
@@ -446,15 +447,143 @@ fn in_progress(root: &Path) -> Result<bool, ChangesError> {
     Ok(false)
 }
 
+/// `git var` sale con error si no puede armar la identidad (mismo criterio que
+/// `project_init`: por el código de salida, no por el texto).
+fn has_identity(root: &Path) -> Result<bool, ChangesError> {
+    for var in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
+        if !run(git_command(root).args(["var", var]))?.status.success() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn rev(root: &Path, r: &str) -> Result<String, ChangesError> {
+    let out = git_out(root, &["rev-parse", "--verify", r])?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// HEAD de la raíz es `head_before` y no hay cambios en archivos con seguimiento.
+fn settled(root: &Path, head_before: &str) -> Result<bool, ChangesError> {
+    let status = ["status", "--porcelain", "-z", "--untracked-files=no"];
+    Ok(rev(root, "HEAD")? == head_before && git_out(root, &status)?.is_empty())
+}
+
+/// Lo que el merge va a escribir en la raíz: `diff --name-status` entre la base y la
+/// rama. Antes de mergear (si no, el merge escribiría igual):
+/// - `links`: algún componente que ya existe en la raíz es un reparse point (una junction
+///   en la raíz haría que git escriba afuera del proyecto);
+/// - `would_overwrite`: una ruta que la rama agrega o cambia no está en HEAD de la raíz
+///   pero existe en disco (sin seguimiento o ignorada): git pisaría el archivo de Danilo.
+fn check_merge_paths(root: &Path, base: &str, full: &str) -> Result<(), ChangesError> {
+    let out = git_out(
+        root,
+        &["diff", "--name-status", "-z", "--no-renames", base, full],
+    )?;
+    let campos = fields(&out);
+    let mut items = Vec::new();
+    for par in campos.as_chunks::<2>().0 {
+        // Una ruta que no es UTF-8 no se puede revisar: no se sigue.
+        let (st, p) = (utf8(par[0]), utf8(par[1]));
+        items.push(st.zip(p).ok_or(ChangesError::GitError)?);
+    }
+    if items.len() * 2 != campos.len() {
+        return Err(ChangesError::GitError);
+    }
+    for (_, p) in &items {
+        // Con `core.protectNTFS=false` git acepta `\` o `..` en el árbol: `x\algo.txt`
+        // sería un solo componente y se saltearía el chequeo de la junction `x`.
+        if !valid_rel(p) {
+            return Err(ChangesError::Links);
+        }
+        let mut cur = root.to_path_buf();
+        let mut partes = p.split('/').peekable();
+        while let Some(c) = partes.next() {
+            cur.push(c);
+            match std::fs::symlink_metadata(&cur) {
+                Ok(m) if m.is_symlink() => return Err(ChangesError::Links),
+                // Un archivo en medio de la ruta: git lo borraría para crear la carpeta
+                // (`.env` ignorado contra una rama que agrega `.env/x`).
+                Ok(m) if partes.peek().is_some() && !m.is_dir() => {
+                    return Err(ChangesError::WouldOverwrite);
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    let nuevas: Vec<&str> = items
+        .iter()
+        .filter(|(st, _)| !st.starts_with('D'))
+        .map(|(_, p)| *p)
+        .collect();
+    for lote in nuevas.chunks(100) {
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only"];
+        args.extend(["HEAD", "--"]);
+        args.extend(lote);
+        let en_head = git_out(root, &args)?;
+        let en_head: std::collections::HashSet<&[u8]> = fields(&en_head).into_iter().collect();
+        for p in lote {
+            let ya_esta = en_head.contains(p.as_bytes());
+            if !ya_esta && std::fs::symlink_metadata(root.join(p)).is_ok() {
+                return Err(ChangesError::WouldOverwrite);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// El merge falló: devuelve el error a informar dejando la raíz como estaba.
+/// - Con MERGE_HEAD (conflicto, o commit que falló) solo se aborta si es NUESTRO merge (MERGE_HEAD es el sha
+///   de la rama que leímos antes); si no, `in_progress` y no se toca.
+/// - Sin MERGE_HEAD, git pudo haber escrito el índice y archivos antes de morir (firma
+///   fallida, hook): si la raíz quedó sucia, `reset --merge` a HEAD de antes.
+///
+/// Si después no quedó HEAD de antes y limpia, `root_dirty_after_error`, para avisar fuerte.
+fn after_failed_merge(
+    root: &Path,
+    hooks: &Path,
+    head_before: &str,
+    branch_sha: &str,
+) -> ChangesError {
+    let r = (|| -> Result<ChangesError, ChangesError> {
+        if in_progress(root)? {
+            if rev(root, "MERGE_HEAD")? != branch_sha {
+                return Ok(ChangesError::InProgress);
+            }
+            // Conflicto = hay rutas sin resolver; si no, el merge salió bien pero falló
+            // el commit (firma, hook): es un fallo de git, no un conflicto.
+            let conflicto = !git_out(root, &["ls-files", "-u", "-z"])?.is_empty();
+            write_git(root, hooks, &["merge", "--abort"])?;
+            return Ok(match (settled(root, head_before)?, conflicto) {
+                (false, _) => ChangesError::RootDirtyAfterError,
+                (true, true) => ChangesError::Conflict,
+                (true, false) => ChangesError::GitError,
+            });
+        }
+        if !settled(root, head_before)? && rev(root, "HEAD")? == head_before {
+            write_git(root, hooks, &["reset", "-q", "--merge", head_before])?;
+        }
+        Ok(if settled(root, head_before)? {
+            ChangesError::GitError
+        } else {
+            ChangesError::RootDirtyAfterError
+        })
+    })();
+    r.unwrap_or(ChangesError::RootDirtyAfterError)
+}
+
 /// Aplica la tarea a la rama actual de la raíz: merge `--no-ff` de `worktree-<slug>` y
 /// después `teardown` con `branch -d`. Nada se toca si falla una validación:
-/// `inspect`, raíz en una rama (no `detached`) que no es la de la tarea, sin operación
-/// en curso (`in_progress`), sin cambios en archivos con seguimiento (`dirty`: los
-/// archivos sin seguimiento no cuentan, `.claude/worktrees/` aparece así), worktree sin
-/// cambios sin commitear (`uncommitted`) y con al menos un commit respecto de la base
-/// (`empty`). Un conflicto se aborta (`merge --abort`) y da `conflict` con la raíz como
-/// estaba; otro fallo de git antes de crear el merge no deja nada a medias. Si el merge
-/// salió bien y la limpieza falla, no es un error: `cleaned: false`.
+/// `inspect`, identidad de git (`git_identity`), raíz en una rama (no `detached`) que
+/// no es la de la tarea, sin operación en curso (`in_progress`), sin cambios en archivos
+/// con seguimiento (`dirty`: los archivos sin seguimiento no cuentan, `.claude/worktrees/`
+/// aparece así), worktree sin cambios sin commitear (`uncommitted`), con al menos un
+/// commit respecto de la base (`empty`) y sin enlaces ni archivos de Danilo que el merge
+/// pise (`check_merge_paths`). Si el merge falla, `after_failed_merge` deja la raíz como
+/// estaba (`conflict`, `git_error`) o avisa si no pudo (`root_dirty_after_error`). Si el
+/// merge salió bien y la limpieza falla, no es un error: `cleaned: false`. Las carreras
+/// con ediciones de Danilo en la raíz mientras corre son un riesgo aceptado.
 fn apply_task(
     busy: &dyn Fn(&Path) -> bool,
     hooks: &Path,
@@ -466,18 +595,17 @@ fn apply_task(
         return Err(ChangesError::NoWorktree);
     };
     let root = &task.root;
+    if !has_identity(root)? {
+        return Err(ChangesError::GitIdentity);
+    }
     if root_branch(root)? == task.full {
         return Err(ChangesError::Branch);
     }
     if in_progress(root)? {
         return Err(ChangesError::InProgress);
     }
-    if !git_out(
-        root,
-        &["status", "--porcelain", "-z", "--untracked-files=no"],
-    )?
-    .is_empty()
-    {
+    let head_before = rev(root, "HEAD")?;
+    if !settled(root, &head_before)? {
         return Err(ChangesError::Dirty);
     }
     if !git_out(&loc.worktree, &["status", "--porcelain", "-z"])?.is_empty() {
@@ -488,20 +616,13 @@ fn apply_task(
     if String::from_utf8_lossy(&n).trim() == "0" {
         return Err(ChangesError::Empty);
     }
+    check_merge_paths(root, &loc.base, &task.full)?;
     check_empty_hooks(hooks)?;
+    let branch_sha = rev(root, &task.full)?;
     let msg = format!("Merge {} (tarea Orquesta)", task.branch);
-    let merge = write_git(
-        root,
-        hooks,
-        &["merge", "--no-ff", "--no-edit", "-m", &msg, &task.full],
-    );
-    if merge.is_err() {
-        // Con MERGE_HEAD hay un merge a medias (conflicto): se deshace.
-        if in_progress(root)? {
-            write_git(root, hooks, &["merge", "--abort"])?;
-            return Err(ChangesError::Conflict);
-        }
-        return Err(ChangesError::GitError);
+    let args = ["merge", "--no-ff", "--no-edit", "-m", &msg, &task.full];
+    if write_git(root, hooks, &args).is_err() {
+        return Err(after_failed_merge(root, hooks, &head_before, &branch_sha));
     }
     Ok(Applied {
         cleaned: teardown(&task, hooks, "-d").is_ok(),
@@ -1601,6 +1722,256 @@ mod tests {
         drop(abierto);
         desc(&t, &r, "tarea").unwrap(); // después se puede descartar
         assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Repo con una rama de la tarea que agrega `nuevo.txt` (un commit en el worktree).
+    fn con_trabajo(t: &TempDir) -> (PathBuf, PathBuf) {
+        let (r, wt) = setup(t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "trabajo");
+        (r, wt)
+    }
+
+    /// Nada cambió: la raíz, el worktree y la rama siguen como estaban.
+    fn intacto(r: &Path, wt: &Path, antes: &(String, String, String, String)) {
+        assert_eq!(antes, &raiz(r));
+        assert!(!r.join("nuevo.txt").exists() || leer(&r.join("nuevo.txt")) != "n\n");
+        assert!(wt.exists() && ramas(r).contains("worktree-tarea"));
+        assert!(!r.join(".git/MERGE_HEAD").exists());
+    }
+
+    #[test]
+    fn aplicar_si_el_merge_falla_al_firmar_la_raiz_queda_igual() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        g(&r, &["config", "commit.gpgsign", "true"]);
+        g(&r, &["config", "gpg.program", "no-existe-xyz"]);
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::GitError));
+        intacto(&r, &wt, &antes);
+        assert!(!r.join("nuevo.txt").exists());
+        assert_eq!(
+            salida(&r, &["status", "--porcelain", "-uall", "--", "nuevo.txt"]),
+            ""
+        );
+    }
+
+    #[test]
+    fn aplicar_sin_identidad_es_git_identity_y_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        g(&r, &["config", "user.name", ""]);
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::GitIdentity));
+        intacto(&r, &wt, &antes);
+        assert!(!r.join("nuevo.txt").exists());
+    }
+
+    #[test]
+    fn aplicar_no_pisa_un_archivo_sin_seguimiento_de_la_raiz() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        put(&r, "nuevo.txt", b"de Danilo\n");
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::WouldOverwrite));
+        assert_eq!(antes, raiz(&r));
+        assert_eq!(leer(&r.join("nuevo.txt")), "de Danilo\n");
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_no_pisa_un_archivo_ignorado_de_la_raiz() {
+        let t = TempDir::new();
+        let (r, wt) = setup_with(&t, |r| {
+            put(r, ".gitignore", b".env\n");
+            commit_all(r, "ignore");
+        });
+        identidad(&r);
+        put(&wt, ".env", b"de la tarea\n");
+        g(&wt, &["add", "-f", ".env"]);
+        commit_all(&wt, "env");
+        put(&r, ".env", b"secreto de Danilo\n");
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::WouldOverwrite));
+        assert_eq!(antes, raiz(&r));
+        assert_eq!(leer(&r.join(".env")), "secreto de Danilo\n");
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_no_escribe_a_traves_de_una_junction_de_la_raiz() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "x/algo.txt", b"a\n");
+        commit_all(&wt, "x");
+        let fuera = t.path().join("fuera");
+        std::fs::create_dir_all(&fuera).unwrap();
+        if !junction(&r.join("x"), &fuera) {
+            eprintln!("no se pudo crear la junction: test omitido");
+            return;
+        }
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Links));
+        assert_eq!(antes, raiz(&r));
+        assert!(
+            !fuera.join("algo.txt").exists(),
+            "git escribió afuera del proyecto"
+        );
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_no_borra_un_archivo_ignorado_que_la_rama_convierte_en_carpeta() {
+        let t = TempDir::new();
+        let (r, wt) = setup_with(&t, |r| {
+            put(r, ".gitignore", b".env\n");
+            commit_all(r, "ignora");
+        });
+        identidad(&r);
+        put(&wt, ".env/x", b"x\n");
+        g(&wt, &["add", "-f", ".env/x"]);
+        commit_all(&wt, "carpeta");
+        put(&r, ".env", b"secreto de Danilo\n");
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::WouldOverwrite));
+        assert_eq!(antes, raiz(&r));
+        assert_eq!(leer(&r.join(".env")), "secreto de Danilo\n");
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn aplicar_rechaza_rutas_con_barra_invertida() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        let fuera = t.path().join("fuera");
+        std::fs::create_dir_all(&fuera).unwrap();
+        if !junction(&r.join("x"), &fuera) {
+            eprintln!("no se pudo crear la junction: test omitido");
+            return;
+        }
+        // Entrada de árbol `x\algo.txt`: un solo componente para git con protectNTFS=false.
+        let src = t.path().join("blob.txt");
+        std::fs::write(&src, b"a\n").unwrap();
+        let sha = git_out(&wt, &["hash-object", "-w", "--", src.to_str().unwrap()]).unwrap();
+        let sha = String::from_utf8_lossy(&sha).trim().to_string();
+        let ci = format!("100644,{sha},x\\algo.txt");
+        let ok = run(git_command(&wt).args([
+            "-c",
+            "core.protectNTFS=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &ci,
+        ]))
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+        if !ok {
+            eprintln!("git no deja crear la entrada: test omitido");
+            return;
+        }
+        g(&wt, &["commit", "-q", "-m", "barra"]);
+        // Windows lee `x\algo.txt` como `x/algo.txt`: con ese archivo no figura como borrado.
+        // Ignorado, para que tampoco cuente como archivo sin seguimiento.
+        put(&r, ".git/info/exclude", b"x/\n");
+        put(&wt, "x/algo.txt", b"a\n");
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::Links));
+        assert_eq!(antes, raiz(&r));
+        assert!(fuera.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn aplicar_con_una_secuencia_en_curso_es_in_progress() {
+        let t = TempDir::new();
+        let (r, wt) = con_trabajo(&t);
+        std::fs::create_dir(r.join(".git").join("sequencer")).unwrap();
+        let antes = raiz(&r);
+        assert_eq!(ap(&t, &r), Err(ChangesError::InProgress));
+        intacto(&r, &wt, &antes);
+    }
+
+    /// Deja la raíz con un merge en conflicto (de otra rama, no la de la tarea) y
+    /// devuelve (HEAD, sha de la otra rama).
+    fn merge_ajeno_en_conflicto(r: &Path) -> (String, String) {
+        g(r, &["branch", "ajena"]);
+        g(r, &["checkout", "-q", "ajena"]);
+        put(r, "mod.txt", b"de la ajena\n");
+        commit_all(r, "ajena");
+        g(r, &["checkout", "-q", "-"]);
+        put(r, "mod.txt", b"de la raiz\n");
+        commit_all(r, "raiz");
+        let _ = git_command(r).args(["merge", "-q", "ajena"]).output();
+        assert!(r.join(".git/MERGE_HEAD").exists());
+        (
+            salida(r, &["rev-parse", "HEAD"]),
+            salida(r, &["rev-parse", "MERGE_HEAD"]),
+        )
+    }
+
+    #[test]
+    fn solo_se_aborta_el_merge_propio() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        identidad(&r);
+        let hooks = t.path().join("h");
+        let (head, ajena) = merge_ajeno_en_conflicto(&r);
+        let (head, ajena) = (head.trim(), ajena.trim());
+        // MERGE_HEAD no es el sha de nuestra rama: no se aborta nada.
+        let otro = "0".repeat(40);
+        assert_eq!(
+            after_failed_merge(&r, &hooks, head, &otro),
+            ChangesError::InProgress
+        );
+        assert!(r.join(".git/MERGE_HEAD").exists());
+        // Si lo es, se aborta y la raíz queda como estaba.
+        assert_eq!(
+            after_failed_merge(&r, &hooks, head, ajena),
+            ChangesError::Conflict
+        );
+        assert!(!r.join(".git/MERGE_HEAD").exists());
+        assert_eq!(leer(&r.join("mod.txt")), "de la raiz\n");
+        assert_eq!(salida(&r, &["status", "--porcelain", "-uno"]), "");
+    }
+
+    #[test]
+    fn si_la_raiz_no_vuelve_a_como_estaba_se_avisa_fuerte() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        identidad(&r);
+        let hooks = t.path().join("h");
+        let head = salida(&r, &["rev-parse", "HEAD"]).trim().to_string();
+        let sha = "1".repeat(40);
+        // Un cambio sin guardar en el disco que `reset --merge` conserva: queda sucia.
+        put(&r, "mod.txt", b"cambio de Danilo\n");
+        let res = after_failed_merge(&r, &hooks, &head, &sha);
+        assert_eq!(res, ChangesError::RootDirtyAfterError);
+        assert_eq!(leer(&r.join("mod.txt")), "cambio de Danilo\n");
+        // Lo que dejó un merge muerto (índice y archivo cambiados, sin MERGE_HEAD) se
+        // deshace con `reset --merge` a HEAD de antes.
+        g(&r, &["checkout", "--", "mod.txt"]);
+        put(&r, "mod.txt", b"a medio mergear\n");
+        g(&r, &["add", "mod.txt"]);
+        assert_eq!(
+            after_failed_merge(&r, &hooks, &head, &sha),
+            ChangesError::GitError
+        );
+        assert_eq!(leer(&r.join("mod.txt")), "1\n2\n3\n");
+        assert_eq!(salida(&r, &["status", "--porcelain", "-uno"]), "");
+        // HEAD no es el de antes: tampoco se "arregla" a ciegas.
+        g(&r, &["checkout", "--", "mod.txt"]);
+        put(&r, "otro.txt", b"o\n");
+        commit_all(&r, "movido");
+        let res = after_failed_merge(&r, &hooks, &head, &sha);
+        assert_eq!(res, ChangesError::RootDirtyAfterError);
+        // Sin merge a medias y limpia: es un fallo común de git.
+        let head2 = salida(&r, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(
+            after_failed_merge(&r, &hooks, &head2, &sha),
+            ChangesError::GitError
+        );
     }
 
     #[test]

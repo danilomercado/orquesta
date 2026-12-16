@@ -64,6 +64,14 @@ pub enum ChangesError {
     Empty,
     /// El merge tuvo conflictos y se abortó.
     Conflict,
+    /// Falta `user.name` o `user.email`: el merge no puede crear su commit.
+    GitIdentity,
+    /// La rama trae una ruta que pasa por un enlace (junction o symlink) de la raíz.
+    Links,
+    /// La rama trae un archivo que Danilo tiene sin seguimiento o ignorado en la raíz.
+    WouldOverwrite,
+    /// El merge falló y la raíz no volvió a como estaba: la UI tiene que avisar fuerte.
+    RootDirtyAfterError,
     /// La rama del worktree no es exactamente `worktree-<slug>` (o está en HEAD suelto).
     Branch,
     /// La tarea sigue viva (su `claude` no cerró): las acciones esperan a que termine.
