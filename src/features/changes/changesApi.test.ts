@@ -4,9 +4,13 @@ const h = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => h.invoke(...a) }));
 
 import {
+  changesApply,
+  changesDiscard,
   changesErrorMessage,
   changesFile,
   changesList,
+  changesReject,
+  esApplied,
   esChanges,
   esFileVersions,
   esVersion,
@@ -97,5 +101,127 @@ describe("changesErrorMessage", () => {
     expect(changesErrorMessage({ kind: "raro", message: "C:/secreto" })).toBe(g);
     expect(changesErrorMessage("C:/secreto")).toBe(g);
     expect(changesErrorMessage(null)).toBe(g);
+  });
+});
+
+describe("changesReject, changesDiscard y changesApply", () => {
+  it("mandan los argumentos tal cual a su comando", async () => {
+    h.invoke.mockResolvedValueOnce(null);
+    await expect(changesReject("C:/p", "s", "a/b.ts")).resolves.toBeUndefined();
+    expect(h.invoke).toHaveBeenLastCalledWith("changes_reject", {
+      path: "C:/p",
+      slug: "s",
+      file: "a/b.ts",
+    });
+    h.invoke.mockResolvedValueOnce(null);
+    await changesDiscard("C:/p", "s");
+    expect(h.invoke).toHaveBeenLastCalledWith("changes_discard", { path: "C:/p", slug: "s" });
+    h.invoke.mockResolvedValueOnce({ cleaned: false });
+    expect(await changesApply("C:/p", "s")).toEqual({ cleaned: false });
+    expect(h.invoke).toHaveBeenLastCalledWith("changes_apply", { path: "C:/p", slug: "s" });
+  });
+
+  it("propagan el error de Rust tal cual", async () => {
+    h.invoke.mockRejectedValueOnce({ kind: "busy" });
+    await expect(changesDiscard("C:/p", "s")).rejects.toEqual({ kind: "busy" });
+  });
+
+  it.each([null, undefined, {}, { cleaned: "si" }, { cleaned: 1 }, "ok", []])(
+    "apply con respuesta mal formada (%j) es un error genérico",
+    async (r) => {
+      expect(esApplied(r)).toBe(false);
+      h.invoke.mockResolvedValueOnce(r);
+      const e = await changesApply("C:/p", "s").catch((x: unknown) => x);
+      expect(changesErrorMessage(e, "aplicar")).toBe("No se pudo aplicar la tarea.");
+    },
+  );
+});
+
+describe("changesErrorMessage de las acciones", () => {
+  const KINDS = [
+    "slug",
+    "file",
+    "detached",
+    "in_progress",
+    "dirty",
+    "uncommitted",
+    "git_programs",
+    "claude_dir",
+    "empty",
+    "conflict",
+    "git_identity",
+    "links",
+    "would_overwrite",
+    "root_dirty_after_error",
+    "branch",
+    "busy",
+    "no_worktree",
+    "git_error",
+    "git_missing",
+  ];
+
+  it("cada kind tiene su mensaje propio, distinto del genérico", () => {
+    const vistos = new Set<string>();
+    for (const kind of KINDS) {
+      const m = changesErrorMessage({ kind }, "aplicar");
+      expect(m, kind).not.toBe("No se pudo aplicar la tarea.");
+      vistos.add(m);
+    }
+    expect(vistos.size).toBe(KINDS.length);
+  });
+
+  it("textos clave por kind", () => {
+    const m = (kind: string) => changesErrorMessage({ kind }, "aplicar");
+    expect(m("busy")).toMatch(/sigue corriendo/);
+    expect(m("conflict")).toMatch(/como estaba/);
+    expect(m("git_identity")).toMatch(/user\.name/);
+    expect(m("root_dirty_after_error")).toMatch(/Revisala con git/);
+    expect(m("uncommitted")).toMatch(/repo anidado/);
+    // Sin culpar: no dice "tu archivo" y aclara que no se tocó nada.
+    for (const k of ["would_overwrite", "links"]) {
+      expect(m(k)).toMatch(/No se tocó nada/);
+      expect(m(k)).not.toMatch(/tu archivo|tuyo/i);
+    }
+  });
+
+  it("git_programs lista las claves y sugiere config global o descartar", () => {
+    const m = changesErrorMessage({
+      kind: "git_programs",
+      keys: ["filter.lfs.clean", "gpg.program"],
+    });
+    expect(m).toContain("(filter.lfs.clean, gpg.program)");
+    expect(m).toMatch(/config global/);
+    expect(m).toMatch(/descartá la tarea/);
+    expect(m).toMatch(/no lista, rechaza ni aplica/);
+  });
+
+  it("claude_dir lista las rutas con tope de 20 y limpia caracteres de control", () => {
+    const paths = Array.from({ length: 25 }, (_, i) => `.claude/f${i}`);
+    const m = changesErrorMessage({ kind: "claude_dir", paths });
+    expect(m).toContain(".claude/f19");
+    expect(m).not.toContain(".claude/f20");
+    expect(m).toContain("y 5 más");
+    const raro = changesErrorMessage({ kind: "claude_dir", paths: [".claude/a\nb\u202e"] });
+    expect(raro).toContain(".claude/a?b?");
+  });
+
+  it("keys o paths mal formados no rompen: el mensaje sale sin lista", () => {
+    for (const keys of [undefined, null, "x", [1], [], {}]) {
+      const m = changesErrorMessage({ kind: "git_programs", keys });
+      expect(m).toMatch(/define programas que git ejecutaría\./);
+    }
+    expect(changesErrorMessage({ kind: "claude_dir" })).toMatch(/bajo \.claude\/\./);
+  });
+
+  it("git_error y lo desconocido dependen de la acción", () => {
+    expect(changesErrorMessage({ kind: "git_error" }, "rechazar")).toMatch(/rechazar/);
+    expect(changesErrorMessage({ kind: "git_error" }, "aplicar")).toMatch(/aplicar/);
+    expect(changesErrorMessage({ kind: "git_error" }, "descartar")).toMatch(/descartar/);
+    expect(changesErrorMessage({ kind: "raro" }, "descartar")).toBe(
+      "No se pudo descartar la tarea.",
+    );
+    expect(changesErrorMessage({ kind: "raro" }, "rechazar")).toBe(
+      "No se pudo rechazar el archivo.",
+    );
   });
 });

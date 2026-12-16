@@ -23,6 +23,11 @@ export interface ChangedFile {
   binary: boolean;
 }
 
+/** Respuesta de `changes_apply`: el merge ya está hecho; `cleaned` dice si también se limpió. */
+export interface Applied {
+  cleaned: boolean;
+}
+
 /** Respuesta de `changes_list`. */
 export interface Changes {
   base: string;
@@ -86,8 +91,71 @@ export const changesList = (path: string, slug: string) =>
 export const changesFile = (path: string, slug: string, file: string) =>
   invoke<unknown>("changes_file", { path, slug, file }).then((r) => verificar(r, esFileVersions));
 
+export function esApplied(r: unknown): r is Applied {
+  return (
+    typeof r === "object" &&
+    r !== null &&
+    typeof (r as Record<string, unknown>).cleaned === "boolean"
+  );
+}
+
+/** `file` debe ser una de las rutas de `changesList`; Rust lo verifica. Devuelve `null` (sin datos). */
+export const changesReject = (path: string, slug: string, file: string) =>
+  invoke<unknown>("changes_reject", { path, slug, file }).then(() => undefined);
+
+export const changesDiscard = (path: string, slug: string) =>
+  invoke<unknown>("changes_discard", { path, slug }).then(() => undefined);
+
+/** `cleaned: false` = el merge se hizo pero el worktree y la rama no se pudieron borrar. */
+export const changesApply = (path: string, slug: string) =>
+  invoke<unknown>("changes_apply", { path, slug }).then((r) => verificar(r, esApplied));
+
+/** Qué estaba haciendo la app cuando falló: algunos kinds se explican distinto según la acción. */
+export type Accion = "listar" | "rechazar" | "aplicar" | "descartar";
+
+const TOPE_LISTA = 20;
+
+/** Lo que Rust manda como texto (claves, rutas) se muestra limpio: sin control ni bidi, y acotado. */
+function limpio(x: string): string {
+  let s = "";
+  for (const ch of x.slice(0, 200)) {
+    const c = ch.codePointAt(0) ?? 0;
+    const raro =
+      c < 32 ||
+      (c >= 127 && c <= 159) ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069);
+    s += raro ? "?" : ch;
+  }
+  return s;
+}
+
+/** " (a, b)" con hasta 20 elementos de texto, o "" si no llegó una lista de textos. */
+function lista(v: unknown): string {
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string") || v.length === 0) return "";
+  const resto = v.length - TOPE_LISTA;
+  const txt = (v as string[]).slice(0, TOPE_LISTA).map(limpio).join(", ");
+  return ` (${txt}${resto > 0 ? `, y ${resto} más` : ""})`;
+}
+
+const POR_ACCION: Record<Accion, { git: string; otro: string }> = {
+  listar: { git: "git falló al leer los cambios.", otro: "No se pudieron leer los cambios." },
+  rechazar: {
+    git: "git falló al rechazar el archivo. Podés reintentar.",
+    otro: "No se pudo rechazar el archivo.",
+  },
+  aplicar: {
+    git: "git falló al aplicar la tarea. Podés reintentar; si sigue, revisalo con git.",
+    otro: "No se pudo aplicar la tarea.",
+  },
+  descartar: {
+    git: "git falló al descartar la tarea. Reintentar completa lo que quedó a medias.",
+    otro: "No se pudo descartar la tarea.",
+  },
+};
+
 /** Mensaje fijo según el `kind` del error; nunca se muestra texto crudo de Rust. */
-export function changesErrorMessage(e: unknown): string {
+export function changesErrorMessage(e: unknown, accion: Accion = "listar"): string {
   const o = typeof e === "object" && e !== null ? (e as Record<string, unknown>) : {};
   switch (o.kind) {
     case "project":
@@ -97,12 +165,40 @@ export function changesErrorMessage(e: unknown): string {
     case "no_worktree":
       return "El worktree de la tarea todavía no existe o ya no está.";
     case "git_error":
-      return "git falló al leer los cambios.";
+      return POR_ACCION[accion].git;
     case "git_missing":
       return "No se encontró git en este equipo.";
     case "file":
       return "Ese archivo no está entre los cambiados.";
+    case "busy":
+      return "La tarea sigue corriendo. Esperá a que termine.";
+    case "branch":
+      return "La rama del worktree no es la de esta tarea, o la raíz del proyecto está parada en ella. No se tocó nada.";
+    case "detached":
+      return "La raíz del proyecto no está en una rama (HEAD suelto). Pasate a una rama y reintentá.";
+    case "in_progress":
+      return "La raíz del proyecto tiene un merge, cherry-pick, revert o rebase sin terminar. Terminalo o abortalo y reintentá.";
+    case "dirty":
+      return "La raíz del proyecto tiene cambios sin commitear en archivos con seguimiento. Commitealos o guardalos con stash y reintentá.";
+    case "uncommitted":
+      return "Hay algo en el worktree que no se puede commitear automáticamente (por ejemplo un repo anidado o un submódulo con cambios). Resolvelo a mano o descartá la tarea.";
+    case "git_programs":
+      return `La config local del repo (.git/config) define programas que git ejecutaría${lista(o.keys)}. Por seguridad Orquesta no lista, rechaza ni aplica cambios así. Si es legítimo (por ejemplo git lfs install --local), pasalo a la config global de git; si no, descartá la tarea.`;
+    case "claude_dir":
+      return `La tarea toca archivos bajo .claude/${lista(o.paths)}. Orquesta no los aplica. Resolvelo a mano o descartá la tarea.`;
+    case "empty":
+      return "La tarea no tiene cambios para aplicar.";
+    case "conflict":
+      return "El merge tuvo conflictos y se abortó. La rama de la raíz quedó como estaba.";
+    case "git_identity":
+      return "Falta configurar user.name y user.email en git. Configuralos y reintentá.";
+    case "links":
+      return "Una ruta de los cambios pasa por un enlace (o tiene un nombre que no se puede comprobar con seguridad). No se tocó nada. Resolvelo a mano o descartá la tarea.";
+    case "would_overwrite":
+      return "Una ruta de los cambios choca con algo que ya existe en la raíz del proyecto (puede ser un archivo contra una carpeta, o una diferencia de mayúsculas). No se tocó nada. Resolvelo a mano o descartá la tarea.";
+    case "root_dirty_after_error":
+      return "Algo falló y la raíz del proyecto puede no haber quedado como estaba (a veces el merge igual se hizo). Revisala con git (status y log) antes de seguir.";
     default:
-      return "No se pudieron leer los cambios.";
+      return POR_ACCION[accion].otro;
   }
 }

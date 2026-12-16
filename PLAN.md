@@ -437,8 +437,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
-- Estado: partida en cinco (T4.3a y T4.3b hechas).
-- Partida en cinco:
+- Estado: partida en seis (T4.3a a T4.3c3 hechas).
+- Partida en seis:
 
 #### T4.3a Rechazar un archivo (Rust)
 - Archivos: `src-tauri/src/git/actions.rs` (nuevo), `Busy` en `ChangesError`, `valid_rel` a `pub(super)`, `Hooks::worktree_busy` en `hooks/mod.rs` y registro en `lib.rs`.
@@ -508,9 +508,14 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - Claves revisadas que no importan para los comandos de la app: red (`remote.*`, `http.*`, `uploadpack.*`, `core.gitProxy`, `core.alternateRefsCommand`), `mergetool.*`/`difftool.*`/`pager.<cmd>` (solo se usan con esos comandos o con una terminal), `gc.*`/`maintenance.*` (comandos internos) y las que la app ya pisa con `-c` (`core.hooksPath`, `core.fsmonitor`).
   - Lo pendiente de `pending_paths` y `claude_dir` se calcula antes del commit; si algo cambia entre medio, vale la nota de carreras de T4.3c1.
 
-#### T4.3d Barra de decisión (pantalla)
-- Archivos: `src/features/changes/DecisionBar.tsx`, `changesApi.ts` (clientes de `changes_reject` y `changes_discard`, `busy`, `branch`), `App.tsx`.
-- Detalle: botones Rechazar (por archivo), Aplicar y Descartar con confirmación en la UI; mensajes fijos para `busy` y `branch`.
+#### T4.3d1 Clientes y mensajes de las acciones (pantalla)
+- Archivos: `src/features/changes/changesApi.ts` (+ tests).
+- Detalle: `changesReject`, `changesDiscard` y `changesApply` (devuelve `{cleaned}`, validado con `esApplied`). `changesErrorMessage(e, accion)` cubre todos los `kind` de `ChangesError` con texto fijo; `git_error` y el genérico dependen de la acción (`listar|rechazar|aplicar|descartar`). `git_programs { keys }` y `claude_dir { paths }` muestran la lista (tope 20, caracteres de control y bidi reemplazados por `?`, 200 caracteres por ítem); si llegan mal formadas el mensaje sale sin lista. `would_overwrite` y `links` hablan en términos neutros y dicen que no se tocó nada.
+- Estado: hecha
+
+#### T4.3d2 Barra de decisión (pantalla)
+- Archivos: `src/features/changes/DecisionBar.tsx` (nuevo), `App.tsx`, `App.css`.
+- Detalle: botones Rechazar archivo (el seleccionado), Aplicar y Descartar, los tres con confirmación en un diálogo que dice qué va a pasar. Una sola acción a la vez (ref síncrona + botones deshabilitados). Después de cada acción se refresca la lista. `cleaned: false` avisa que el merge se hizo y que se puede descartar después.
 - Estado: pendiente
 
 ### T4.4 Tareas en paralelo
