@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import "./App.css";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
+import { DecisionBar } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
@@ -313,19 +314,13 @@ function App() {
               <b>Sin observaciones.</b>Lo que encuentre quien audita aparece acá.
             </div>
           </div>
-          <div className="decide">
-            <div className="row">
-              <button type="button" className="btn" disabled>
-                Descartar worktree
-              </button>
-              <button type="button" className="btn pri" disabled>
-                Aplicar a main
-              </button>
-            </div>
-            <div className="hint">
-              <kbd>J</kbd> <kbd>K</kbd> moverse · <kbd>A</kbd> aceptar · <kbd>R</kbd> rechazar
-            </div>
-          </div>
+          <DecisionBar
+            key={`${project?.path ?? ""}\n${task?.slug ?? ""}`}
+            path={project?.path ?? null}
+            slug={task?.slug ?? null}
+            archivo={cambios.seleccionado}
+            onHecho={cambios.refrescar}
+          />
         </aside>
       </div>
 

@@ -130,7 +130,12 @@ describe("App (layout vacío)", () => {
     expect(screen.getByText("Sin proyecto")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Abrir carpeta…" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Terminales" })).toBeNull();
-    for (const name of ["Agregar agente", "Nueva tarea", "Descartar worktree", "Aplicar a main"]) {
+    for (const name of [
+      "Agregar agente",
+      "Nueva tarea",
+      "Descartar worktree",
+      "Aplicar a la rama actual",
+    ]) {
       expect(screen.getByRole("button", { name }).hasAttribute("disabled"), name).toBe(true);
     }
   });

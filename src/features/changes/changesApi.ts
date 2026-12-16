@@ -116,7 +116,7 @@ export type Accion = "listar" | "rechazar" | "aplicar" | "descartar";
 const TOPE_LISTA = 20;
 
 /** Lo que Rust manda como texto (claves, rutas) se muestra limpio: sin control ni bidi, y acotado. */
-function limpio(x: string): string {
+export function limpio(x: string): string {
   let s = "";
   for (const ch of x.slice(0, 200)) {
     const c = ch.codePointAt(0) ?? 0;

@@ -515,8 +515,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.3d2 Barra de decisión (pantalla)
 - Archivos: `src/features/changes/DecisionBar.tsx` (nuevo), `App.tsx`, `App.css`.
-- Detalle: botones Rechazar archivo (el seleccionado), Aplicar y Descartar, los tres con confirmación en un diálogo que dice qué va a pasar. Una sola acción a la vez (ref síncrona + botones deshabilitados). Después de cada acción se refresca la lista. `cleaned: false` avisa que el merge se hizo y que se puede descartar después.
-- Estado: pendiente
+- Detalle: botones Rechazar archivo (el seleccionado), Aplicar y Descartar, los tres con confirmación en un diálogo que dice qué va a pasar. Una sola acción a la vez (ref síncrona + botones deshabilitados). Después de cada acción se refresca la lista. `cleaned: false` avisa que el merge se hizo y que se puede descartar después (queda solo Descartar). Tras aplicar o descartar con éxito la barra queda cerrada. El botón pasó a "Aplicar a la rama actual" (el merge va a la rama de la raíz, no siempre `main`). Los mensajes de `git_programs` aparecen en la lista de cambios (vía `useChanges`) y Descartar sigue disponible.
+- Estado: hecha (sin prueba visual ni con `claude` real).
 
 ### T4.4 Tareas en paralelo
 - Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).
