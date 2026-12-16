@@ -26,6 +26,7 @@ const aInput = (m: TeamMember): MemberInput => ({ ...m });
 export function TeamPanel({
   project,
   tareaViva,
+  accionEnCurso = false,
   borrador,
   vivo,
   onArrancar,
@@ -33,6 +34,8 @@ export function TeamPanel({
   project: Project | null;
   /** Hay una tarea corriendo: por ahora una a la vez. */
   tareaViva: boolean;
+  /** Una acción de la barra de decisión corre en Rust (solo cambia el motivo del botón). */
+  accionEnCurso?: boolean;
   /** Prompt y agente de la última tarea que no pudo arrancar (para reintentar). */
   borrador?: { prompt: string; devId: string };
   /** Estado en vivo de quien desarrolla la tarea; los demás agentes no tienen estado. */
@@ -45,6 +48,7 @@ export function TeamPanel({
       key={path ?? ""}
       path={path}
       tareaViva={tareaViva}
+      accionEnCurso={accionEnCurso}
       borrador={borrador}
       vivo={vivo}
       onArrancar={onArrancar}
@@ -55,12 +59,14 @@ export function TeamPanel({
 function TeamRail({
   path,
   tareaViva,
+  accionEnCurso,
   borrador,
   vivo,
   onArrancar,
 }: {
   path: string | null;
   tareaViva: boolean;
+  accionEnCurso: boolean;
   borrador?: { prompt: string; devId: string };
   vivo?: { agenteId: string; estado: EstadoAgente | null };
   onArrancar: (prompt: string, devId: string) => void;
@@ -204,11 +210,13 @@ function TeamRail({
           className="btn pri"
           disabled={path === null || devs.length === 0 || tareaViva || guardando}
           title={
-            tareaViva
-              ? "Ya hay una tarea corriendo"
-              : members !== null && devs.length === 0
-                ? "El equipo necesita un agente que desarrolle"
-                : undefined
+            accionEnCurso
+              ? "Hay una acción en curso"
+              : tareaViva
+                ? "Ya hay una tarea corriendo"
+                : members !== null && devs.length === 0
+                  ? "El equipo necesita un agente que desarrolle"
+                  : undefined
           }
           onClick={() => setNuevaTarea(true)}
         >

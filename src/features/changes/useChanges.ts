@@ -141,6 +141,8 @@ export function useChanges(
   return {
     files,
     truncated: actual?.list?.truncated ?? false,
+    /** `undefined` = todavía no se leyó la lista; `null` = la raíz tiene HEAD suelto. */
+    rootBranch: actual?.list ? actual.list.root_branch : undefined,
     error: actual?.error ?? null,
     cargando: key !== null && actual === null,
     seleccionado,

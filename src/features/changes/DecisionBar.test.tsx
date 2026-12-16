@@ -13,6 +13,7 @@ const props = (o: Partial<Props> = {}): Props => ({
   path: "C:/p",
   slug: "tarea",
   archivo: "src/a.ts",
+  rama: "main",
   onHecho: vi.fn(),
   onEnCurso: vi.fn(),
   onFin: vi.fn(),
@@ -118,7 +119,11 @@ describe("DecisionBar", () => {
     fireEvent.click(boton("Aplicar a la rama actual"));
     confirmar("Aplicar");
     await screen.findByText(/Tarea aplicada a la rama actual/);
-    expect(h.invoke).toHaveBeenCalledWith("changes_apply", { path: "C:/p", slug: "tarea" });
+    expect(h.invoke).toHaveBeenCalledWith("changes_apply", {
+      path: "C:/p",
+      slug: "tarea",
+      branch: "main",
+    });
     expect(onHecho).toHaveBeenCalledTimes(1);
     expect(onFin).toHaveBeenCalledWith("aplicada");
     for (const n of TODOS) expect(apagado(n), n).toBe(true);
@@ -138,8 +143,8 @@ describe("DecisionBar", () => {
     h.invoke.mockResolvedValueOnce(null);
     fireEvent.click(boton("Descartar worktree"));
     confirmar("Descartar");
-    await screen.findByText(/Tarea descartada/);
-    expect(onFin).toHaveBeenCalledWith("descartada");
+    await screen.findByText(/Tarea aplicada. Se borraron el worktree y la rama que habían quedado/);
+    expect(onFin).toHaveBeenCalledWith("aplicada");
     expect(h.invoke).toHaveBeenLastCalledWith("changes_discard", { path: "C:/p", slug: "tarea" });
   });
 
@@ -258,16 +263,13 @@ describe("DecisionBar", () => {
 });
 
 describe("DecisionBar: foco", () => {
-  it.each(TODOS)(
-    "al abrir el diálogo de %s el foco está en Cancelar y Enter ahí no ejecuta",
-    (n) => {
-      montar();
-      fireEvent.click(boton(n));
-      expect(document.activeElement).toBe(delDialogo("Cancelar"));
-      fireEvent.keyDown(document.activeElement!, { key: "Enter" });
-      expect(h.invoke).not.toHaveBeenCalled();
-    },
-  );
+  it.each(TODOS)("al abrir el diálogo de %s el foco está en Cancelar", (n) => {
+    montar();
+    fireEvent.click(boton(n));
+    // jsdom no convierte Enter en clic: lo que protege es que el foco empiece en Cancelar.
+    expect(document.activeElement).toBe(delDialogo("Cancelar"));
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
 
   it("Tab queda dentro del diálogo y al cancelar el foco vuelve al botón que lo abrió", () => {
     montar();
@@ -308,5 +310,113 @@ describe("DecisionBar: cambio de tarea con una acción pendiente", () => {
     await act(async () => d.ok({ cleaned: true }));
     expect(onEnCurso).toHaveBeenLastCalledWith(false);
     expect(onHecho).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DecisionBar: rama destino", () => {
+  it("el diálogo dice a qué rama se aplica y manda la rama tal cual, no la limpiada", async () => {
+    const cruda = "feat/a\u202eb"; // el diálogo la muestra limpia (con ?), Rust la recibe cruda
+    h.invoke.mockResolvedValueOnce({ cleaned: true });
+    render(<DecisionBar {...props({ rama: cruda })} />);
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    const titulo = screen.getByRole("dialog").querySelector("h3")!.textContent;
+    expect(titulo).toBe("¿Aplicar la tarea a feat/a?b?");
+    confirmar("Aplicar");
+    await screen.findByText(/Tarea aplicada/);
+    expect(h.invoke).toHaveBeenCalledWith("changes_apply", {
+      path: "C:/p",
+      slug: "tarea",
+      branch: cruda,
+    });
+  });
+
+  it("la rama se fija al abrir el diálogo, aunque la lista cambie", async () => {
+    h.invoke.mockResolvedValueOnce({ cleaned: true });
+    const base = props({ rama: "uno" });
+    const { rerender } = render(<DecisionBar {...base} />);
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    rerender(<DecisionBar {...base} rama="dos" />);
+    confirmar("Aplicar");
+    await waitFor(() => expect(h.invoke).toHaveBeenCalled());
+    expect(h.invoke.mock.calls[0][1]).toMatchObject({ branch: "uno" });
+  });
+
+  it("con HEAD suelto (null) Aplicar está apagado y se ve el motivo", () => {
+    render(<DecisionBar {...props({ rama: null })} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(screen.getByText(/no está en una rama/)).toBeTruthy();
+    expect(apagado("Descartar worktree")).toBe(false);
+  });
+
+  it("sin leer todavía (undefined) Aplicar está apagado, sin el motivo de HEAD suelto", () => {
+    render(<DecisionBar {...props({ rama: undefined, cargando: true })} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(screen.queryByText(/no está en una rama/)).toBeNull();
+    expect(screen.queryByText(/Se habilita cuando se pueda leer/)).toBeNull();
+  });
+
+  it("sin rama y con la carga terminada (sin lista) explica cuándo se habilita", () => {
+    render(<DecisionBar {...props({ rama: undefined, cargando: false })} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(screen.getByText("Se habilita cuando se pueda leer la lista de cambios.")).toBeTruthy();
+  });
+
+  it("una rama de más de 255 bytes apaga Aplicar con el motivo; 255 bytes pasan", () => {
+    const { unmount } = render(<DecisionBar {...props({ rama: "ñ".repeat(128) })} />); // 256 bytes
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(screen.getByText(/demasiado largo para aplicar desde Orquesta/)).toBeTruthy();
+    unmount();
+    render(<DecisionBar {...props({ rama: "a".repeat(255) })} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(false);
+    expect(screen.queryByText(/demasiado largo/)).toBeNull();
+  });
+
+  it("branch_changed se explica, vuelve a refrescar y deja volver a confirmar", async () => {
+    h.invoke.mockRejectedValueOnce({ kind: "branch_changed" });
+    const { onHecho } = montar();
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    confirmar("Aplicar");
+    await waitFor(() => expect(aviso().textContent).toMatch(/La rama de la raíz cambió/));
+    expect(onHecho).toHaveBeenCalledTimes(1);
+    expect(apagado("Aplicar a la rama actual")).toBe(false);
+  });
+});
+
+describe("DecisionBar: aplicada y descartada después", () => {
+  it("descartar tras un apply con cleaned:false deja la tarea APLICADA, no descartada", async () => {
+    h.invoke.mockResolvedValueOnce({ cleaned: false });
+    const { onFin } = montar();
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    confirmar("Aplicar");
+    await waitFor(() => expect(aviso().textContent).toMatch(/El merge se hizo/));
+    h.invoke.mockResolvedValueOnce(null);
+    fireEvent.click(boton("Descartar worktree"));
+    confirmar("Descartar");
+    await waitFor(() => expect(onFin).toHaveBeenCalledWith("aplicada"));
+    expect(onFin).not.toHaveBeenCalledWith("descartada");
+    expect(aviso().textContent).toMatch(/Tarea aplicada/);
+  });
+});
+
+describe("DecisionBar: bloqueo de raíz dudosa y Actualizar a mitad de la acción", () => {
+  it("un Actualizar manual DURANTE la acción no levanta el bloqueo de root_dirty_after_error", async () => {
+    let fallar!: (e: unknown) => void;
+    h.invoke.mockReturnValueOnce(
+      new Promise((_ok, mal) => {
+        fallar = mal;
+      }),
+    );
+    const p = props();
+    const { rerender } = render(<DecisionBar {...p} refrescoManual={3} />);
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    confirmar("Aplicar");
+    rerender(<DecisionBar {...p} refrescoManual={4} />); // Danilo aprieta Actualizar
+    await act(async () => fallar({ kind: "root_dirty_after_error" }));
+    expect(aviso().className).toMatch(/fuerte/);
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(apagado("Rechazar archivo")).toBe(true);
+    // Un Actualizar posterior sí lo levanta.
+    rerender(<DecisionBar {...p} refrescoManual={5} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(false);
   });
 });

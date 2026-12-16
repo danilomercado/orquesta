@@ -437,7 +437,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
-- Estado: partida en ocho (T4.3a a T4.3d3 hechas; falta T4.3d4).
+- Estado: partida en ocho (T4.3a a T4.3d4 hechas).
 - Partida en ocho:
 
 #### T4.3a Rechazar un archivo (Rust)
@@ -537,7 +537,13 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: Rust (`changes.rs`, `actions.rs`, un ajuste en los tests de `guard.rs`) y pantalla (`changesApi.ts`, `DecisionBar.tsx`, `App.tsx`).
 - Detalle: `changes_list` devuelve `root_branch` (rama actual de la raíz, `null` con HEAD suelto). `changes_apply` recibe `branch` (la que vio Danilo) y, antes de tocar nada, verifica que sea exactamente la rama actual; si no, kind `branch_changed`. Pantalla: el diálogo de Aplicar dice "Aplicar la tarea a <rama>", sin rama (HEAD suelto) Aplicar queda apagado con el motivo, y `branch_changed` se explica y refresca.
 - Rust: justo antes del `merge` se repite la verificación de rama y de HEAD (`still_on`); si cambió, `branch_changed` sin tocar la raíz (puede quedar el commit automático en el worktree, como con `empty`). Queda la ventana de milisegundos entre esa lectura y el `merge`. La rama de `changes_list` es solo para mostrar: si no se puede leer, sale `null`. Una sola función de lectura (`current_branch`).
-- Estado: parte Rust hecha (a re-auditar); pantalla pendiente. Mientras tanto el front no manda `branch` y `changes_apply` no funciona en la app real.
+- Pantalla: `esChanges` valida `root_branch` (texto o `null`); el diálogo de Aplicar dice "Aplicar la tarea a <rama>" (con `limpio`) y `changesApply` manda `root_branch` tal cual, nunca el texto limpiado; `branch_changed` tiene mensaje; con HEAD suelto Aplicar queda apagado con el motivo. Descartar tras un apply con `cleaned: false` deja la tarea como aplicada. El contador de "Actualizar" se lee al terminar la acción (y "Actualizar" se apaga mientras corre). "Nueva tarea" y el clic en un proyecto reciente explican "Hay una acción en curso".
+- Notas:
+  - Ningún test falla si se borra la llamada a `still_on` en `apply_task`: haría falta un punto de inyección `#[cfg(test)]`. Aceptado como segunda barrera de una carrera documentada.
+  - El test `si_no_se_puede_leer_la_rama_la_lista_sale_sin_ella` asume que la carpeta temporal no está dentro de un repo (no se puede usar `GIT_CEILING_DIRECTORIES` porque `git_command` limpia las variables `GIT_*`).
+  - Excepción consciente de tamaño: la pantalla de T4.3d4 toca 7 archivos de código (unas 90 líneas) porque hay que pasar props por la cadena (`useChanges`, `App`, barra, panel, lista); partirlo dejaba Aplicar roto a mitad de camino. Además mezcló los arreglos de la auditoría de T4.3d3 (B1 a B5); la próxima vez van en su propio commit.
+  - Aplicar queda apagado con motivo si `root_branch` no se pudo leer, es `null` (HEAD suelto) o mide más de 255 bytes (Rust lo rechazaría siempre).
+- Estado: hecha (auditada)
 
 ### T4.4 Tareas en paralelo
 - Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).

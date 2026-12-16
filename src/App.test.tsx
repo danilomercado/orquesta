@@ -553,6 +553,7 @@ describe("barra de decisión en la app", () => {
   const unaLista = {
     base: "b",
     truncated: false,
+    root_branch: "main",
     files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
   };
   const decidir = (n: string) => screen.getByRole("button", { name: n });
@@ -602,8 +603,12 @@ describe("barra de decisión en la app", () => {
     expect(screen.getByRole("button", { name: "demo" })).toBeTruthy();
     // Otra tarea: el botón sigue apagado.
     expect(nueva().disabled).toBe(true);
+    expect(nueva().title).toBe("Hay una acción en curso");
+    expect(screen.getByRole("button", { name: "Actualizar" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/Hay una acción en curso. Esperá a que termine/)).toBeTruthy();
     await act(async () => terminar({ cleaned: false }));
     expect((await screen.findAllByText(/El merge se hizo/)).length).toBeGreaterThan(0);
     expect(nueva().disabled).toBe(false);
+    expect(screen.queryByText(/Hay una acción en curso. Esperá a que termine/)).toBeNull();
   });
 });

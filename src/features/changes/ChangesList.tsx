@@ -16,6 +16,8 @@ interface Props {
   cargando: boolean;
   onElegir: (path: string) => void;
   onRefrescar: () => void;
+  /** Mientras corre una acción de la barra, "Actualizar" espera. */
+  refrescarApagado?: boolean;
 }
 
 /** ¿El foco está donde se escribe (input, textarea, select, contenteditable, y los contenedores de Monaco y xterm)? */
@@ -35,6 +37,7 @@ export function ChangesList({
   cargando,
   onElegir,
   onRefrescar,
+  refrescarApagado = false,
 }: Props) {
   const lista = files ?? [];
   const idx = lista.findIndex((f) => f.path === seleccionado);
@@ -105,7 +108,12 @@ export function ChangesList({
         <p className="files-note">Sin cambios todavía.</p>
       )}
       {truncated && <p className="files-note">Se muestran los primeros 2000 archivos.</p>}
-      <button type="button" className="btn files-refresh" onClick={onRefrescar}>
+      <button
+        type="button"
+        className="btn files-refresh"
+        disabled={refrescarApagado}
+        onClick={onRefrescar}
+      >
         Actualizar
       </button>
     </>

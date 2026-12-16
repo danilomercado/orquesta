@@ -18,13 +18,20 @@ import {
 } from "./changesApi";
 
 const F = { path: "src/a.ts", status: "modified", additions: 3, deletions: null, binary: false };
-const OK = { base: "abc", files: [F], truncated: false };
+const OK = { base: "abc", files: [F], truncated: false, root_branch: "main" };
 
 describe("esChanges", () => {
   it("acepta la forma de Rust", () => {
     expect(esChanges(OK)).toBe(true);
     expect(esChanges({ ...OK, files: [] })).toBe(true);
+    expect(esChanges({ ...OK, root_branch: null })).toBe(true);
   });
+
+  it.each([
+    ["sin root_branch", { base: "abc", files: [F], truncated: false }],
+    ["root_branch número", { ...OK, root_branch: 3 }],
+    ["root_branch lista", { ...OK, root_branch: ["main"] }],
+  ])("rechaza %s", (_n, v) => expect(esChanges(v)).toBe(false));
 
   it.each([
     ["null", null],
@@ -118,8 +125,12 @@ describe("changesReject, changesDiscard y changesApply", () => {
     await changesDiscard("C:/p", "s");
     expect(h.invoke).toHaveBeenLastCalledWith("changes_discard", { path: "C:/p", slug: "s" });
     h.invoke.mockResolvedValueOnce({ cleaned: false });
-    expect(await changesApply("C:/p", "s")).toEqual({ cleaned: false });
-    expect(h.invoke).toHaveBeenLastCalledWith("changes_apply", { path: "C:/p", slug: "s" });
+    expect(await changesApply("C:/p", "s", "feat/x")).toEqual({ cleaned: false });
+    expect(h.invoke).toHaveBeenLastCalledWith("changes_apply", {
+      path: "C:/p",
+      slug: "s",
+      branch: "feat/x",
+    });
   });
 
   it("propagan el error de Rust tal cual", async () => {
@@ -132,7 +143,7 @@ describe("changesReject, changesDiscard y changesApply", () => {
     async (r) => {
       expect(esApplied(r)).toBe(false);
       h.invoke.mockResolvedValueOnce(r);
-      const e = await changesApply("C:/p", "s").catch((x: unknown) => x);
+      const e = await changesApply("C:/p", "s", "main").catch((x: unknown) => x);
       expect(changesErrorMessage(e, "aplicar")).toBe("No se pudo aplicar la tarea.");
     },
   );
@@ -155,6 +166,7 @@ describe("changesErrorMessage de las acciones", () => {
     "would_overwrite",
     "root_dirty_after_error",
     "branch",
+    "branch_changed",
     "busy",
     "no_worktree",
     "git_error",
@@ -174,6 +186,9 @@ describe("changesErrorMessage de las acciones", () => {
   it("textos clave por kind", () => {
     const m = (kind: string) => changesErrorMessage({ kind }, "aplicar");
     expect(m("busy")).toMatch(/sigue corriendo/);
+    expect(m("branch_changed")).toBe(
+      "La rama de la raíz cambió desde que abriste la lista. Revisala y volvé a confirmar.",
+    );
     expect(m("conflict")).toMatch(/como estaba/);
     expect(m("git_identity")).toMatch(/user\.name/);
     expect(m("root_dirty_after_error")).toMatch(/Revisala con git/);

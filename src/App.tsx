@@ -85,11 +85,14 @@ function App() {
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
   // Mientras dure no se cambia de proyecto ni se arranca otra tarea: el resultado se vería
   // en una barra que ya no es la de esa tarea. El ref lo leen los callbacks sin re-crearse.
+  // Se intentó abrir otro proyecto con una acción en curso: se explica por qué no pasó nada.
+  const [bloqueado, setBloqueado] = useState(false);
   const [accion, setAccion] = useState(false);
   const accionRef = useRef(false);
   const enCurso = useCallback((v: boolean) => {
     accionRef.current = v;
     setAccion(v);
+    if (!v) setBloqueado(false);
   }, []);
   const [manual, setManual] = useState(0);
   const actual = useRef({ project, viva: false });
@@ -119,7 +122,10 @@ function App() {
   // toque nada (project_open, y por lo tanto tampoco project_init): Cancelar no deja rastros.
   const confirmarCambio = useCallback((path: string) => {
     permiso.current = false;
-    if (accionRef.current) return Promise.resolve(false); // antes de tocar nada
+    if (accionRef.current) {
+      setBloqueado(true); // antes de tocar nada
+      return Promise.resolve(false);
+    }
     const actualPath = actual.current.project?.path;
     if (!actual.current.viva || (actualPath !== undefined && mismaRuta(path, actualPath)))
       return Promise.resolve(true);
@@ -213,6 +219,11 @@ function App() {
       {project !== null && (
         <div className="open-banner">
           <OpenStatus flow={flow} />
+          {bloqueado && (
+            <p className="open-error" role="alert">
+              Hay una acción en curso. Esperá a que termine para cambiar de proyecto.
+            </p>
+          )}
         </div>
       )}
 
@@ -220,6 +231,7 @@ function App() {
         <TeamPanel
           project={project}
           tareaViva={viva || accion}
+          accionEnCurso={accion && !viva}
           borrador={borrador}
           vivo={task === null ? undefined : { agenteId: task.devId, estado: estadoDev }}
           onArrancar={arrancar}
@@ -292,6 +304,7 @@ function App() {
                     error={cambios.error}
                     cargando={cambios.cargando}
                     onElegir={cambios.elegir}
+                    refrescarApagado={accion}
                     onRefrescar={() => {
                       setManual((n) => n + 1);
                       cambios.refrescar();
@@ -352,6 +365,8 @@ function App() {
             path={project?.path ?? null}
             slug={task?.slug ?? null}
             archivo={cambios.seleccionado}
+            rama={cambios.rootBranch}
+            cargando={cambios.cargando}
             tareaViva={viva}
             refrescoManual={manual}
             onHecho={cambios.refrescar}

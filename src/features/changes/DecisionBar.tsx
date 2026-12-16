@@ -9,7 +9,10 @@ import {
 } from "./changesApi";
 
 /** Lo que se está por hacer. `archivo` se fija al abrir el diálogo, por si la selección cambia. */
-type Pedido = { accion: "rechazar"; archivo: string } | { accion: "aplicar" | "descartar" };
+type Pedido =
+  | { accion: "rechazar"; archivo: string }
+  | { accion: "aplicar"; rama: string }
+  | { accion: "descartar" };
 
 /** Qué quedó hecho en esta tarea: define qué botones siguen sirviendo. */
 type Fin = null | "aplicada" | "sin_limpiar" | "descartada";
@@ -85,7 +88,7 @@ function textos(p: Pedido): { titulo: string; texto: string; etiqueta: string; p
       };
     case "aplicar":
       return {
-        titulo: "¿Aplicar la tarea a la rama actual?",
+        titulo: `¿Aplicar la tarea a ${limpio(p.rama)}?`,
         texto:
           "Se hace un merge de la tarea en la rama en la que está la raíz del proyecto. Lo que el worktree tenga sin commitear se commitea antes. Después se borran el worktree y la rama de la tarea.",
         etiqueta: "Aplicar",
@@ -110,6 +113,13 @@ interface Props {
   slug: string | null;
   /** Archivo seleccionado en la lista: es el que "Rechazar archivo" restaura a la base. */
   archivo: string | null;
+  /**
+   * Rama actual de la raíz tal cual la mandó Rust (`root_branch`): `undefined` = aún sin leer,
+   * `null` = HEAD suelto (no hay dónde aplicar).
+   */
+  rama?: string | null;
+  /** La lista de cambios se está leyendo por primera vez (todavía no hay `rama`). */
+  cargando?: boolean;
   /** La tarea sigue corriendo: las tres acciones esperan (Rust también lo frena con `busy`). */
   tareaViva?: boolean;
   /** Cuenta los "Actualizar" que hace Danilo a mano (no los refrescos automáticos). */
@@ -131,6 +141,8 @@ export function DecisionBar({
   path,
   slug,
   archivo,
+  rama,
+  cargando = false,
   tareaViva = false,
   refrescoManual = 0,
   onHecho,
@@ -148,6 +160,12 @@ export function DecisionBar({
   const corriendo = useRef(false);
   const zona = useRef<HTMLDivElement>(null);
   const enfocar = useRef(false);
+  // El contador de "Actualizar" vigente: una acción larga lo lee al terminar, no el que
+  // había al empezar (si no, un Actualizar a mitad de camino esquivaría el bloqueo de B7).
+  const manualAhora = useRef(refrescoManual);
+  useEffect(() => {
+    manualAhora.current = refrescoManual;
+  });
 
   // Al confirmar, el diálogo se va y el foco no puede quedar en un botón ya deshabilitado:
   // pasa a la zona de la barra (que no es un botón, pero acepta foco por código).
@@ -163,6 +181,9 @@ export function DecisionBar({
   const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada;
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
   const soloDescartar = bloqueado || fin === "sin_limpiar" || raizSucia;
+  const sinRama = typeof rama !== "string";
+  // Rust rechaza siempre un nombre de más de 255 bytes (`branch_changed`): se avisa antes.
+  const ramaLarga = typeof rama === "string" && new TextEncoder().encode(rama).length > 255;
 
   const ejecutar = async (p: Pedido) => {
     if (corriendo.current || path === null || slug === null) return;
@@ -181,11 +202,21 @@ export function DecisionBar({
         setAviso({ tipo: "ok", texto: `Archivo rechazado: ${limpio(p.archivo)}.` });
       } else if (p.accion === "descartar") {
         await changesDiscard(path, slug);
-        setFin("descartada");
-        setAviso({ tipo: "ok", texto: "Tarea descartada: se borraron el worktree y la rama." });
-        onFin("descartada");
+        // Si antes se aplicó (el merge se hizo y solo faltaba limpiar), la tarea quedó
+        // APLICADA: descartar el resto no deshace el merge.
+        const yaAplicada = fin === "sin_limpiar";
+        const d: Decision = yaAplicada ? "aplicada" : "descartada";
+        setFin(d);
+        setAviso({
+          tipo: "ok",
+          texto: yaAplicada
+            ? "Tarea aplicada. Se borraron el worktree y la rama que habían quedado."
+            : "Tarea descartada: se borraron el worktree y la rama.",
+        });
+        onFin(d);
       } else {
-        const r = await changesApply(path, slug);
+        // `p.rama` es el `root_branch` tal cual vino de Rust, no el texto limpiado del diálogo.
+        const r = await changesApply(path, slug, p.rama);
         if (r.cleaned) {
           setFin("aplicada");
           setAviso({
@@ -204,7 +235,7 @@ export function DecisionBar({
       }
     } catch (e) {
       const fuerte = (e as { kind?: unknown } | null)?.kind === "root_dirty_after_error";
-      if (fuerte) setRaizEn(refrescoManual);
+      if (fuerte) setRaizEn(manualAhora.current);
       setAviso({ tipo: fuerte ? "fuerte" : "error", texto: changesErrorMessage(e, p.accion) });
     } finally {
       corriendo.current = false;
@@ -230,6 +261,20 @@ export function DecisionBar({
         {aviso?.texto ?? ""}
       </p>
       {tareaViva && <p className="note">La tarea sigue corriendo. Esperá a que termine.</p>}
+      {!tareaViva && ramaLarga && (
+        <p className="note">
+          El nombre de la rama de la raíz es demasiado largo para aplicar desde Orquesta.
+        </p>
+      )}
+      {!tareaViva && rama === undefined && !cargando && slug !== null && (
+        <p className="note">Se habilita cuando se pueda leer la lista de cambios.</p>
+      )}
+      {!tareaViva && rama === null && (
+        <p className="note">
+          La raíz del proyecto no está en una rama (HEAD suelto). Pasate a una rama y actualizá la
+          lista para poder aplicar.
+        </p>
+      )}
       <button
         type="button"
         className="btn"
@@ -250,8 +295,8 @@ export function DecisionBar({
         <button
           type="button"
           className="btn pri"
-          disabled={soloDescartar}
-          onClick={() => abrir({ accion: "aplicar" })}
+          disabled={soloDescartar || sinRama || ramaLarga}
+          onClick={() => typeof rama === "string" && abrir({ accion: "aplicar", rama })}
         >
           Aplicar a la rama actual
         </button>

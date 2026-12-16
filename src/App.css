@@ -289,7 +289,6 @@
   color: var(--text);
   background: var(--raised);
   border: 1px solid var(--bad);
-  border-left-width: 4px;
   border-radius: 7px;
   padding: 10px 12px;
   font-size: 13px;

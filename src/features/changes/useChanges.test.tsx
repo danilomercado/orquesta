@@ -23,6 +23,7 @@ const lista = (...paths: string[]) => ({
   base: "b",
   files: paths.map((p) => file(p)),
   truncated: false,
+  root_branch: "main",
 });
 const versiones = (text: string) => ({
   base: { kind: "text", text: "viejo" },
@@ -62,11 +63,13 @@ describe("useChanges", () => {
   it("carga la lista y las versiones del primer archivo", async () => {
     const { result } = renderHook(() => useChanges("C:/p", "s1", "t1"));
     expect(result.current.cargando).toBe(true);
+    expect(result.current.rootBranch).toBeUndefined();
     await flush();
     expect(result.current.files?.map((f) => f.path)).toEqual(["a.ts", "b.ts"]);
     expect(result.current.seleccionado).toBe("a.ts");
     expect(result.current.versiones?.current).toEqual({ kind: "text", text: "s1:a.ts" });
     expect(result.current.cargando).toBe(false);
+    expect(result.current.rootBranch).toBe("main");
   });
 
   it("sin tarea (slug null) no pide nada", async () => {

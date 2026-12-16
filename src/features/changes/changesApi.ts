@@ -33,6 +33,8 @@ export interface Changes {
   base: string;
   files: ChangedFile[];
   truncated: boolean;
+  /** Rama actual de la raíz, a la que aplicaría la tarea; `null` con HEAD suelto. */
+  root_branch: string | null;
 }
 
 const STATUS: readonly string[] = ["added", "modified", "deleted"];
@@ -59,6 +61,7 @@ export function esChanges(r: unknown): r is Changes {
   return (
     typeof o.base === "string" &&
     typeof o.truncated === "boolean" &&
+    (o.root_branch === null || typeof o.root_branch === "string") &&
     Array.isArray(o.files) &&
     o.files.every(esArchivo)
   );
@@ -106,9 +109,12 @@ export const changesReject = (path: string, slug: string, file: string) =>
 export const changesDiscard = (path: string, slug: string) =>
   invoke<unknown>("changes_discard", { path, slug }).then(() => undefined);
 
-/** `cleaned: false` = el merge se hizo pero el worktree y la rama no se pudieron borrar. */
-export const changesApply = (path: string, slug: string) =>
-  invoke<unknown>("changes_apply", { path, slug }).then((r) => verificar(r, esApplied));
+/**
+ * `branch` es `root_branch` TAL CUAL llegó de `changes_list` (nunca el texto limpiado para
+ * mostrar): Rust lo compara con la rama real de la raíz y, si no coincide, no toca nada.
+ * `cleaned: false` = el merge se hizo pero el worktree y la rama no se pudieron borrar. */
+export const changesApply = (path: string, slug: string, branch: string) =>
+  invoke<unknown>("changes_apply", { path, slug, branch }).then((r) => verificar(r, esApplied));
 
 /** Qué estaba haciendo la app cuando falló: algunos kinds se explican distinto según la acción. */
 export type Accion = "listar" | "rechazar" | "aplicar" | "descartar";
@@ -177,6 +183,8 @@ export function changesErrorMessage(e: unknown, accion: Accion = "listar"): stri
       return "No se encontró git en este equipo.";
     case "file":
       return "Ese archivo no está entre los cambiados.";
+    case "branch_changed":
+      return "La rama de la raíz cambió desde que abriste la lista. Revisala y volvé a confirmar.";
     case "busy":
       return "La tarea sigue corriendo. Esperá a que termine.";
     case "branch":
