@@ -548,9 +548,55 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha (auditada)
 
 ### T4.4 Tareas en paralelo
-- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).
-- Detalle: a definir al cerrar la fase 4 (lista de tareas activas, terminales por tarea, cambiar de tarea en el centro). Probablemente se parte en varias.
+- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14). Se parte en T4.4a a T4.4g (lote 9, rama `feat/lote-9-paralelo`).
+- Decisiones de Danilo (2026-12-16):
+  - Hasta 3 tareas vivas a la vez por app, tope aplicado en Rust.
+  - Cambio de tarea con pestañas arriba del centro (prompt corto, punto de estado, color del agente).
+  - Una terminal por tarea, todas montadas; solo la seleccionada visible.
+  - "Audita": uno por tarea, pero se implementa en la fase 5 (T5.1); T4.4 deja el registro de ocupación listo.
+  - Las tareas no se persisten por ahora (persistir la lista queda como tarea futura).
+  - Cambiar de proyecto con tareas vivas: confirmación y se cierran todas (como hoy).
+  - Aplicar, descartar o rechazar una tarea mientras otra corre en el mismo proyecto: permitido, con lock por proyecto en Rust; en pantalla una sola acción a la vez para toda la app.
+
+#### T4.4a Lock por proyecto en las acciones (Rust)
+- Archivos: `src-tauri/src/git/actions.rs`, `src-tauri/src/git/changes.rs` (kind), `src-tauri/src/lib.rs` (`.manage`).
+- Detalle: `ProjectLocks` (conjunto de claves tomadas: ruta canónica en minúsculas) tomado sin esperar (`try_acquire`) en `changes_apply`, `changes_discard` y `changes_reject` después de validar el proyecto y antes de cualquier lectura o git de la acción; si está tomado, kind nuevo `project_busy` sin tocar nada. `changes_list` y `changes_file` no lo toman (solo leen). Sin lock, dos `apply_task` sobre la misma raíz se cruzan: si el merge de B falla por el `index.lock` de A y HEAD todavía no se movió, `after_failed_merge` de B hace `reset -q --merge <head_before>` y puede pisar el merge de A a medio escribir; `teardown` (`worktree remove`, `branch -D`) puede cruzarse con un merge por `packed-refs.lock`. `busy` solo mira el worktree de esa tarea. La clave es el `.git` común del repo (`git_common_dir`, en minúsculas), no la carpeta de trabajo: dos carpetas pueden compartir `.git` y lo que se pisa son los refs y `packed-refs`.
+- Notas:
+  - El lock es por proceso: no excluye a otra instancia de Orquesta ni a un `git merge` manual de Danilo. La raíz queda cubierta en parte por `still_on`, `in_progress` y `after_failed_merge`. Single-instance o un lock en el `.git` común sería una decisión de arquitectura.
+  - Escrituras sin lock aceptadas: `task_start` (`info/exclude`; `worktree add` crea un ref suelto y no toma `packed-refs.lock`) y el agente de otra tarea viva (`gc --auto` puede correr `pack-refs` y chocar con `branch -d`, que da `cleaned: false` y se reintenta, o con el merge, que cae en `after_failed_merge`).
+  - Los pánicos que el lock tolera (envenenado, guard que suelta) valen sin `panic = "abort"` (dev y test); en release un pánico cierra la app.
+- Tests: misma raíz anidada (apply, discard y reject frenados y el repo intacto), a mano, proyectos distintos libres, capitalización, lock envenenado, pánico en la acción suelta la clave, JSON `project_busy`.
+- Estado: hecha; arreglos de la auditoría (pendiente de re-auditoría)
+
+#### T4.4b Registro de tareas vivas y agente ocupado (Rust)
+- Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/agents/mod.rs`.
+- Detalle: el registro de `hooks/mod.rs` (hoy `task_id` a worktree) pasa a guardar también root y dev_id; `member_busy` y `live_count`; en `start_task` (antes de reservar el slug) `TaskError::MemberBusy` y `TaskError::TooManyTasks` (tope 3), con chequeo y alta bajo un mismo lock.
 - Estado: pendiente
+
+#### T4.4c Mensajes nuevos (pantalla)
+- Archivos: `src/features/tasks/tasksApi.ts` (`member_busy`, `too_many_tasks`), `src/features/changes/changesApi.ts` (`project_busy`).
+- Estado: pendiente
+
+#### T4.4d Estado de varias tareas en App (pantalla)
+- Archivos: `src/features/tasks/useTasks.ts` nuevo, `App.tsx`.
+- Detalle: lista de tareas, seleccionada, arrancar agrega, cambiar por key, `algunaViva`, ocupados. La vista todavía muestra solo la seleccionada.
+- Estado: pendiente
+
+#### T4.4e Terminales por tarea siempre montadas (pantalla)
+- Archivos: `App.tsx`, `usePty.ts` (no mandar resize con tamaño 0; ajustar al volverse visible), `Terminal.tsx`.
+- Estado: pendiente
+
+#### T4.4f Pestañas de tareas (pantalla)
+- Archivos: `src/features/tasks/TaskTabs.tsx` nuevo, `App.tsx`, `App.css`.
+- Estado: pendiente
+
+#### T4.4g Estado en vivo de varios agentes y "Nueva tarea" con tareas vivas (pantalla)
+- Archivos: `useAgentEvents.ts` (mapa taskId a estado), `TeamPanel.tsx`, `NewTaskDialog.tsx` (agentes ocupados deshabilitados). Si no entra, se parte en g1/g2.
+- Estado: pendiente
+
+#### Después de T4.4
+- Persistir las tareas en `tasks.json` (Rust, con auditoría): hoy se pierden al cerrar la app.
+- "Audita" por tarea: T5.1 (un auditor por tarea, usando el registro de ocupación de T4.4b).
 
 ## Fase 5: auditoría
 

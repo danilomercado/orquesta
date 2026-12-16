@@ -91,6 +91,9 @@ pub enum ChangesError {
     Branch,
     /// La tarea sigue viva (su `claude` no cerró): las acciones esperan a que termine.
     Busy,
+    /// Otra acción (aplicar, descartar o rechazar) está corriendo sobre este proyecto: no se
+    /// tocó nada, se puede reintentar.
+    ProjectBusy,
     NoWorktree,
     GitError,
     GitMissing,
@@ -697,6 +700,10 @@ pub(crate) mod tests {
         assert_eq!(
             serde_json::to_value(ChangesError::BranchChanged).unwrap(),
             json!({"kind": "branch_changed"})
+        );
+        assert_eq!(
+            serde_json::to_value(ChangesError::ProjectBusy).unwrap(),
+            json!({"kind": "project_busy"})
         );
         assert_eq!(
             serde_json::to_value(ChangesError::NoWorktree).unwrap(),
