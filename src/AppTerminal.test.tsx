@@ -5,7 +5,9 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 const h = vi.hoisted(() => ({
   invoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   teclear: (() => {}) as () => void,
-  evento: (() => {}) as (e: { payload: unknown }) => void,
+  oyentes: [] as ((e: { payload: unknown }) => void)[],
+  // Hay más de un oyente de `hook-event` (estado en vivo y cambios): el evento les llega a todos.
+  evento: (e: { payload: unknown }) => h.oyentes.forEach((f) => f(e)),
 }));
 vi.mock("@tauri-apps/api/core", () => {
   class Channel {
@@ -31,7 +33,7 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (_n: string, fn: (e: { payload: unknown }) => void) => {
-    h.evento = fn;
+    h.oyentes.push(fn);
     return Promise.resolve(() => {});
   },
 }));
@@ -56,6 +58,7 @@ const DEV = {
 };
 
 beforeEach(() => {
+  h.oyentes.length = 0;
   vi.stubGlobal(
     "ResizeObserver",
     class {

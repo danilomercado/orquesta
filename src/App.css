@@ -163,10 +163,77 @@
 .files {
   border-right: 1px solid var(--line);
   overflow: auto;
+  display: flex;
+  flex-direction: column;
 }
 .diffwrap {
   overflow: auto;
   min-width: 0;
+  min-height: 0;
+}
+.file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  font: 12.5px var(--mono);
+  color: var(--dim);
+  border-bottom: 1px solid var(--line-soft);
+}
+.file:hover {
+  background: var(--panel);
+}
+.file[aria-selected="true"] {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--dev);
+}
+.file .st {
+  flex: none;
+  width: 14px;
+  color: var(--faint);
+}
+.file .st-added {
+  color: var(--dev);
+}
+.file .st-deleted {
+  color: var(--bad);
+}
+.file .nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file .dir {
+  color: var(--dim);
+}
+.file[aria-selected="true"] .dir {
+  color: var(--faint);
+}
+.file .n {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--faint);
+}
+.file .add {
+  color: var(--dev);
+}
+.file .del {
+  color: var(--bad);
+}
+.files-note {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.files-refresh {
+  margin: auto 12px 12px;
 }
 .term {
   display: grid;
@@ -198,12 +265,47 @@
   flex-direction: column;
   gap: 10px;
 }
+.decide:focus {
+  outline: none;
+}
+.decide-aviso {
+  margin: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+.decide-aviso:empty {
+  display: none;
+}
+.decide-aviso.ok {
+  color: var(--ok);
+}
+.decide-aviso.aviso {
+  color: var(--dim);
+}
+.decide-aviso.error {
+  color: var(--bad);
+}
+.decide-aviso.fuerte {
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--bad);
+  border-radius: 7px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.decide {
+  min-width: 0;
+}
+/* Los botones se acomodan: si no entran en una fila (390 px) pasan a la siguiente. */
 .decide .row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
-.decide .btn {
-  flex: 1;
+.decide .row .btn {
+  flex: 1 1 9rem;
+  min-width: 0;
 }
 .hint {
   color: var(--faint);
@@ -264,7 +366,7 @@ kbd {
   border-left: 0;
   border-top: 1px solid var(--line);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 300px);
   grid-template-rows: auto minmax(0, 1fr);
 }
 .app.portrait .decide {
@@ -752,4 +854,11 @@ button.crumb {
   .dot.trabajando {
     animation: none;
   }
+}
+
+.diff-note {
+  margin: 0;
+  padding: 24px;
+  color: var(--dim);
+  font-size: 13px;
 }

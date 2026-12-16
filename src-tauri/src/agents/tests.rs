@@ -772,3 +772,23 @@ fn los_ids_de_tarea_son_unicos() {
     assert_ne!(a.task_id, b.task_id);
     assert!(a.task_id.starts_with("t-"));
 }
+
+#[test]
+fn slug_registry_has_ve_lo_que_guarda_task_start() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let reg = SlugRegistry::default();
+    assert!(!reg.has(&r, "x"));
+    let (a, rx_a) = start_reg(&m, &reg, &t, &r, "x", "a1");
+    let a = a.unwrap();
+    assert!(reg.has(&r, &a.slug));
+    // La misma ruta con otras mayúsculas es el mismo proyecto.
+    assert!(reg.has(Path::new(&r.to_str().unwrap().to_uppercase()), &a.slug));
+    // Otro slug u otro proyecto: no.
+    assert!(!reg.has(&r, "otro"));
+    let r2 = t.path().join("repo2");
+    std::fs::create_dir_all(&r2).unwrap();
+    assert!(!reg.has(&r2, &a.slug));
+    echoed(&m, &a.pty_id, &rx_a);
+}

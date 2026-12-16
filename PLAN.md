@@ -373,14 +373,63 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: `git diff --numstat <base>...HEAD` más los no commiteados; versión base con `git show <base>:<ruta>`.
 - Seguridad: ruta validada dentro del worktree.
 - Tests: en un repo temporal: archivo nuevo, modificado, borrado; ruta con `..` rechazada.
-- Estado: pendiente
+- Estado: partida en dos (T4.1a y T4.1b hechas).
+- Partida en dos:
+
+#### T4.1a Listar los cambios del worktree (Rust)
+- Archivos: `src-tauri/src/git/mod.rs`, `src-tauri/src/git/changes.rs`, registro en `lib.rs` (y `projects::{git_command, run, git, canonical, same_path, check_shape}` pasan a `pub(crate)`, sin cambiar su comportamiento).
+- Detalle: comando `changes_list(path, slug)`. Re-valida el proyecto y el slug, verifica el worktree `<raíz>/.claude/worktrees/<slug>` contra `git worktree list --porcelain -z`, calcula la base (`merge-base` del HEAD del repo y el del worktree) y devuelve `{base, files[{path,status,additions,deletions,binary}], truncated}` (tope de 2000). Cambios = `diff --numstat` y `--name-status` contra la base (commiteado y no commiteado) más `ls-files --others` (sin seguimiento: líneas si es texto y pesa hasta 1 MB, binario si hay NUL en los primeros 8 KB). Errores con `kind`: `project`, `slug`, `no_worktree`, `git_error`, `git_missing`.
+- Estado: hecha, auditada (cambios pedidos y aplicados por amend: parsers de `-z` sin desfase, rutas de `worktree list` filtradas con `check_shape` y por nombre antes de canonicalizar, junction en `.claude` rechazada, repos anidados ignorados, `GIT_NO_LAZY_FETCH=1`). Re-auditoría: aprobada con anotaciones.
+- Anotaciones de la auditoría (pendientes):
+  - Media (el frenado de escrituras quedó en T4.3c3; la lectura `git diff` sigue sin frenar): `git diff <base>` contra el árbol de trabajo ejecuta los filtros `clean`/`process` definidos en la config del repo (git-lfs, git-crypt). Para que sea un programa arbitrario hace falta escribir `.git/config`, y Claude Code igual corre `git status` ahí. Mitigación posible: `--attr-source=<árbol vacío>` (git 2.40 o más) con `-c core.attributesFile=NUL`.
+  - Baja: carreras entre verificar y usar (el worktree o una carpeta intermedia de un archivo sin seguimiento cambiados por una junction después de verificar). Solo se filtra una lista de rutas o un conteo de líneas, y solo al front local.
+  - Baja: los tests leen la config global real de git del usuario.
+  - Baja: tamaño, 4 archivos (dos son de 1 o 2 líneas).
+  - Baja: `no_escribe_en_el_repo` no detecta si se quita `--no-optional-locks`, porque diff-index no refresca el índice igual.
+  - Baja: `junction_en_claude_no_vale` pasa en verde si no se puede crear la junction.
+
+#### T4.1b Las dos versiones de un archivo (Rust)
+- Archivos: `src-tauri/src/git/versions.rs` (nuevo), ajustes en `changes.rs` (`locate`, `list_at`, error `file`) y registro en `lib.rs`/`git/mod.rs`.
+- Detalle: versión base con `git ls-tree -z` + `git cat-file` por sha (no `git show`) y versión actual del worktree, con la ruta validada dentro del worktree (`..` rechazada, canonicalizada).
+- Estado: hecha (pendiente de auditoría). `git/versions.rs`: comando `changes_file(path, slug, file)` que devuelve `{base, current}` con `Version` = `text | binary | too_large | missing`. `file` debe ser una de las rutas de `gather` (lista completa, sin tope y sin leer el disco) (mismas validaciones que `changes_list`, compartidas en `locate`); error nuevo `kind: "file"`. Base por `ls-tree -z` + `cat-file` por sha; actual del disco con la carpeta contenedora canonicalizada dentro del worktree. Tope de 1 MB, BOM UTF-8 quitado.
+- Auditoría: 4de3d6a aprobada con anotaciones; arreglos por amend (nombres que Windows normaliza rechazados en `valid_rel`: terminan en `.` o espacio, `~<dígito>` y reservados con o sin extensión, reusando `is_reserved`; canónico completo igual a la ruta pedida; apertura con `FILE_FLAG_OPEN_REPARSE_POINT` y revalidación sobre el handle; `gather` separado del conteo de líneas).
+- Anotaciones de la auditoría (pendientes):
+  - Baja: enlaces duros (`mklink /H`) dentro del worktree hacia un archivo de afuera pasan las verificaciones (haría falta `nNumberOfLinks`); el contenido solo va al front local y el agente ya podía leerlo.
+  - Baja: LFS: la base muestra el puntero (`cat-file` no aplica smudge); a tener en cuenta en T4.2.
+  - Baja: `junction_intermedia_hacia_afuera` pasa en verde si no se puede crear la junction; `symlink_final_hacia_afuera` está `#[ignore]` (necesita permiso para crear symlinks) y no se corrió.
+  - Baja: tamaño, 4 archivos (dos de una línea).
+  - Baja: una junction en una carpeta intermedia, cambiada entre `canonical` y `open`, permite leer afuera (solo va al front local).
+  - Baja (para la prueba real): con OneDrive "archivos a petición", `FILE_FLAG_OPEN_REPARSE_POINT` no baja el archivo y da `File`. Si pasa, quitar el flag cuando el tag no sea de enlace, o devolver `binary`.
+  - Baja: falsos positivos de `valid_rel` (`backup~1.txt`, `v~2.md` no se pueden ver).
+- Re-auditoría: aprobada con anotaciones.
 
 ### T4.2 Lista de archivos y diff Monaco
 - Objetivo: ver los cambios como en el prototipo.
 - Archivos: `src/features/changes/ChangesList.tsx`, `src/features/diff/DiffView.tsx`.
 - Detalle: Monaco cargado desde el bundle local (`loader.config({ monaco })`); tema con tokens de `DESIGN.md`; J/K para moverse.
 - Tests: seleccionar archivo cambia el diff; atajos ignorados dentro de inputs.
-- Estado: pendiente
+- Estado: partida en dos (T4.2a y T4.2b hechas).
+- Partida en dos:
+
+#### T4.2a Monaco local, CSP y `DiffView`
+- Archivos: `src/features/diff/{DiffView.tsx,monaco.ts,languages.ts}`, `src/features/changes/changesApi.ts` (solo tipos), `package.json` (`monaco-editor` 0.58.0 y `@monaco-editor/react` 4.7.0, exactos), CSP en `tauri.conf.json`.
+- Detalle: `setupMonaco` (una vez): `loader.config({ monaco })` con el Monaco del bundle, un solo worker (`editor.worker?worker`) y el tema `orquesta` con tokens de `DESIGN.md` leídos en runtime. `DiffView` ({path, base, current}): `DiffEditor` de solo lectura, en línea bajo 700 px; `missing` = texto vacío; `binary`/`too_large` muestran un aviso sin montar Monaco. CSP: se suma solo `worker-src 'self'`.
+- Estado: hecha, auditada (aprobada con anotaciones; arreglos por amend: `links: false` y `hover` apagado, `listo` al final del setup, tests de `token()`, json/toml a `plaintext`). Re-auditoría aprobada. Resaltado monarch solo de css/html/js/ts/md/py/rs/yaml; json y toml quedan como texto plano.
+- Anotaciones de la auditoría (pendientes):
+  - Baja: `npm audit` high en `dompurify` 3.4.17 (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j): NO APLICA. Monaco usa una copia propia (`esm/vs/base/browser/dompurify`) y nunca activa `SAFE_FOR_TEMPLATES`, que exigen las dos. Un `overrides` no cambia esa copia. Se resuelve subiendo Monaco cuando traiga DOMPurify 3.5 o superior. Importa para T7.1.
+  - Baja: `monaco.test.ts` mockea los módulos, así que una ruta de import mal escrita solo la detecta el build.
+  - Baja: tamaño, 4 archivos de `src`.
+
+#### T4.2b Lista de archivos y armado
+- Archivos: `src/features/changes/changesApi.ts` (cliente de `changes_list`/`changes_file`), `src/features/changes/ChangesList.tsx`, `src/App.tsx`.
+- Detalle: `changesApi.ts` (cliente `changes_list`/`changes_file` con validador de forma y mensajes fijos por `kind`), `useChanges.ts` (carga con descarte de respuestas viejas por `key`; refresca al montar, con `post_tool`/`stop` de la tarea con debounce de 500 ms, al terminar y con "Actualizar"; la versión se relee siempre que se relee la lista), `ChangesList.tsx` (listbox, J/K ignorados en inputs, con Ctrl/Alt/Meta y con un diálogo abierto) y `App.tsx` (`DiffView` con `React.lazy`/`Suspense`: Monaco sale del chunk principal).
+- Estado: hecha, auditada (aprobada con anotaciones; arreglos por amend: `DiffBoundary` (error boundary) alrededor del diff con reseteo por archivo, `.monaco-editor` y `.xterm` en los atajos J/K, tope de 3 s en el debounce, "Cargando diff…" mientras llegan las versiones y test de carrera de versiones).
+- Anotaciones de la auditoría (pendientes):
+  - Baja: tamaño, unas 390 líneas de TS en 4 archivos.
+  - Baja: el test de lista vieja pasa con una sola de las dos defensas borrada.
+  - Baja: si falla la carga del chunk lazy, `React.lazy` guarda la promesa rechazada toda la sesión y el fallo queda contenido en el panel (el `DiffBoundary` se resetea por archivo y por lectura nueva, pero el chunk no se vuelve a pedir). Es aceptable.
+  - Media (resuelta en el segundo arreglo): resetear el `DiffBoundary` con `key={archivo}:{lecturas}` desmontaba Monaco en cada refresco; ahora la `key` es el archivo y `resetKey={lecturas}` solo levanta un fallo (`getDerivedStateFromProps`).
+  - Pendiente de decisión de Danilo: mientras el worktree no existe y la tarea está viva, mostrar "Preparando el worktree…" en vez del error.
 
 ### T4.3 Rechazar, aplicar y descartar
 - Objetivo: cerrar el ciclo.
@@ -388,7 +437,115 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: rechazar archivo = restaurarlo a la base; "Aplicar a main" = merge de la rama del worktree con confirmación; "Descartar" = borrar worktree y rama con confirmación.
 - Seguridad: ninguna acción destructiva sin confirmación en la UI y validación en Rust.
 - Tests: en repo temporal, cada acción deja el estado esperado; conflicto de merge informado sin romper nada.
-- Estado: pendiente
+- Estado: partida en ocho (T4.3a a T4.3d4 hechas).
+- Partida en ocho:
+
+#### T4.3a Rechazar un archivo (Rust)
+- Archivos: `src-tauri/src/git/actions.rs` (nuevo), `Busy` en `ChangesError`, `valid_rel` a `pub(super)`, `Hooks::worktree_busy` en `hooks/mod.rs` y registro en `lib.rs`.
+- Detalle: comando `changes_reject(path, slug, file)` -> `Ok(())` o error con `kind` (`project|slug|no_worktree|file|busy|git_error|git_missing`). Orden: `valid_rel`, `locate` (mismas validaciones que `changes_list`), tarea viva = `busy`, `file` dentro de la lista de `gather`. Si está en la base como blob: `restore --source=<base> --staged --worktree`; si no: `rm --cached -f --ignore-unmatch` y se borra del disco. Todo con `--literal-pathspecs` (los `[` o `?` del nombre no son comodines) y `core.hooksPath` a `<app_data>\empty-hooks` verificada vacía (mismo patrón que `project_init`). Antes de escribir, `safe_path`: el ancestro existente más cercano canonicalizado tiene que ser el esperado dentro del worktree y, si el archivo existe, ser un archivo común (ni enlace ni carpeta). Un enlace o submódulo en la base da `file`.
+- "Tarea viva": el registro de `Hooks` (task_id -> worktree) se llena en `task_start` y se vacía cuando la sesión del PTY termina (`TaskCleanup` en `on_end`); `worktree_busy` lo consulta. Sin servidor de hooks no hay tareas, así que no hay nada vivo.
+- Estado: hecha, auditada (arreglos por amend: test de comodines que prueba `--literal-pathspecs` en `rm` y en `restore`, test de enlace y submódulo en la base, `git_error` si falla el borrado tras sacar del índice (reintentar lo completa), `safe_path` exige que el ancestro sea carpeta).
+- Anotaciones de la auditoría (pendientes):
+  - Media (resuelto en T4.3c3: `changes_reject` frena con `git_programs`): `restore` ejecuta los filtros smudge/process de la config (LFS, o un filtro plantado por el agente en `.git/config` más `.gitattributes`); igual que el checkout de `claude --worktree`. La alternativa es escribir el blob con `cat-file`, pero se pierde autocrlf.
+  - Baja (para T4.3d): casos de archivo contra carpeta que no se pueden rechazar (`sub` archivo sin seguimiento contra carpeta `sub/` en la base, `rm` sin `-r`; carpeta `x/` contra archivo `x`) y las carpetas vacías que quedan tras borrar.
+  - Baja: `worktree_busy` no ve un `claude` lanzado a mano desde una terminal cmd, ni procesos de fondo que dejó el agente. Para T4.4 y "continuar tarea", todo relanzamiento sobre el slug tiene que pasar por `set_worktree`.
+  - Baja: tamaño, el commit toca 6 archivos (4 son de 1 o 2 líneas de registro).
+
+#### T4.3b Descartar el worktree y la rama de una tarea (Rust)
+- Archivos: `src-tauri/src/git/actions.rs` (`changes_discard(path, slug)`), `Branch` en `ChangesError` y `root` en `Located` (`changes.rs`), registro en `lib.rs`.
+- Detalle: errores con `kind`: `project|slug|no_worktree|busy|branch|git_error|git_missing`. Orden: `validate` + slug, ubicación (`locate_dir` (sin merge-base: una rama huérfana también se descarta) + `check_location`: `.claude`, `worktrees` y el worktree son carpetas reales y la ruta canónica es la esperada), `busy`, rama exactamente `worktree-<slug>` (la de la entrada de `worktree list --porcelain -z`; HEAD suelto u otra rama = `branch`; el worktree principal no puede tener esa rama), `worktree unlock` solo si la entrada dice `locked`, la carpeta se borra con `std::fs::remove_dir_all`, `git worktree remove` sin `--force` con la carpeta ya ausente (solo borra la entrada administrativa de la tarea; no `prune`, que limpia las de todos los worktrees; se verifica que ya no esté), `branch -D worktree-<slug>`. Hooks aislados con `core.hooksPath=<app_data>\empty-hooks`.
+- Por qué no `git worktree remove`: con git 2.48.1 en Windows `worktree remove --force` sigue las junctions de adentro del worktree y vacía el destino (se comprobó: una junction a una carpeta de afuera quedó sin sus archivos). `remove_dir_all` de Rust borra por handle sin seguir reparse points: la junction se quita como enlace. Importa para T4.3c: cualquier comando de git que borre o reescriba el worktree (`merge`, `checkout`, `clean`) puede seguir esas junctions.
+- Reintentos: si el borrado falla a mitad (archivo abierto) es `git_error` y reintentar lo completa; también si la carpeta ya no existe pero la entrada sigue, o si solo quedó la rama `worktree-<slug>` sin uso y el slug lo entregó `task_start` en esta ejecución (`SlugRegistry::has`; si no, `branch` y no se toca: puede ser una rama hecha a mano; después de reiniciar la app esa rama se limpia a mano). Sin carpeta, sin entrada y sin rama = `no_worktree`.
+- Estado: hecha, auditada (arreglos por amend: entradas UNC de `worktree list` no se canonicalizan, `worktree remove` sin `--force` en vez de `prune`, rama sobrante solo si el slug es de esta ejecución, `locate_dir` sin base, tests de bloqueado con carpeta borrada y de solo lectura).
+- Notas: se probó que git 2.48.1 en Windows acepta `worktree remove` sin `--force` con la carpeta ausente, también tras `unlock` de una entrada bloqueada.
+- Riesgo aceptado: carrera microscópica entre `check_location` y `remove_dir_all` (un enlace puesto en medio); requiere un proceso local que ya podría borrar por su cuenta, y la tarea no está viva.
+
+#### T4.3c1 Aplicar a la rama actual una tarea con commits (Rust)
+- Archivos: `src-tauri/src/git/actions.rs` (`changes_apply(path, slug)` -> `{cleaned}`; `inspect` y `teardown` compartidos con `changes_discard`), kinds nuevos en `ChangesError` (`changes.rs`), registro en `lib.rs`.
+- Detalle: errores con `kind`: `project|slug|no_worktree|busy|branch|detached|in_progress|dirty|uncommitted|empty|conflict|git_error|git_missing|links|would_overwrite|git_identity|root_dirty_after_error` (`in_progress` incluye `sequencer`). Sin tocar nada si falla una validación: `inspect` (proyecto, slug, ubicación, `busy`, rama exacta `worktree-<slug>`), raíz en una rama (si no, `detached`; si es la de la tarea, `branch`), sin MERGE_HEAD/CHERRY_PICK_HEAD/REVERT_HEAD/`rebase-merge`/`rebase-apply` (`rev-parse --git-path`, `in_progress`), sin cambios en archivos con seguimiento (`status --porcelain -z --untracked-files=no`, `dirty`; lo sin seguimiento no cuenta porque `.claude/worktrees/` aparece así), worktree sin cambios sin commitear (`uncommitted`, temporal hasta T4.3c2) y con commits respecto de la base (`empty`). Merge `--no-ff --no-edit -m "Merge worktree-<slug> (tarea Orquesta)"` con hooks aislados y sin editor; si falla con MERGE_HEAD, `merge --abort` y `conflict`. Después `teardown` con `branch -d` (solo si está mergeada); si la limpieza falla no es un error: `cleaned: false` y se puede descartar después.
+- Chequeo previo de rutas (`check_merge_paths`): antes del merge se compara lo que traería la rama con la raíz; si una ruta atraviesa un reparse point de la raíz (`links`) o pisaría un archivo existente sin seguimiento (`would_overwrite`) se corta sin tocar nada. Si el merge falla, `after_failed_merge` vuelve atrás: `merge --abort` solo si el MERGE_HEAD es el de nuestra rama, `reset --merge` al HEAD de antes si no hubo MERGE_HEAD; si la raíz no queda como estaba, `root_dirty_after_error`.
+- Estado: hecha (auditada).
+- Notas:
+  - Además de los filtros smudge/process, `merge` y `commit` ejecutan programas configurados en git (merge drivers vía `.gitattributes` + `merge.<x>.driver`, y `gpg.program` si `commit.gpgsign`). El agente puede plantarlos en `.git/config`, que es compartido. Resuelto en T4.3c3 (`git_programs` frena antes de escribir).
+  - Hallazgo: con git 2.48.1 en Windows, `git add -A` sigue una junction de adentro del worktree y mete el contenido de afuera en el índice (comprobado). Por eso T4.3c2 no usa `add -A` a ciegas.
+  - Carreras aceptables: entre los chequeos y el merge el agente o Danilo podrían cambiar la raíz o el worktree; se acepta porque es una app personal y `after_failed_merge` deja la raíz como estaba o avisa con `root_dirty_after_error`.
+  - LFS y firma: si el repo usa git-lfs o `commit.gpgsign`, git corre programas externos durante el merge; si fallan, el merge falla y se vuelve atrás (los programas de la config local los frena T4.3c3; los de la config global, como LFS o la firma, no).
+  - Falsos positivos de `would_overwrite`: la rama agrega el archivo `a` y HEAD tiene la carpeta `a/`; o `Foo.txt` contra `foo.txt` (el disco no distingue mayúsculas). Es seguro, pero el texto de T4.3d no debe culpar a "un archivo tuyo". También se corta con `would_overwrite` si un componente intermedio de la ruta es un archivo (git lo borraría para crear la carpeta) y con `links` si alguna ruta no pasa `valid_rel` (`\`, `..`).
+  - Más falsos positivos (seguros, no se pierde nada, pero bloquean con un mensaje que no corresponde; el texto de T4.3d tiene que contemplarlos): (1) `valid_rel` rechaza nombres legítimos con `~` + dígito (`backup~1.txt`, `chunk~2.js`) y salen como `links`; alcanzaría un validador más chico (sin barra invertida, `:`, NUL, `.`, `..`, vacíos) porque el recorrido con `symlink_metadata` ya resuelve los nombres cortos 8.3; queda para revisar, pero NO hay que achicar `valid_rel` para dejar pasar `~1`: abriría el bypass de `CLAUDE~1` (nombre corto de `.claude`), que hoy frena `valid_rel` y `claude_paths` como segunda barrera. (2) Si la tarea convierte un archivo con seguimiento en carpeta (borra `a` y agrega `a/x`) sale `would_overwrite` aunque git lo haría bien; arreglo posible: dejar pasar el componente si está entre los borrados de la diff y en HEAD.
+  - Si git falla DESPUÉS de crear el commit de merge (HEAD avanzó, raíz limpia, `HEAD^2 == sha de la rama`), hoy da `root_dirty_after_error` aunque el merge quedó bien: aviso fuerte y falso; se revisa en T4.3d.
+  - Varios ancestros comunes: `check_merge_paths` usa una sola merge-base; con historia cruzada ort usa una base virtual y las rutas podrían no coincidir. Improbable en este flujo.
+  - Experimento (git 2.48.1.windows.1): sin el chequeo `links`, `git merge --no-ff --no-edit <rama>` desde la raíz con una junction `x` -> `fuera` y una rama que agrega `x/algo.txt` SÍ escribió `fuera/algo.txt`. El chequeo `links` es necesario.
+
+#### T4.3c2 Commit automático del worktree al aplicar (Rust)
+- Detalle: si el worktree tiene cambios (incluidos archivos sin seguimiento) se commitean antes del merge y reemplaza el `uncommitted` de T4.3c1. Se commitea la lista completa de cambios sin commitear del worktree (`pending_paths`: `diff --name-only HEAD` + `ls-files --others --exclude-standard`, sin tope; `gather` ya devuelve todo, el tope lo pone `list_at` solo para la pantalla, y el JSON al front no cambió). Se usa lo pendiente respecto de HEAD y no la lista de `gather` (que es respecto de la base e incluye lo ya commiteado: `add` fallaría con un borrado ya commiteado). Antes, se verifica que ninguna ruta de la lista atraviese un reparse point (`symlink_metadata` por componente desde la raíz del worktree); si alguna lo hace, kind `links` sin tocar nada (no se excluye en silencio: un archivo fuera del commit lo borraría la limpieza posterior). Las junctions ignoradas (node_modules) no aparecen en `gather`. Staging explícito `git add -A --literal-pathspecs --pathspec-from-file=- --pathspec-file-nul` por stdin con esas rutas (entran también los borrados); cinturón: `diff --cached --name-only -z <HEAD>` tiene que coincidir exactamente con la lista, si no `git reset -q` (solo el índice del worktree; también deshace lo que el agente hubiera dejado en el índice) y `links`. El commit va sin `-a` ni pathspec, con hooks aislados y la identidad de la config del usuario (sin identidad: `git_identity`, verificada antes de stagear).
+- Con `links`, Danilo tiene que quitar el enlace a mano o descartar la tarea; `changes_reject` tampoco puede rechazar archivos bajo un enlace (lo frena `safe_path`), y es correcto. Los commits que el agente haya hecho él mismo en la rama podrían incluir contenido de afuera: Danilo lo ve en la lista de cambios antes de aplicar.
+- Orden: las validaciones de la raíz que no tocan nada (identidad, rama, `in_progress`, `dirty`) van antes del commit en el worktree. `empty` y `check_merge_paths` (`would_overwrite`, `links` de la raíz) corren después, porque dependen del commit nuevo: si fallan, el worktree queda con un commit más y sin cambios (Danilo ve lo mismo en la lista); lo mismo si el merge falla. Si el commit falla (firma, hook), `reset -q` y el error; los archivos del worktree no se tocan nunca. `uncommitted` se devuelve en dos capas: (a) antes de tocar nada, si hay un repo anidado sin seguimiento (`sub/` en `ls-files --others`; si no, la limpieza lo borraría en silencio); (b) después del commit, si `status --porcelain -z` no queda vacío (algo que no entró); en ese caso el worktree queda con el commit nuevo. La capa (b) es defensa de reserva: no hay un test realista que la aísle de (a). Un submódulo sucio hoy sale como `git_error` por el cinturón (tras `reset -q`), no como `uncommitted`: entra en `pending` por `diff HEAD`, pero `add` no cambia su sha. Mejora posible: excluir de `pending` los gitlinks (modo 160000) cuyo índice coincide con HEAD, para que (b) los reporte como `uncommitted`. El cinturón que no coincide es `git_error` (`links` queda solo para `check_components`).
+- Estado: hecha (auditada).
+- Notas:
+  - El `reset -q` tras un fallo descarta el índice que el agente había armado (p. ej. un `add -p` parcial distinto del disco); los archivos no se tocan; aceptable.
+  - `valid_rel` con `~1` también afecta al worktree (ver T4.3c1; no achicarlo, ver ahí).
+  - Si `claude` deja `.claude/settings.local.json` (u otro archivo bajo `.claude/`) sin seguimiento en el worktree, entra en `pending`, se commitea y llega a la rama de la raíz. Danilo lo ve en la lista; queda como decisión de producto para T4.3d.
+  - Los tests aíslan la config del sistema; `core.autocrlf=true` (default de Git para Windows) no está probado con la capa (b).
+  - Sin tests todavía: ruta no UTF-8 (`git_error`), `add -N` (intent-to-add) y archivo stageado y borrado del disco; submódulo sucio (capa (b)) tampoco tiene test propio.
+
+#### T4.3c3 Frenos antes de escribir: programas configurados en git y cambios en `.claude/` (Rust)
+- Archivos: `src-tauri/src/git/guard.rs` (nuevo, con sus tests), `changes.rs` (kinds `git_programs { keys }` y `claude_dir { paths }`), `actions.rs` (solo las llamadas).
+- Detalle (decisiones de Danilo, opción B en ambas):
+  - `git_programs`: `check_programs` lee solo la config LOCAL (`git config --local --null --name-only --get-regexp .`; y `--worktree` si `extensions.worktreeConfig`) y devuelve los NOMBRES de clave que hacen que git ejecute programas, nunca los valores: `filter.*.clean|smudge|process`, `merge.*.driver`, `gpg.program`, `gpg.*.program`, `gpg.*.defaultKeyCommand` (la firma por ssh corre ese programa), `lfs.extension.*.clean|smudge`, `lfs.customtransfer.*.path` y `lfs.standalonetransferagent` (git-lfs lee de la config local y corre programas), `submodule.recurse` (merge y restore entrarían a submódulos con una config que no se revisa), `core.worktree` (redirige el árbol de trabajo), `core.fsmonitor|sshCommand|askPass|editor|pager`, `sequence.editor`, `diff.external`, `diff.*.textconv|command`, `credential.helper`, `credential.*.helper`, `include.path` y `includeIf.*.path` (con `--local` git no sigue los includes, que podrían traer cualquier cosa). La config global y la del sistema no se miran (ahí viven LFS y la firma de Danilo). Lista ordenada y sin repetir. Se llama dentro de `locate` (raíz y worktree), así que frena antes de cualquier git sobre el árbol de trabajo: `changes_list`, `changes_file`, `changes_reject` y el `inspect` de `changes_apply`. `changes_discard` no se bloquea: `teardown` solo usa `worktree unlock/remove`, `branch -D` y `remove_dir_all`, que no ejecutan filtros; Danilo siempre puede descartar.
+  - `claude_dir`: en `changes_apply`, antes de commitear, si alguna ruta que entraría al merge (lo pendiente del worktree más lo que el agente ya commiteó respecto de la base) tiene `.claude` como primer componente (sin distinguir mayúsculas, o el nombre corto 8.3 `CLAUDE~<dígitos>`), se frena con la lista de rutas (ordenadas, tope 20). La app nunca toca `.claude/`: Danilo lo resuelve a mano o descarta.
+  - Orden en apply: inspect (con `git_programs` dentro de `locate`), identidad, rama, `in_progress`, `dirty`, `pending_paths` (repo anidado), `claude_dir`, hooks, `commit_pending`, status, `empty`, `check_merge_paths`, merge.
+- Estado: hecha (auditada).
+- Notas:
+  - El reconocimiento de `CLAUDE~<dígitos>` en `claude_paths` es una segunda barrera parcial: Windows genera nombres con hash (`CL3F2A~1`) cuando hay nombres parecidos y esos no se reconocen; la barrera principal es `valid_rel` (rechaza `~` + dígito).
+  - T4.3d tiene que explicar `git_programs` en la lista de cambios (p. ej. un `git lfs install --local` legítimo) y ofrecer descartar.
+  - Los tests de firma que fallaba con `gpg.program` inexistente ahora usan `gpg.format=ssh` con una `user.signingkey` que no existe (`gpg.program` lo frena `git_programs`).
+  - Los tests no pueden simular la config global: `git_command` borra todas las variables `GIT_*` (incluida `GIT_CONFIG_GLOBAL`). Lo que la deja afuera es `--local`.
+  - Claude Code suele ignorar `.claude/settings.local.json` con el ignore global de git del usuario; ese archivo no entra en `pending` y no dispara `claude_dir` (se pierde con la limpieza, como cualquier ignorado).
+  - `git_programs` bloquea aunque el programa sea inofensivo (por ejemplo un filtro de LFS en la config local): Danilo tiene que moverlo a la config global o descartar. El texto de T4.3d debe explicarlo.
+  - Listar cambios y leer versiones (T4.1) ahora también frenan con `git_programs`: el `diff` contra el árbol de trabajo ejecutaría `clean`/`process` y las extensiones de LFS. `changes_discard` usa `locate_dir` y no se bloquea.
+  - Carreras: el agente podría cambiar `.git/config` entre el chequeo y el merge (requiere otro proceso, porque la tarea no está `busy`); aceptable, igual que en T4.3c1.
+  - Tamaño: 4 archivos de código (Baja; mismo precedente que T4.1 y T4.3a).
+  - Claves revisadas que no importan para los comandos de la app: red (`remote.*`, `http.*`, `uploadpack.*`, `core.gitProxy`, `core.alternateRefsCommand`), `mergetool.*`/`difftool.*`/`pager.<cmd>` (solo se usan con esos comandos o con una terminal), `gc.*`/`maintenance.*` (comandos internos) y las que la app ya pisa con `-c` (`core.hooksPath`, `core.fsmonitor`).
+  - Lo pendiente de `pending_paths` y `claude_dir` se calcula antes del commit; si algo cambia entre medio, vale la nota de carreras de T4.3c1.
+
+#### T4.3d1 Clientes y mensajes de las acciones (pantalla)
+- Archivos: `src/features/changes/changesApi.ts` (+ tests).
+- Detalle: `changesReject`, `changesDiscard` y `changesApply` (devuelve `{cleaned}`, validado con `esApplied`). `changesErrorMessage(e, accion)` cubre todos los `kind` de `ChangesError` con texto fijo; `git_error` y el genérico dependen de la acción (`listar|rechazar|aplicar|descartar`). `git_programs { keys }` y `claude_dir { paths }` muestran la lista (tope 20, caracteres de control y bidi reemplazados por `?`, 200 caracteres por ítem); si llegan mal formadas el mensaje sale sin lista. `would_overwrite` y `links` hablan en términos neutros y dicen que no se tocó nada.
+- Estado: hecha
+
+#### T4.3d2 Barra de decisión (pantalla)
+- Archivos: `src/features/changes/DecisionBar.tsx` (nuevo), `App.tsx`, `App.css`.
+- Detalle: botones Rechazar archivo (el seleccionado), Aplicar y Descartar, los tres con confirmación en un diálogo que dice qué va a pasar. Una sola acción a la vez (ref síncrona + botones deshabilitados). Después de cada acción se refresca la lista. `cleaned: false` avisa que el merge se hizo y que se puede descartar después (queda solo Descartar). Tras aplicar o descartar con éxito la barra queda cerrada. El botón pasó a "Aplicar a la rama actual" (el merge va a la rama de la raíz, no siempre `main`). Los mensajes de `git_programs` aparecen en la lista de cambios (vía `useChanges`) y Descartar sigue disponible.
+- Estado: hecha (sin prueba visual ni con `claude` real).
+
+#### T4.3d3 Arreglos de la barra de decisión (pantalla)
+- Archivos: `DecisionBar.tsx`, `App.tsx` (más `changesApi.ts` y `App.css`, líneas sueltas).
+- Detalle (anotaciones de la auditoría de T4.3d1/T4.3d2 y dudas de Danilo):
+  - M1: `App` guarda "hay una acción en curso" (estado + ref síncrona). Mientras dure no se cambia de proyecto (`confirmarCambio` devuelve `false` antes de tocar nada y `abrirProyecto` no cambia) ni se arranca otra tarea (`TeamPanel` recibe `tareaViva || accion`). `DecisionBar` avisa `onEnCurso(false)` en el `finally` aunque ya no esté montada.
+  - B4: test con dos confirmaciones en el mismo `act` (solo la ref `corriendo` las frena). Probado con mutación.
+  - M2: tests de foco (Cancelar al abrir, Enter ahí no ejecuta, Tab atrapado, foco vuelve al botón que abrió, foco a la zona de la barra tras confirmar) y de cambio de tarea con una promesa pendiente.
+  - B5 y duda 3: con la tarea viva los tres botones están apagados y se lee "La tarea sigue corriendo" (Rust con `busy` es la segunda barrera).
+  - Duda 1: tras aplicar o descartar bien, `Task.decision` pasa a `aplicada`/`descartada`: el título dice "Tarea aplicada/descartada" y se oculta la lista (no se muestra el error `no_worktree`). Con `cleaned: false` se mantiene el aviso y el botón Descartar.
+  - B6: `git_error` al rechazar dice "Si sigue fallando, resolvelo a mano".
+  - B7: `root_dirty_after_error` con estilo fuerte (`--bad`, borde grueso) y sin Aplicar ni Rechazar hasta un "Actualizar" manual de la lista (contador `refrescoManual`; los refrescos automáticos no cuentan); Descartar queda.
+  - B8: `limpio` corta por puntos de código (200, con "…") y reemplaza también U+200B a U+200F, U+061C, U+FEFF, U+2028 y U+2029.
+  - B9: tras confirmar el foco va a la zona de la barra (`tabIndex=-1`); la región viva (`role=status`, `aria-live` asertivo en errores) está siempre montada.
+  - Duda 2 de Danilo: no se agrega Descartar dentro del mensaje de la lista.
+- Estado: hecha
+
+#### T4.3d4 Rama destino visible y verificada
+- Archivos: Rust (`changes.rs`, `actions.rs`, un ajuste en los tests de `guard.rs`) y pantalla (`changesApi.ts`, `DecisionBar.tsx`, `App.tsx`).
+- Detalle: `changes_list` devuelve `root_branch` (rama actual de la raíz, `null` con HEAD suelto). `changes_apply` recibe `branch` (la que vio Danilo) y, antes de tocar nada, verifica que sea exactamente la rama actual; si no, kind `branch_changed`. Pantalla: el diálogo de Aplicar dice "Aplicar la tarea a <rama>", sin rama (HEAD suelto) Aplicar queda apagado con el motivo, y `branch_changed` se explica y refresca.
+- Rust: justo antes del `merge` se repite la verificación de rama y de HEAD (`still_on`); si cambió, `branch_changed` sin tocar la raíz (puede quedar el commit automático en el worktree, como con `empty`). Queda la ventana de milisegundos entre esa lectura y el `merge`. La rama de `changes_list` es solo para mostrar: si no se puede leer, sale `null`. Una sola función de lectura (`current_branch`).
+- Pantalla: `esChanges` valida `root_branch` (texto o `null`); el diálogo de Aplicar dice "Aplicar la tarea a <rama>" (con `limpio`) y `changesApply` manda `root_branch` tal cual, nunca el texto limpiado; `branch_changed` tiene mensaje; con HEAD suelto Aplicar queda apagado con el motivo. Descartar tras un apply con `cleaned: false` deja la tarea como aplicada. El contador de "Actualizar" se lee al terminar la acción (y "Actualizar" se apaga mientras corre). "Nueva tarea" y el clic en un proyecto reciente explican "Hay una acción en curso".
+- Notas:
+  - Ningún test falla si se borra la llamada a `still_on` en `apply_task`: haría falta un punto de inyección `#[cfg(test)]`. Aceptado como segunda barrera de una carrera documentada.
+  - El test `si_no_se_puede_leer_la_rama_la_lista_sale_sin_ella` asume que la carpeta temporal no está dentro de un repo (no se puede usar `GIT_CEILING_DIRECTORIES` porque `git_command` limpia las variables `GIT_*`).
+  - Excepción consciente de tamaño: la pantalla de T4.3d4 toca 7 archivos de código (unas 90 líneas) porque hay que pasar props por la cadena (`useChanges`, `App`, barra, panel, lista); partirlo dejaba Aplicar roto a mitad de camino. Además mezcló los arreglos de la auditoría de T4.3d3 (B1 a B5); la próxima vez van en su propio commit.
+  - Mejora posible (visto en la prueba visual): si un refresco de la lista falla con `git_programs`, se sigue viendo la lista vieja arriba del mensaje y Aplicar queda habilitado con la rama anterior (Rust igual lo frena). Con `git_programs` convendría ocultar la lista vieja.
+  - Prueba visual: a 390 px la fila de botones de la barra desbordaba 38 px (columna de decisión de 300 px fija y botones sin `flex-wrap`); se arregló con `flex-wrap` y `min-width: 0`. Tras aplicar o descartar el diff muestra "Sin cambios para mostrar.".
+  - Aplicar queda apagado con motivo si `root_branch` no se pudo leer, es `null` (HEAD suelto) o mide más de 255 bytes (Rust lo rechazaría siempre).
+- Estado: hecha (auditada)
 
 ### T4.4 Tareas en paralelo
 - Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).

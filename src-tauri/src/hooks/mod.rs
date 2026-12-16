@@ -74,6 +74,13 @@ impl Hooks {
         map.insert(task_id.to_string(), dir);
     }
 
+    /// ¿Hay una tarea viva (su `claude` sigue abierto) en este worktree? El registro se
+    /// llena en `task_start` y se vacía cuando termina la sesión del PTY.
+    pub fn worktree_busy(&self, dir: &Path) -> bool {
+        let map = self.worktrees.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().any(|d| crate::projects::same_path(d, dir))
+    }
+
     /// Idempotente: desregistra el token y olvida el worktree.
     pub fn end_task(&self, token: &str, task_id: &str) {
         self.server.unregister(token);
@@ -267,6 +274,20 @@ mod tests {
             .nth(1)
             .and_then(|c| c.parse().ok())
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn worktree_busy_mientras_la_tarea_vive() {
+        let h = Hooks::start(|_| {}).unwrap();
+        let token = h.begin_task("t-1").unwrap();
+        assert!(!h.worktree_busy(Path::new(WT)));
+        h.set_worktree("t-1", PathBuf::from(WT));
+        assert!(h.worktree_busy(Path::new(WT)));
+        assert!(h.worktree_busy(Path::new(&WT.to_uppercase())));
+        assert!(!h.worktree_busy(Path::new(r"C:\Users\d\proy\.claude\worktrees\otra")));
+        h.end_task(&token, "t-1");
+        assert!(!h.worktree_busy(Path::new(WT)));
+        h.shutdown();
     }
 
     #[test]

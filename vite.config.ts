@@ -17,8 +17,9 @@ export default defineConfig({
   },
   build: {
     // App de escritorio: el bundle se carga del disco local, no por red.
-    // xterm.js lleva el chunk a ~560 kB; el aviso por defecto (500 kB) no aplica.
-    chunkSizeWarningLimit: 700,
+    // xterm.js lleva el chunk principal a ~590 kB y Monaco (chunk aparte, carga perezosa) a
+    // ~2,8 MB; el aviso por defecto (500 kB) no aplica a un bundle local.
+    chunkSizeWarningLimit: 2900,
   },
   test: {
     environment: "jsdom",

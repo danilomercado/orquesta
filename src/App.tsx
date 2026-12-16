@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
+import { DiffBoundary } from "./features/diff/DiffBoundary";
+import { ChangesList } from "./features/changes/ChangesList";
+import { DecisionBar, type Decision } from "./features/changes/DecisionBar";
+import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
 import { Terminal } from "./features/terminal/Terminal";
@@ -13,6 +17,11 @@ import {
   projectRecent,
   type Project,
 } from "./features/projects/projectsApi";
+
+// Monaco pesa ~2,8 MB: sale del chunk principal y se baja del disco solo al ver un diff.
+const DiffView = lazy(() =>
+  import("./features/diff/DiffView").then((m) => ({ default: m.DiffView })),
+);
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
 
@@ -61,6 +70,8 @@ interface Task {
   slug: string | null;
   taskId: string | null;
   estado: "corriendo" | "error" | "terminada";
+  /** Cómo se resolvió: con el worktree ya borrado, la lista de cambios no tiene qué mostrar. */
+  decision: Decision | null;
 }
 
 function App() {
@@ -71,6 +82,19 @@ function App() {
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   const nextKey = useRef(1);
+  // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
+  // Mientras dure no se cambia de proyecto ni se arranca otra tarea: el resultado se vería
+  // en una barra que ya no es la de esa tarea. El ref lo leen los callbacks sin re-crearse.
+  // Se intentó abrir otro proyecto con una acción en curso: se explica por qué no pasó nada.
+  const [bloqueado, setBloqueado] = useState(false);
+  const [accion, setAccion] = useState(false);
+  const accionRef = useRef(false);
+  const enCurso = useCallback((v: boolean) => {
+    accionRef.current = v;
+    setAccion(v);
+    if (!v) setBloqueado(false);
+  }, []);
+  const [manual, setManual] = useState(0);
   const actual = useRef({ project, viva: false });
   useEffect(() => {
     actual.current = { project, viva: task?.estado === "corriendo" };
@@ -83,6 +107,7 @@ function App() {
 
   const abrirProyecto = useCallback((p: Project) => {
     const otro = p.path !== actual.current.project?.path;
+    if (otro && accionRef.current) return; // acción en curso: no se cambia nada
     if (otro && actual.current.viva) {
       if (!permiso.current) return; // sin confirmación no se cambia nada
       permiso.current = false;
@@ -97,6 +122,10 @@ function App() {
   // toque nada (project_open, y por lo tanto tampoco project_init): Cancelar no deja rastros.
   const confirmarCambio = useCallback((path: string) => {
     permiso.current = false;
+    if (accionRef.current) {
+      setBloqueado(true); // antes de tocar nada
+      return Promise.resolve(false);
+    }
     const actualPath = actual.current.project?.path;
     if (!actual.current.viva || (actualPath !== undefined && mismaRuta(path, actualPath)))
       return Promise.resolve(true);
@@ -138,6 +167,7 @@ function App() {
       slug: null,
       taskId: null,
       estado: "corriendo",
+      decision: null,
     });
 
   // `launch` es lo único que la terminal sabe de la tarea. Los cambios de estado se aplican
@@ -165,6 +195,12 @@ function App() {
     task?.taskId ?? null,
     task?.estado === "terminada",
   );
+  const cambios = useChanges(
+    project?.path ?? null,
+    task?.slug ?? null,
+    task?.taskId ?? null,
+    task?.estado === "terminada",
+  );
   // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
   const borrador =
     task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
@@ -183,13 +219,19 @@ function App() {
       {project !== null && (
         <div className="open-banner">
           <OpenStatus flow={flow} />
+          {bloqueado && (
+            <p className="open-error" role="alert">
+              Hay una acción en curso. Esperá a que termine para cambiar de proyecto.
+            </p>
+          )}
         </div>
       )}
 
       <div className="body">
         <TeamPanel
           project={project}
-          tareaViva={viva}
+          tareaViva={viva || accion}
+          accionEnCurso={accion && !viva}
           borrador={borrador}
           vivo={task === null ? undefined : { agenteId: task.devId, estado: estadoDev }}
           onArrancar={arrancar}
@@ -205,7 +247,15 @@ function App() {
               <div>
                 {conTarea ? (
                   <>
-                    <h1>{task.estado === "terminada" ? "La tarea terminó" : task.prompt}</h1>
+                    <h1>
+                      {task.decision === "aplicada"
+                        ? "Tarea aplicada"
+                        : task.decision === "descartada"
+                          ? "Tarea descartada"
+                          : task.estado === "terminada"
+                            ? "La tarea terminó"
+                            : task.prompt}
+                    </h1>
                     <p>
                       {task.slug === null ? (
                         "Arrancando…"
@@ -238,8 +288,55 @@ function App() {
             </section>
 
             <section className="review" aria-label="Cambios">
-              <nav className="files" aria-label="Archivos cambiados" />
-              <div className="diffwrap" />
+              <nav className="files" aria-label="Archivos cambiados">
+                {task?.decision != null && (
+                  <p className="files-note" role="status">
+                    {task.decision === "aplicada"
+                      ? "La tarea se aplicó a la rama actual."
+                      : "La tarea se descartó: ya no hay worktree."}
+                  </p>
+                )}
+                {task?.slug != null && task.decision === null && (
+                  <ChangesList
+                    files={cambios.files}
+                    seleccionado={cambios.seleccionado}
+                    truncated={cambios.truncated}
+                    error={cambios.error}
+                    cargando={cambios.cargando}
+                    onElegir={cambios.elegir}
+                    refrescarApagado={accion}
+                    onRefrescar={() => {
+                      setManual((n) => n + 1);
+                      cambios.refrescar();
+                    }}
+                  />
+                )}
+              </nav>
+              <div className="diffwrap">
+                {task?.decision != null && <p className="diff-note">Sin cambios para mostrar.</p>}
+                {task?.decision == null && cambios.errorVersion !== null && (
+                  <p className="diff-note" role="alert">
+                    {cambios.errorVersion}
+                  </p>
+                )}
+                {task?.decision == null &&
+                  cambios.seleccionado !== null &&
+                  cambios.versiones === null &&
+                  cambios.errorVersion === null && <p className="diff-note">Cargando diff…</p>}
+                {task?.decision == null &&
+                  cambios.seleccionado !== null &&
+                  cambios.versiones !== null && (
+                    <DiffBoundary key={cambios.seleccionado} resetKey={cambios.lecturas}>
+                      <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
+                        <DiffView
+                          path={cambios.seleccionado}
+                          base={cambios.versiones.base}
+                          current={cambios.versiones.current}
+                        />
+                      </Suspense>
+                    </DiffBoundary>
+                  )}
+              </div>
             </section>
 
             <section className="term" aria-label="Terminales">
@@ -267,19 +364,19 @@ function App() {
               <b>Sin observaciones.</b>Lo que encuentre quien audita aparece acá.
             </div>
           </div>
-          <div className="decide">
-            <div className="row">
-              <button type="button" className="btn" disabled>
-                Descartar worktree
-              </button>
-              <button type="button" className="btn pri" disabled>
-                Aplicar a main
-              </button>
-            </div>
-            <div className="hint">
-              <kbd>J</kbd> <kbd>K</kbd> moverse · <kbd>A</kbd> aceptar · <kbd>R</kbd> rechazar
-            </div>
-          </div>
+          <DecisionBar
+            key={`${project?.path ?? ""}\n${task?.slug ?? ""}`}
+            path={project?.path ?? null}
+            slug={task?.slug ?? null}
+            archivo={cambios.seleccionado}
+            rama={cambios.rootBranch}
+            cargando={cambios.cargando}
+            tareaViva={viva}
+            refrescoManual={manual}
+            onHecho={cambios.refrescar}
+            onEnCurso={enCurso}
+            onFin={(d) => task !== null && cambiar(task.key, { decision: d })}
+          />
         </aside>
       </div>
 

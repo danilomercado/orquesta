@@ -94,7 +94,7 @@ pub fn slug_from_prompt(prompt: &str) -> String {
 }
 
 /// Nombres de dispositivo de Windows: como carpeta o rama darían errores raros.
-fn is_reserved(s: &str) -> bool {
+pub(crate) fn is_reserved(s: &str) -> bool {
     let b = s.as_bytes();
     matches!(s, "con" | "prn" | "aux" | "nul")
         || (b.len() == 4

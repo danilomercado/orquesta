@@ -10,7 +10,7 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 - Persistencia: JSON en la carpeta de datos de la app. Voz: Whisper local (fase 6).
 - Versiones (fijadas en T1.1, exactas, sin `^`; no subir mayores sin preguntar):
   - Herramientas: Node 24.22.3, npm 11.19.1, Rust 1.99.1 (`rust-toolchain.toml`).
-  - Front: React 19.3.1, TypeScript 6.0.3, Vite 8.4.2, `@vitejs/plugin-react` 6.3.1, Vitest 5.1.2, jsdom 31.1.0, Testing Library (react 16.3.3, dom 10.4.2), ESLint 10.16.0, typescript-eslint 8.75.0, Prettier 3.10.2.
+  - Front: React 19.3.1, TypeScript 6.0.3, Vite 8.4.2, `@vitejs/plugin-react` 6.3.1, `monaco-editor` 0.58.0, `@monaco-editor/react` 4.7.0, Vitest 5.1.2, jsdom 31.1.0, Testing Library (react 16.3.3, dom 10.4.2), ESLint 10.16.0, typescript-eslint 8.75.0, Prettier 3.10.2.
   - Tauri: `@tauri-apps/api` y `@tauri-apps/cli` 2.13.0; crates `tauri` =2.13.0, `tauri-plugin-dialog` =2.9.0, `tauri-build` =2.8.0, `serde` =1.0.230, `serde_json` =1.0.157 (el resto lo fija `Cargo.lock`).
 
 ## Comandos
@@ -45,6 +45,7 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 - Servidor de hooks: solo `127.0.0.1`, puerto aleatorio, token por sesión; sin token se descarta.
 - Tauri: CSP estricta y capabilities mínimas. Sin plugin de shell expuesto al front.
   - Excepción consciente: xterm.js 6 inyecta `<style>` dinámicos sin nonce, por eso `style-src` permite `'unsafe-inline'` y `dangerousDisableAssetCspModification: ["style-src"]`. `script-src` sigue estricto; no aflojar más sin preguntar.
+  - Monaco corre su worker desde el bundle: la CSP suma `worker-src 'self'` (sin `blob:`).
 - Sin telemetría ni red propia. Nada de contenido de archivos, prompts ni audio en logs.
 - "Aplicar a main" y "Descartar worktree" siempre con confirmación explícita.
 

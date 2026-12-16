@@ -68,7 +68,7 @@ pub struct TeamLock(Mutex<()>);
 /// letra de unidad (`C:\` o `\\?\C:\`). Una ruta UNC (`\\srv\share`) haría que
 /// Windows abra una conexión SMB y envíe las credenciales NTLM del usuario;
 /// `\\.\pipe\x` abre dispositivos; una relativa se resolvería contra el cwd.
-fn check_shape(p: &Path) -> Result<(), ProjectError> {
+pub(crate) fn check_shape(p: &Path) -> Result<(), ProjectError> {
     if p.to_str().is_none() || !p.is_absolute() {
         return Err(ProjectError::Unsupported);
     }
@@ -100,7 +100,7 @@ fn strip_verbatim(p: &Path) -> Result<PathBuf, ProjectError> {
     }
 }
 
-fn canonical(p: &Path) -> Result<PathBuf, ProjectError> {
+pub(crate) fn canonical(p: &Path) -> Result<PathBuf, ProjectError> {
     let c = std::fs::canonicalize(p).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => ProjectError::NotFound,
         _ => ProjectError::Io {
@@ -110,7 +110,7 @@ fn canonical(p: &Path) -> Result<PathBuf, ProjectError> {
     strip_verbatim(&c)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     match (a.to_str(), b.to_str()) {
         (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
         _ => false,
@@ -127,7 +127,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// Los comandos de lectura (`rev-parse`) no corren hooks. Los que sí pueden
 /// (`commit`) usan `init::write_git`, que además apunta `core.hooksPath` a una
 /// carpeta vacía.
-fn git_command(dir: &Path) -> Command {
+pub(crate) fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
@@ -149,7 +149,7 @@ fn git_command(dir: &Path) -> Command {
 }
 
 /// Lanza el comando y distingue "git no está instalado" del resto.
-fn run(cmd: &mut Command) -> Result<std::process::Output, ProjectError> {
+pub(crate) fn run(cmd: &mut Command) -> Result<std::process::Output, ProjectError> {
     cmd.output().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => ProjectError::GitMissing,
         _ => ProjectError::GitError {
@@ -158,7 +158,7 @@ fn run(cmd: &mut Command) -> Result<std::process::Output, ProjectError> {
     })
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, ProjectError> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, ProjectError> {
     run(git_command(dir).args(args))
 }
 

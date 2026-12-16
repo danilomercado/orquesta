@@ -127,6 +127,19 @@ describe("TeamPanel", () => {
     expect(api.teamSave).not.toHaveBeenCalled();
   });
 
+  it("al cerrar con Escape el foco nunca pasa por Agregar agente", async () => {
+    await cargado();
+    const agregar = screen.getByRole("button", { name: "Agregar agente" });
+    const foco = vi.fn();
+    agregar.addEventListener("focus", foco);
+    const editar = screen.getByRole("button", { name: "Editar Sonnet" });
+    editar.focus();
+    fireEvent.click(editar);
+    fireEvent.keyDown(dialogo(), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(editar));
+    expect(foco).not.toHaveBeenCalled();
+  });
+
   it("quita un agente mandando la lista sin él", async () => {
     await cargado();
     api.teamSave.mockResolvedValue([DEFAULT[0]]);
@@ -342,8 +355,10 @@ describe("TeamPanel", () => {
     api.teamSave.mockResolvedValue([DEFAULT[0]]);
     click("Editar Opus");
     click("Quitar del equipo");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Agregar agente" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Agregar agente" }));
+    });
   });
 });
 

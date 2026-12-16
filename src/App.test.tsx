@@ -65,6 +65,31 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
   ...tasks,
 }));
 
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), apply: vi.fn(), montajes: 0 }));
+vi.mock("./features/changes/changesApi", async (orig) => ({
+  ...(await orig<typeof import("./features/changes/changesApi")>()),
+  changesList: cambios.list,
+  changesFile: cambios.file,
+  changesApply: cambios.apply,
+}));
+vi.mock("./features/diff/DiffView", async () => {
+  const { useEffect } = await import("react");
+  return {
+    // Cuenta los montajes: un refresco con el diff sano no debe volver a montarlo.
+    DiffView: (p: { path: string; base: unknown; current: { text?: string } }) => {
+      useEffect(() => {
+        cambios.montajes++;
+      }, []);
+      if (p.path === "roto.ts" || p.current.text === "malo") throw new Error("Monaco falló");
+      return (
+        <div data-testid="diff">
+          {p.path}={p.current.text}
+        </div>
+      );
+    },
+  };
+});
+
 function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: alto });
@@ -77,6 +102,9 @@ beforeEach(() => {
   term.montadas = 0;
   term.desmontadas = 0;
   api.projectRecent.mockResolvedValue([]);
+  cambios.montajes = 0;
+  cambios.list.mockRejectedValue({ kind: "no_worktree" });
+  cambios.file.mockRejectedValue({ kind: "file" });
 });
 afterEach(cleanup);
 
@@ -103,7 +131,12 @@ describe("App (layout vacío)", () => {
     expect(screen.getByText("Sin proyecto")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Abrir carpeta…" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Terminales" })).toBeNull();
-    for (const name of ["Agregar agente", "Nueva tarea", "Descartar worktree", "Aplicar a main"]) {
+    for (const name of [
+      "Agregar agente",
+      "Nueva tarea",
+      "Descartar worktree",
+      "Aplicar a la rama actual",
+    ]) {
       expect(screen.getByRole("button", { name }).hasAttribute("disabled"), name).toBe(true);
     }
   });
@@ -392,5 +425,194 @@ describe("orientación", () => {
       window.dispatchEvent(new Event("resize"));
     });
     expect(screen.getByTestId("app").classList.contains("portrait")).toBe(false);
+  });
+});
+
+describe("cambios de la tarea", () => {
+  it("sin tarea no hay lista ni diff; con tarea se montan la lista y el diff y J/K cambian de archivo", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "arreglar-el-login" });
+    cambios.list.mockResolvedValue({
+      base: "b",
+      truncated: false,
+      files: ["a.ts", "b.ts"].map((path) => ({
+        path,
+        status: "modified",
+        additions: 1,
+        deletions: 0,
+        binary: false,
+      })),
+    });
+    cambios.file.mockImplementation((_p: string, _s: string, file: string) =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: file } }),
+    );
+    await conEquipo();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByTestId("diff")).toBeNull();
+    await arrancarTarea();
+    expect(await screen.findByTestId("diff")).toBeTruthy();
+    expect(cambios.list).toHaveBeenCalledWith(P.path, "arreglar-el-login");
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect((await screen.findByTestId("diff")).textContent).toBe("a.ts=a.ts");
+    fireEvent.keyDown(window, { key: "j" });
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("b.ts=b.ts"));
+  });
+
+  it("si el worktree no existe todavía muestra el texto fijo y ningún diff", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "El worktree de la tarea todavía no existe o ya no está.",
+    );
+    expect(screen.queryByTestId("diff")).toBeNull();
+  });
+});
+
+describe("el diff", () => {
+  const lista = (...paths: string[]) => ({
+    base: "b",
+    truncated: false,
+    files: paths.map((path) => ({
+      path,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    })),
+  });
+
+  it("mientras llegan las versiones muestra Cargando diff…", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    cambios.list.mockResolvedValue(lista("a.ts"));
+    cambios.file.mockReturnValue(new Promise(() => {}));
+    await conEquipo();
+    await arrancarTarea();
+    expect(await screen.findByText("Cargando diff…")).toBeTruthy();
+    expect(screen.queryByTestId("diff")).toBeNull();
+  });
+
+  it("si el diff tira, cae solo el panel: las terminales siguen y otro archivo se ve bien", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    cambios.list.mockResolvedValue(lista("a.ts", "roto.ts"));
+    cambios.file.mockImplementation((_p: string, _s: string, file: string) =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: file } }),
+    );
+    await conEquipo();
+    await arrancarTarea();
+    await screen.findByTestId("diff");
+    const desmontadas = term.desmontadas;
+    fireEvent.keyDown(window, { key: "j" });
+    expect(await screen.findByText("No se pudo mostrar el diff.")).toBeTruthy();
+    expect(screen.getByTestId("terminal-activa")).toBeTruthy();
+    expect(term.desmontadas).toBe(desmontadas);
+    fireEvent.keyDown(window, { key: "k" });
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=a.ts"));
+    expect(screen.queryByText("No se pudo mostrar el diff.")).toBeNull();
+    err.mockRestore();
+  });
+
+  it("si un archivo falla y llegan versiones nuevas del mismo archivo, el diff se recupera", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    // Una lectura nueva devuelve un objeto nuevo, como Rust.
+    cambios.list.mockImplementation(() => Promise.resolve(lista("a.ts")));
+    let texto = "malo";
+    cambios.file.mockImplementation(() =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: texto } }),
+    );
+    await conEquipo();
+    await arrancarTarea();
+    expect(await screen.findByText("No se pudo mostrar el diff.")).toBeTruthy();
+    texto = "bueno";
+    fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=bueno"));
+    expect(screen.queryByText("No se pudo mostrar el diff.")).toBeNull();
+    err.mockRestore();
+  });
+
+  it("un refresco con el diff sano no vuelve a montar el DiffView", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    cambios.list.mockImplementation(() => Promise.resolve(lista("a.ts")));
+    let texto = "uno";
+    cambios.file.mockImplementation(() =>
+      Promise.resolve({ base: { kind: "missing" }, current: { kind: "text", text: texto } }),
+    );
+    await conEquipo();
+    await arrancarTarea();
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=uno"));
+    expect(cambios.montajes).toBe(1);
+    texto = "dos";
+    fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toBe("a.ts=dos"));
+    expect(cambios.montajes).toBe(1);
+  });
+});
+
+describe("barra de decisión en la app", () => {
+  const unaLista = {
+    base: "b",
+    truncated: false,
+    root_branch: "main",
+    files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+  };
+  const decidir = (n: string) => screen.getByRole("button", { name: n });
+
+  /** Arranca una tarea, la deja terminar (la terminal sale) y abre el diálogo de Aplicar. */
+  async function listaParaAplicar() {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x", task_id: "t1" });
+    cambios.list.mockResolvedValue(unaLista);
+    cambios.file.mockResolvedValue({
+      base: { kind: "missing" },
+      current: { kind: "text", text: "" },
+    });
+    await conEquipo();
+    await arrancarTarea();
+    expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(true); // viva
+    act(() => term.onExit?.(0));
+    await waitFor(() =>
+      expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(decidir("Aplicar a la rama actual"));
+  }
+  const botonDelDialogo = (n: string) =>
+    [...screen.getByRole("dialog").querySelectorAll("button")].find((b) => b.textContent === n)!;
+
+  it("tras aplicar bien, muestra Tarea aplicada y no el error de la lista", async () => {
+    await listaParaAplicar();
+    expect(await screen.findByTestId("diff")).toBeTruthy(); // antes de aplicar hay diff
+    cambios.apply.mockResolvedValue({ cleaned: true });
+    fireEvent.click(botonDelDialogo("Aplicar"));
+    expect((await screen.findAllByText("Tarea aplicada")).length).toBeGreaterThan(0);
+    // El worktree ya no existe: tampoco se muestra el diff del último archivo.
+    expect(screen.queryByTestId("diff")).toBeNull();
+    expect(screen.getByText("Sin cambios para mostrar.")).toBeTruthy();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByText(/todavía no existe/)).toBeNull();
+  });
+
+  it("con una acción en curso no se cambia de proyecto ni se arranca otra tarea, y el resultado se ve", async () => {
+    await listaParaAplicar();
+    let terminar!: (v: { cleaned: boolean }) => void;
+    cambios.apply.mockReturnValue(new Promise((ok) => (terminar = ok)));
+    fireEvent.click(botonDelDialogo("Aplicar"));
+    await waitFor(() => expect(cambios.apply).toHaveBeenCalled());
+    // Cambiar de proyecto: no pasa nada (ni siquiera se llega a project_open).
+    api.projectPick.mockResolvedValue(String.raw`C:\proy\otro`);
+    api.projectOpen.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir carpeta…" }));
+    await act(async () => {});
+    expect(api.projectOpen).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "demo" })).toBeTruthy();
+    // Otra tarea: el botón sigue apagado.
+    expect(nueva().disabled).toBe(true);
+    expect(nueva().title).toBe("Hay una acción en curso");
+    expect(screen.getByRole("button", { name: "Actualizar" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/Hay una acción en curso. Esperá a que termine/)).toBeTruthy();
+    await act(async () => terminar({ cleaned: false }));
+    expect((await screen.findAllByText(/El merge se hizo/)).length).toBeGreaterThan(0);
+    expect(nueva().disabled).toBe(false);
+    expect(screen.queryByText(/Hay una acción en curso. Esperá a que termine/)).toBeNull();
   });
 });
