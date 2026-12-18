@@ -17,6 +17,8 @@ interface Props {
   path: string;
   /** Miembros que desarrollan (al menos uno). */
   devs: TeamMember[];
+  /** Agentes con una tarea corriendo: se muestran pero no se pueden elegir. */
+  ocupados?: ReadonlySet<string>;
   /** Lo que se había escrito en una tarea que no pudo arrancar. */
   inicial?: { prompt: string; devId: string };
   onArrancar: (prompt: string, devId: string) => void;
@@ -24,13 +26,16 @@ interface Props {
 }
 
 /** Diálogo "Nueva tarea": prompt, quién desarrolla y vista previa del worktree. */
-export function NewTaskDialog({ path, devs, inicial, onArrancar, onCancelar }: Props) {
+export function NewTaskDialog({ path, devs, ocupados, inicial, onArrancar, onCancelar }: Props) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const [prompt, setPrompt] = useState(inicial?.prompt ?? "");
+  const libre = (id: string) => devs.some((d) => d.id === id) && !ocupados?.has(id);
   const [devId, setDevId] = useState(
-    devs.some((d) => d.id === inicial?.devId) ? inicial!.devId : (devs[0]?.id ?? ""),
+    inicial !== undefined && libre(inicial.devId)
+      ? inicial.devId
+      : (devs.find((d) => libre(d.id))?.id ?? ""),
   );
   // La vista previa guarda para qué texto se calculó: si el prompt cambió, no se muestra.
   const [vista, setVista] = useState<{ texto: string; slug?: string; error?: string } | null>(null);
@@ -42,7 +47,7 @@ export function NewTaskDialog({ path, devs, inicial, onArrancar, onCancelar }: P
   const largo = largoPrompt(prompt);
   const problema = problemaPrompt(prompt);
   const largoOk = problema === null;
-  const devOk = devs.some((d) => d.id === devId);
+  const devOk = libre(devId);
   const puedeArrancar = largoOk && devOk;
 
   // Vista previa con debounce: cada tecla reinicia la espera de 300 ms y recién cuando el
@@ -128,11 +133,13 @@ export function NewTaskDialog({ path, devs, inicial, onArrancar, onCancelar }: P
                     name="dev"
                     value={d.id}
                     checked={devId === d.id}
+                    disabled={ocupados?.has(d.id)}
                     onChange={() => setDevId(d.id)}
                   />
                   <span className="dot" />
                   <span className="nm">{d.name}</span>
                   <span className="mdl">{d.model}</span>
+                  {ocupados?.has(d.id) && <span className="mdl">ocupado</span>}
                 </label>
               ))}
             </div>

@@ -157,17 +157,23 @@ describe("useAgentEvents", () => {
     vi.useRealTimers();
   });
 
+  /** Una sola tarea, con la forma vieja de las pruebas. */
+  function useUsar(id: string | null, terminada = false) {
+    const h = useAgentEvents(id === null ? [] : [{ taskId: id, terminada }]);
+    return { estado: h.estadoDe(id), alEscribir: () => h.alEscribir(id) };
+  }
+
   const emitir = (p: unknown) => act(() => handler({ payload: p }));
   const avanzar = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
   it("sin tarea no escucha y devuelve null", () => {
-    const { result } = renderHook(() => useAgentEvents(null, false));
+    const { result } = renderHook(() => useUsar(null));
     expect(result.current.estado).toBeNull();
     expect(ev.listen).not.toHaveBeenCalled();
   });
 
   it("arranca esperando y agrupa cada 100 ms: gana el último", async () => {
-    const { result } = renderHook(() => useAgentEvents("t1", false));
+    const { result } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     expect(result.current.estado).toEqual(ESPERANDO);
     emitir(e("pre_tool", "Read", "a.ts"));
@@ -183,7 +189,7 @@ describe("useAgentEvents", () => {
   });
 
   it("un permiso en el mismo lote que una herramienta no se pierde", async () => {
-    const { result } = renderHook(() => useAgentEvents("t1", false));
+    const { result } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     emitir(e("permission", "Bash"));
     emitir(e("pre_tool", "Bash"));
@@ -195,7 +201,7 @@ describe("useAgentEvents", () => {
   });
 
   it("ignora otra tarea y payloads malformados", async () => {
-    const { result } = renderHook(() => useAgentEvents("t1", false));
+    const { result } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     emitir({ ...e("stop"), task_id: "vieja" });
     emitir({ task_id: "t1", kind: "bomba", tool: null, file: null });
@@ -204,7 +210,7 @@ describe("useAgentEvents", () => {
   });
 
   it("al terminar devuelve terminada, suelta el listener y ignora lo que llegue", async () => {
-    const { result, rerender } = renderHook(({ t }) => useAgentEvents("t1", t), {
+    const { result, rerender } = renderHook(({ t }) => useUsar("t1", t), {
       initialProps: { t: false },
     });
     await avanzar(0);
@@ -223,7 +229,7 @@ describe("useAgentEvents", () => {
   });
 
   it("unlisten al desmontar", async () => {
-    const { unmount } = renderHook(() => useAgentEvents("t1", false));
+    const { unmount } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     unmount();
     expect(unlisten).toHaveBeenCalledTimes(1);
@@ -232,7 +238,7 @@ describe("useAgentEvents", () => {
   it("si listen resuelve después de desmontar, igual suelta", async () => {
     let resolver!: (u: () => void) => void;
     ev.listen.mockImplementation(() => new Promise((r) => (resolver = r)));
-    const { unmount } = renderHook(() => useAgentEvents("t1", false));
+    const { unmount } = renderHook(() => useUsar("t1"));
     unmount();
     expect(unlisten).not.toHaveBeenCalled();
     await act(async () => resolver(unlisten));
@@ -241,18 +247,18 @@ describe("useAgentEvents", () => {
 
   it("un listen que falla no rompe", async () => {
     ev.listen.mockRejectedValue(new Error("sin tauri"));
-    const { result } = renderHook(() => useAgentEvents("t1", false));
+    const { result } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     expect(result.current.estado).toEqual(ESPERANDO);
   });
 
   it("sin tarea no deja timers vivos", () => {
-    renderHook(() => useAgentEvents(null, false));
+    renderHook(() => useUsar(null));
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("el input de Danilo libera el permiso", async () => {
-    const { result } = renderHook(() => useAgentEvents("t1", false));
+    const { result } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     emitir(e("permission", "Bash"));
     await avanzar(100);
@@ -262,7 +268,7 @@ describe("useAgentEvents", () => {
   });
 
   it("una tecla dentro de los 100 ms aplica el lote y después libera el permiso", async () => {
-    const { result } = renderHook(() => useAgentEvents("t1", false));
+    const { result } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     emitir(e("permission", "Bash"));
     act(() => result.current.alEscribir());
@@ -271,20 +277,18 @@ describe("useAgentEvents", () => {
   });
 
   it("cambiar de tarea con un lote pendiente no lo aplica a la nueva", async () => {
-    const { result, rerender } = renderHook(({ id }) => useAgentEvents(id, false), {
+    const { result, rerender } = renderHook(({ id }) => useUsar(id), {
       initialProps: { id: "t1" },
     });
     await avanzar(0);
     emitir(e("post_tool", "Edit"));
     rerender({ id: "t2" });
-    expect(vi.getTimerCount()).toBe(0);
     await avanzar(300);
     expect(result.current.estado).toEqual(ESPERANDO);
-    expect(unlisten).toHaveBeenCalledTimes(1);
   });
 
   it("desmontar con un timer pendiente no deja timers", async () => {
-    const { unmount } = renderHook(() => useAgentEvents("t1", false));
+    const { unmount } = renderHook(() => useUsar("t1"));
     await avanzar(0);
     emitir(e("post_tool", "Edit"));
     expect(vi.getTimerCount()).toBe(1);
@@ -293,9 +297,71 @@ describe("useAgentEvents", () => {
   });
 
   it("en StrictMode queda un solo listener efectivo", async () => {
-    renderHook(() => useAgentEvents("t1", false), { wrapper: StrictMode });
+    renderHook(() => useUsar("t1"), { wrapper: StrictMode });
     await avanzar(0);
     expect(ev.listen).toHaveBeenCalledTimes(2);
     expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  describe("varias tareas", () => {
+    function useVarias(ts: { taskId: string | null; terminada: boolean }[]) {
+      return useAgentEvents(ts);
+    }
+    const ev2 = (id: string, kind: HookEvent["kind"], tool: string | null = null) => ({
+      ...e(kind, tool),
+      task_id: id,
+    });
+
+    it("cada tarea lleva su propio estado y un solo oyente", async () => {
+      const { result } = renderHook(() =>
+        useVarias([
+          { taskId: "t1", terminada: false },
+          { taskId: "t2", terminada: false },
+        ]),
+      );
+      await avanzar(0);
+      emitir(ev2("t1", "post_tool", "Edit"));
+      emitir(ev2("t2", "permission", "Bash"));
+      await avanzar(100);
+      expect(result.current.estadoDe("t1")?.tipo).toBe("trabajando");
+      expect(result.current.estadoDe("t2")?.tipo).toBe("permiso");
+      expect(ev.listen).toHaveBeenCalledTimes(1);
+    });
+
+    it("el input en una tarea no libera el permiso de la otra", async () => {
+      const { result } = renderHook(() =>
+        useVarias([
+          { taskId: "t1", terminada: false },
+          { taskId: "t2", terminada: false },
+        ]),
+      );
+      await avanzar(0);
+      emitir(ev2("t1", "permission", "Bash"));
+      emitir(ev2("t2", "permission", "Bash"));
+      await avanzar(100);
+      act(() => result.current.alEscribir("t1"));
+      expect(result.current.estadoDe("t1")?.tipo).toBe("trabajando");
+      expect(result.current.estadoDe("t2")?.tipo).toBe("permiso");
+    });
+
+    it("terminar una no corta a la otra; sin ninguna viva se suelta el oyente", async () => {
+      const { result, rerender } = renderHook(
+        ({ a }) =>
+          useVarias([
+            { taskId: "t1", terminada: a },
+            { taskId: "t2", terminada: false },
+          ]),
+        { initialProps: { a: false } },
+      );
+      await avanzar(0);
+      rerender({ a: true });
+      expect(result.current.estadoDe("t1")?.tipo).toBe("terminada");
+      expect(unlisten).not.toHaveBeenCalled();
+      emitir(ev2("t1", "post_tool", "Edit"));
+      emitir(ev2("t2", "post_tool", "Edit"));
+      await avanzar(100);
+      expect(result.current.estadoDe("t1")?.tipo).toBe("terminada");
+      expect(result.current.estadoDe("t2")?.tipo).toBe("trabajando");
+    });
   });
 });

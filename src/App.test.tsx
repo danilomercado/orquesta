@@ -288,6 +288,63 @@ describe("nueva tarea", () => {
     expect(activas.map((t) => t.parentElement?.hidden)).toEqual([true, false]);
   });
 
+  it("con una tarea corriendo se puede arrancar otra con otro agente; el ocupado queda deshabilitado", async () => {
+    const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+    tasks.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    expect(nueva().disabled).toBe(false);
+    fireEvent.click(nueva());
+    expect((screen.getByRole("radio", { name: /Sonnet/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: /Opus dev/ }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), {
+      target: { value: "segunda" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(tasks.taskStart).toHaveBeenLastCalledWith(P.path, "segunda", "a2", 24, 80, "canal");
+  });
+
+  it("si Rust dice member_busy se muestra el mensaje fijo", async () => {
+    tasks.taskStart.mockRejectedValue({ kind: "member_busy" });
+    await conEquipo();
+    await arrancarTarea();
+    expect(screen.getByText(/Probá de nuevo/)).toBeTruthy();
+    expect(nueva().disabled).toBe(false);
+  });
+
+  it("cambiar de proyecto con varias tareas vivas pide confirmación y las cierra todas", async () => {
+    const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    fireEvent.click(nueva());
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), {
+      target: { value: "segunda" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(term.montadas).toBe(2);
+    await pedirOtroProyecto();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
+    await screen.findByRole("button", { name: "otro" });
+    expect(term.desmontadas).toBe(2);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
   it("cambiar de pestaña muestra otra tarea sin desmontar ninguna terminal", async () => {
     tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
     await conEquipo();

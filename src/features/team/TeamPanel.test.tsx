@@ -34,7 +34,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 async function cargado(project = PA) {
-  const r = render(<TeamPanel project={project} tareaViva={false} onArrancar={() => {}} />);
+  const r = render(<TeamPanel project={project} onArrancar={() => {}} />);
   await screen.findByText("Sonnet");
   return r;
 }
@@ -45,7 +45,7 @@ const escribirNombre = (v: string) =>
 
 describe("TeamPanel", () => {
   it("sin proyecto: riel vacío y botones deshabilitados", () => {
-    render(<TeamPanel project={null} tareaViva={false} onArrancar={() => {}} />);
+    render(<TeamPanel project={null} onArrancar={() => {}} />);
     expect(screen.getByText("Sin agentes.")).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement).disabled,
@@ -161,7 +161,7 @@ describe("TeamPanel", () => {
 
   it("con 6 agentes, Agregar agente queda deshabilitado", async () => {
     api.teamGet.mockResolvedValue([1, 2, 3, 4, 5, 6].map((n) => miembro(n)));
-    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
+    render(<TeamPanel project={PA} onArrancar={() => {}} />);
     await screen.findByText("Agente6");
     expect(
       (screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement).disabled,
@@ -228,9 +228,7 @@ describe("TeamPanel", () => {
 
   it("un nombre con HTML se muestra como texto", async () => {
     api.teamGet.mockResolvedValue([miembro(1, { name: "<b>x</b>", role: "<i>y</i>" })]);
-    const { container } = render(
-      <TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />,
-    );
+    const { container } = render(<TeamPanel project={PA} onArrancar={() => {}} />);
     await screen.findByText(/<b>x<\/b>/);
     expect(screen.getByText(/<i>y<\/i>/)).toBeTruthy();
     expect(container.querySelector(".agents b, .agents i:not(:only-child)")).toBeNull();
@@ -244,8 +242,8 @@ describe("TeamPanel", () => {
         ? new Promise<TeamMember[]>((r) => (resolverA = r))
         : Promise.resolve([miembro(1, { name: "DeB" })]),
     );
-    const { rerender } = render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
-    rerender(<TeamPanel project={PB} tareaViva={false} onArrancar={() => {}} />);
+    const { rerender } = render(<TeamPanel project={PA} onArrancar={() => {}} />);
+    rerender(<TeamPanel project={PB} onArrancar={() => {}} />);
     await screen.findByText("DeB");
     resolverA([miembro(1, { name: "DeA" })]);
     await Promise.resolve();
@@ -256,7 +254,7 @@ describe("TeamPanel", () => {
 
   it("error al leer el equipo muestra un mensaje fijo", async () => {
     api.teamGet.mockRejectedValue({ kind: "io", message: "SECRETO" });
-    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
+    render(<TeamPanel project={PA} onArrancar={() => {}} />);
     await screen.findByText(/No se pudo leer el equipo/);
     expect(document.body.textContent).not.toContain("SECRETO");
   });
@@ -264,7 +262,7 @@ describe("TeamPanel", () => {
   it("con el GET pendiente no se puede agregar ni editar y team_save nunca se llama", async () => {
     let resolver!: (l: TeamMember[]) => void;
     api.teamGet.mockReturnValue(new Promise<TeamMember[]>((r) => (resolver = r)));
-    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
+    render(<TeamPanel project={PA} onArrancar={() => {}} />);
     expect(screen.getByText("Cargando…")).toBeTruthy();
     const agregar = screen.getByRole("button", { name: "Agregar agente" }) as HTMLButtonElement;
     expect(agregar.disabled).toBe(true);
@@ -387,20 +385,31 @@ describe("TeamPanel: Nueva tarea", () => {
 
   it("sin agentes que desarrollen queda deshabilitado", async () => {
     api.teamGet.mockResolvedValue([miembro(1, { name: "Solo", kind: "audita" })]);
-    render(<TeamPanel project={PA} tareaViva={false} onArrancar={() => {}} />);
+    render(<TeamPanel project={PA} onArrancar={() => {}} />);
     await screen.findByText("Solo");
     expect(nueva().disabled).toBe(true);
   });
 
-  it("con una tarea corriendo queda deshabilitado", async () => {
-    render(<TeamPanel project={PA} tareaViva={true} onArrancar={() => {}} />);
+  it("con una tarea corriendo queda habilitado; con 3 o con todos ocupados, no", async () => {
+    const { rerender } = render(
+      <TeamPanel project={PA} vivas={1} ocupados={new Set(["otro"])} onArrancar={() => {}} />,
+    );
+    await screen.findByText("Sonnet");
+    expect(nueva().disabled).toBe(false);
+    rerender(<TeamPanel project={PA} vivas={1} ocupados={new Set(["a1"])} onArrancar={() => {}} />);
+    expect(nueva().disabled).toBe(true);
+    expect(nueva().title).toMatch(/ocupados/);
+  });
+
+  it("con 3 tareas corriendo queda deshabilitado", async () => {
+    render(<TeamPanel project={PA} vivas={3} onArrancar={() => {}} />);
     await screen.findByText("Sonnet");
     expect(nueva().disabled).toBe(true);
   });
 
   it("Arrancar cierra el diálogo y avisa con el prompt y el agente", async () => {
     const onArrancar = vi.fn();
-    render(<TeamPanel project={PA} tareaViva={false} onArrancar={onArrancar} />);
+    render(<TeamPanel project={PA} onArrancar={onArrancar} />);
     await screen.findByText("Sonnet");
     click("Nueva tarea");
     fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "hacé X" } });
@@ -435,10 +444,8 @@ describe("estado en vivo", () => {
     render(
       <TeamPanel
         project={PA}
-        tareaViva
-        vivo={{
-          agenteId: "a1",
-          estado: { tipo: "permiso", accion: "Edit · src/login.ts", herramienta: null },
+        vivos={{
+          a1: { tipo: "permiso", accion: "Edit · src/login.ts", herramienta: null },
         }}
         onArrancar={() => {}}
       />,
@@ -449,14 +456,31 @@ describe("estado en vivo", () => {
     expect(screen.getByText("Edit · src/login.ts")).toBeTruthy();
   });
 
+  it("cada agente con tarea muestra su propio estado", async () => {
+    api.teamGet.mockResolvedValue([miembro(1, { name: "Uno" }), miembro(2, { name: "Otro" })]);
+    render(
+      <TeamPanel
+        project={PA}
+        vivos={{
+          [miembro(1).id]: { tipo: "trabajando", accion: "Read · a.ts", herramienta: null },
+          [miembro(2).id]: { tipo: "permiso", accion: null, herramienta: null },
+        }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Otro");
+    expect(screen.getAllByRole("status").map((x) => x.textContent)).toEqual([
+      "Trabajando",
+      "Pide permiso en la terminal",
+    ]);
+  });
+
   it("la última acción se muestra como texto, no como HTML", async () => {
     const { container } = render(
       <TeamPanel
         project={PA}
-        tareaViva
-        vivo={{
-          agenteId: "a1",
-          estado: { tipo: "trabajando", accion: "Edit · <b>x</b>.ts", herramienta: null },
+        vivos={{
+          a1: { tipo: "trabajando", accion: "Edit · <b>x</b>.ts", herramienta: null },
         }}
         onArrancar={() => {}}
       />,
@@ -474,14 +498,7 @@ describe("estado en vivo", () => {
 
 describe("región de estado", () => {
   it("queda montada en la tarjeta de quien desarrolla aunque aún no haya estado", async () => {
-    render(
-      <TeamPanel
-        project={PA}
-        tareaViva
-        vivo={{ agenteId: "a1", estado: null }}
-        onArrancar={() => {}}
-      />,
-    );
+    render(<TeamPanel project={PA} vivos={{ a1: null }} onArrancar={() => {}} />);
     await screen.findByText("Sonnet");
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(screen.getByRole("status").textContent).toBe("");
@@ -491,10 +508,8 @@ describe("región de estado", () => {
     render(
       <TeamPanel
         project={PA}
-        tareaViva
-        vivo={{
-          agenteId: "a1",
-          estado: { tipo: "trabajando", accion: "Edit · a.ts", herramienta: null },
+        vivos={{
+          a1: { tipo: "trabajando", accion: "Edit · a.ts", herramienta: null },
         }}
         onArrancar={() => {}}
       />,

@@ -591,8 +591,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha
 
 #### T4.4g Estado en vivo de varios agentes y "Nueva tarea" con tareas vivas (pantalla)
-- Archivos: `useAgentEvents.ts` (mapa taskId a estado), `TeamPanel.tsx`, `NewTaskDialog.tsx` (agentes ocupados deshabilitados). Si no entra, se parte en g1/g2.
-- Estado: pendiente
+- Archivos: `useAgentEvents.ts` (mapa taskId a estado), `TeamPanel.tsx`, `NewTaskDialog.tsx` (agentes ocupados deshabilitados). Si no entra, se parte en g1/g2. Entró en un solo commit: `useAgentEvents(tareas)` devuelve `estadoDe(taskId)` y `alEscribir(taskId)` con un solo oyente mientras haya alguna tarea viva; `TeamPanel` recibe `vivas`, `ocupados` y `vivos` (por agente) en vez de `tareaViva`/`vivo`.
+- Estado: hecha
 
 #### Después de T4.4
 - Persistir las tareas en `tasks.json` (Rust, con auditoría): hoy se pierden al cerrar la app.

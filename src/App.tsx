@@ -4,7 +4,7 @@ import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
 import { DecisionBar } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
-import { useAgentEvents } from "./features/team/useAgentEvents";
+import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
 import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
@@ -68,7 +68,17 @@ function App() {
   const vertical = useVertical();
   const [project, setProject] = useState<Project | null>(null);
   const [recientes, setRecientes] = useState<Project[]>([]);
-  const { tasks, task, seleccionar, arrancar, cambiar, cerrarTodas, algunaViva } = useTasks();
+  const {
+    tasks,
+    task,
+    seleccionar,
+    arrancar,
+    cambiar,
+    cerrarTodas,
+    algunaViva,
+    cantidadVivas,
+    ocupados,
+  } = useTasks();
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
@@ -168,10 +178,19 @@ function App() {
   };
 
   const viva = task?.estado === "corriendo";
-  const { estado: estadoDev, alEscribir } = useAgentEvents(
-    task?.taskId ?? null,
-    task?.estado === "terminada",
+  const { estadoDe, alEscribir } = useAgentEvents(
+    tasks.map((t) => ({ taskId: t.taskId, terminada: t.estado === "terminada" })),
   );
+  // Estado en vivo por agente (para el riel) y por pestaña. Si un agente tiene varias tareas
+  // gana la última (las nuevas van al final de la lista); las que fallaron no cuentan.
+  const vivos: Record<string, EstadoAgente | null> = {};
+  const porPestana: Record<number, TipoEstado> = {};
+  for (const t of tasks) {
+    if (t.estado === "error") continue;
+    const est = estadoDe(t.taskId);
+    vivos[t.devId] = est;
+    if (est !== null) porPestana[t.key] = est.tipo;
+  }
   const cambios = useChanges(
     project?.path ?? null,
     task?.slug ?? null,
@@ -207,10 +226,11 @@ function App() {
       <div className="body">
         <TeamPanel
           project={project}
-          tareaViva={viva || accion}
-          accionEnCurso={accion && !viva}
+          vivas={cantidadVivas}
+          ocupados={ocupados}
+          accionEnCurso={accion}
           borrador={borrador}
-          vivo={task === null ? undefined : { agenteId: task.devId, estado: estadoDev }}
+          vivos={vivos}
           onArrancar={arrancar}
         />
 
@@ -327,7 +347,7 @@ function App() {
                   <div className="task-term" key={`${project.path}:${t.key}`} hidden={t !== task}>
                     <Terminal
                       launch={lanzador(t, project.path)}
-                      onInput={t === task ? alEscribir : undefined}
+                      onInput={() => alEscribir(t.taskId)}
                       onExit={() => cambiar(t.key, { estado: "terminada" })}
                     />
                   </div>

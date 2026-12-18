@@ -130,47 +130,67 @@ export function aplicarLote(prev: EstadoAgente, lote: readonly HookEvent[]): Est
   return s;
 }
 
-/**
- * Estado en vivo de la tarea `taskId`. Escucha `hook-event` mientras la tarea está viva
- * (hay `taskId` y no terminó), ignora otras tareas y agrupa en lotes de `LOTE_MS`.
- * `estado` es `null` si no hay tarea. `alEscribir` es la señal local "Danilo tecleó en la
- * terminal de la tarea" (sin el contenido): libera `permiso`/`atencion`.
- */
-export function useAgentEvents(
-  taskId: string | null,
-  terminada: boolean,
-): { estado: EstadoAgente | null; alEscribir: () => void } {
-  // El estado lleva su `taskId`: al cambiar de tarea se parte de `ESPERANDO` sin efectos.
-  const [guardado, setGuardado] = useState<{ taskId: string; est: EstadoAgente } | null>(null);
+/** Lo que el hook necesita saber de cada tarea: su id de hooks y si ya terminó. */
+export interface TareaEscuchada {
+  taskId: string | null;
+  terminada: boolean;
+}
 
-  // Aplica ya el lote pendiente de la tarea actual (lo usa `alEscribir`).
+/**
+ * Estado en vivo de varias tareas a la vez, por `taskId`. Un solo oyente de `hook-event`
+ * mientras haya alguna tarea viva (con `taskId` y sin terminar); ignora las demás y agrupa
+ * los eventos en lotes de `LOTE_MS` (un lote puede traer eventos de varias tareas).
+ * `estadoDe` da `null` si la tarea no tiene `taskId` todavía. `alEscribir(taskId)` es la
+ * señal local "Danilo tecleó en la terminal de esa tarea" (sin el contenido): libera
+ * `permiso`/`atencion` solo de esa tarea.
+ */
+export function useAgentEvents(tareas: readonly TareaEscuchada[]): {
+  estadoDe: (taskId: string | null) => EstadoAgente | null;
+  alEscribir: (taskId: string | null) => void;
+} {
+  const [guardado, setGuardado] = useState<Record<string, EstadoAgente>>({});
+
+  // Ids vivos que ve el oyente (siempre lo último renderizado, sin re-suscribirse).
+  const vivas = useRef<ReadonlySet<string>>(new Set());
+  const ids = tareas.flatMap((t) => (t.taskId && !t.terminada ? [t.taskId] : []));
+  useEffect(() => {
+    vivas.current = new Set(ids);
+  });
+  const hayVivas = ids.length > 0;
+
+  // Aplica ya el lote pendiente (lo usa `alEscribir`).
   const vaciarYa = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!taskId || terminada) return;
+    if (!hayVivas) return;
     let vivo = true;
     let unlisten: (() => void) | null = null;
-    let lote: HookEvent[] = [];
+    let lote = new Map<string, HookEvent[]>();
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const vaciar = () => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      const eventos = lote;
-      lote = [];
-      if (!vivo || eventos.length === 0) return;
-      setGuardado((g) => ({
-        taskId,
-        est: aplicarLote(g !== null && g.taskId === taskId ? g.est : ESPERANDO, eventos),
-      }));
+      const porTarea = lote;
+      lote = new Map();
+      if (!vivo) return;
+      const aplicables = [...porTarea].filter(([id]) => vivas.current.has(id));
+      if (aplicables.length === 0) return;
+      setGuardado((g) => {
+        const sig = { ...g };
+        for (const [id, eventos] of aplicables) sig[id] = aplicarLote(g[id] ?? ESPERANDO, eventos);
+        return sig;
+      });
     };
 
     vaciarYa.current = vaciar;
 
     listen<unknown>("hook-event", (ev) => {
       const e = validarEvento(ev.payload);
-      if (e === null || e.task_id !== taskId) return;
-      lote.push(e);
+      if (e === null || !vivas.current.has(e.task_id)) return;
+      const lista = lote.get(e.task_id) ?? [];
+      lista.push(e);
+      lote.set(e.task_id, lista);
       timer ??= setTimeout(vaciar, LOTE_MS);
     }).then(
       (u) => {
@@ -187,21 +207,26 @@ export function useAgentEvents(
       if (timer !== null) clearTimeout(timer);
       unlisten?.();
     };
-  }, [taskId, terminada]);
+  }, [hayVivas]);
 
-  const alEscribir = useCallback(() => {
-    if (!taskId || terminada) return;
+  const alEscribir = useCallback((taskId: string | null) => {
+    if (!taskId || !vivas.current.has(taskId)) return;
     vaciarYa.current?.(); // una tecla dentro de los 100 ms del lote también cuenta
     setGuardado((g) => {
-      if (g === null || g.taskId !== taskId) return g;
-      const est = estadoTrasInput(g.est);
-      return est === g.est ? g : { taskId, est };
+      const prev = g[taskId];
+      if (prev === undefined) return g;
+      const est = estadoTrasInput(prev);
+      return est === prev ? g : { ...g, [taskId]: est };
     });
-  }, [taskId, terminada]);
+  }, []);
 
-  const actual = guardado !== null && guardado.taskId === taskId ? guardado.est : ESPERANDO;
-  if (terminada) {
-    return { estado: { tipo: "terminada", accion: actual.accion, herramienta: null }, alEscribir };
-  }
-  return { estado: taskId ? actual : null, alEscribir };
+  const estadoDe = (taskId: string | null): EstadoAgente | null => {
+    if (!taskId) return null;
+    const actual = guardado[taskId] ?? ESPERANDO;
+    if (tareas.some((t) => t.taskId === taskId && t.terminada)) {
+      return { tipo: "terminada", accion: actual.accion, herramienta: null };
+    }
+    return actual;
+  };
+  return { estadoDe, alEscribir };
 }
