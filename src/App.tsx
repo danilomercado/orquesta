@@ -10,7 +10,7 @@ import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
-import { useTasks } from "./features/tasks/useTasks";
+import { useTasks, type Task } from "./features/tasks/useTasks";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import {
   mismaRuta,
@@ -67,7 +67,7 @@ function App() {
   const vertical = useVertical();
   const [project, setProject] = useState<Project | null>(null);
   const [recientes, setRecientes] = useState<Project[]>([]);
-  const { task, arrancar, cambiar, cerrarTodas, algunaViva } = useTasks();
+  const { tasks, task, arrancar, cambiar, cerrarTodas, algunaViva } = useTasks();
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
@@ -152,11 +152,9 @@ function App() {
 
   // `launch` es lo único que la terminal sabe de la tarea. Los cambios de estado se aplican
   // solo si la tarea sigue en la lista (`key`): lo que llegue tarde de otra se descarta.
-  let launch: Launch | null = null;
-  if (task !== null && project !== null) {
-    const { key, prompt, devId } = task;
-    const path = project.path;
-    launch = async (rows, cols, canal) => {
+  const lanzador = (t: Task, path: string): Launch => {
+    const { key, prompt, devId } = t;
+    return async (rows, cols, canal) => {
       try {
         const r = await taskStart(path, prompt, devId, rows, cols, canal);
         cambiar(key, { slug: r.slug, taskId: r.task_id });
@@ -166,7 +164,7 @@ function App() {
         throw new LaunchError(taskErrorMessage(e));
       }
     };
-  }
+  };
 
   const viva = task?.estado === "corriendo";
   const { estado: estadoDev, alEscribir } = useAgentEvents(
@@ -319,14 +317,17 @@ function App() {
 
             <section className="term" aria-label="Terminales">
               <div className="pane">
-                <Terminal
-                  key={`${project.path}:${task?.key ?? 0}`}
-                  launch={launch}
-                  onInput={alEscribir}
-                  onExit={
-                    task === null ? undefined : () => cambiar(task.key, { estado: "terminada" })
-                  }
-                />
+                {tasks.length === 0 && <Terminal key={project.path} launch={null} />}
+                {/* Todas montadas, solo la seleccionada visible: ocultar no cierra el proceso. */}
+                {tasks.map((t) => (
+                  <div className="task-term" key={`${project.path}:${t.key}`} hidden={t !== task}>
+                    <Terminal
+                      launch={lanzador(t, project.path)}
+                      onInput={t === task ? alEscribir : undefined}
+                      onExit={() => cambiar(t.key, { estado: "terminada" })}
+                    />
+                  </div>
+                ))}
               </div>
               <div className="pane">
                 <Terminal key={project.path} launch={null} />

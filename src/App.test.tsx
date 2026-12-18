@@ -275,6 +275,19 @@ describe("nueva tarea", () => {
     expect(nueva().disabled).toBe(false);
   });
 
+  it("una tarea nueva no desmonta la terminal de la anterior: queda oculta, no cerrada", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    act(() => term.onExit?.(0));
+    await arrancarTarea("otra cosa");
+    expect(term.montadas).toBe(2);
+    expect(term.desmontadas).toBe(0);
+    const activas = screen.getAllByTestId("terminal-activa");
+    expect(activas).toHaveLength(2);
+    expect(activas.map((t) => t.parentElement?.hidden)).toEqual([true, false]);
+  });
+
   async function pedirOtroProyecto() {
     api.projectPick.mockResolvedValue(B.path);
     api.projectOpen.mockImplementation((path: string) => Promise.resolve(path === B.path ? B : P));

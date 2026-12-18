@@ -246,6 +246,12 @@
   min-width: 0;
   min-height: 0;
 }
+.task-term {
+  height: 100%;
+}
+.task-term[hidden] {
+  display: none;
+}
 .pane + .pane {
   border-left: 1px solid var(--line);
 }

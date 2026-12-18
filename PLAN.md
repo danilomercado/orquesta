@@ -583,8 +583,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha
 
 #### T4.4e Terminales por tarea siempre montadas (pantalla)
-- Archivos: `App.tsx`, `usePty.ts` (no mandar resize con tamaño 0; ajustar al volverse visible), `Terminal.tsx`.
-- Estado: pendiente
+- Archivos: `App.tsx`, `usePty.ts` (no mandar resize con tamaño 0; ajustar al volverse visible), `Terminal.tsx` (sin cambios: ocultar se hace desde `App` con `hidden`).
+- Estado: hecha
 
 #### T4.4f Pestañas de tareas (pantalla)
 - Archivos: `src/features/tasks/TaskTabs.tsx` nuevo, `App.tsx`, `App.css`.

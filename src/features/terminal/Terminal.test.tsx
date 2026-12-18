@@ -103,6 +103,8 @@ const desmontar = async (unmount: () => void) => {
     await new Promise((r) => setTimeout(r, 0));
   });
 };
+/** jsdom no mide nada: el tamaño del contenedor se simula (0 = oculto con display: none). */
+let medida = 400;
 const montar = () => render(<Terminal launch={launch} />);
 
 beforeEach(() => {
@@ -119,6 +121,9 @@ beforeEach(() => {
         fallar = rej;
       }),
   );
+  medida = 400;
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => medida);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => medida);
   vi.stubGlobal("ResizeObserver", FakeRO);
   vi.stubGlobal("requestAnimationFrame", (cb: (t: number) => void) => {
     cb(0);
@@ -297,6 +302,22 @@ describe("terminal", () => {
     expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 30, cols: 100 });
     obs().cb();
     expect(llamadas("pty_resize")).toHaveLength(1);
+  });
+
+  it("oculta (tamaño 0) no ajusta ni manda resize; al verse ajusta y manda", async () => {
+    await montarConId();
+    const ajustes = h.fits[h.fits.length - 1].fit.mock.calls.length;
+    medida = 0;
+    term().rows = 1;
+    term().cols = 2;
+    obs().cb();
+    expect(h.fits[h.fits.length - 1].fit.mock.calls.length).toBe(ajustes);
+    expect(llamadas("pty_resize")).toHaveLength(0);
+    medida = 400;
+    term().rows = 30;
+    term().cols = 100;
+    obs().cb();
+    expect(h.invoke).toHaveBeenCalledWith("pty_resize", { id: "t1", rows: 30, cols: 100 });
   });
 
   it("resize: recorta a los topes", async () => {
