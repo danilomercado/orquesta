@@ -1,0 +1,64 @@
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { useTasks } from "./useTasks";
+
+describe("useTasks", () => {
+  it("arrancar agrega, selecciona y marca agente ocupado", () => {
+    const { result } = renderHook(() => useTasks());
+    expect(result.current.task).toBeNull();
+    expect(result.current.algunaViva).toBe(false);
+    act(() => {
+      result.current.arrancar("uno", "a");
+    });
+    act(() => {
+      result.current.arrancar("dos", "b");
+    });
+    expect(result.current.tasks).toHaveLength(2);
+    expect(result.current.task?.prompt).toBe("dos");
+    expect(result.current.cantidadVivas).toBe(2);
+    expect([...result.current.ocupados].sort()).toEqual(["a", "b"]);
+  });
+
+  it("cambiar actúa solo sobre su key; una key desconocida no hace nada", () => {
+    const { result } = renderHook(() => useTasks());
+    let k1 = 0;
+    act(() => {
+      k1 = result.current.arrancar("uno", "a");
+      result.current.arrancar("dos", "b");
+    });
+    const antes = result.current.tasks;
+    act(() => result.current.cambiar(999, { estado: "terminada" }));
+    expect(result.current.tasks).toBe(antes);
+    act(() => result.current.cambiar(k1, { estado: "terminada" }));
+    expect(result.current.tasks.map((t) => t.estado)).toEqual(["terminada", "corriendo"]);
+    expect([...result.current.ocupados]).toEqual(["b"]);
+    act(() => result.current.seleccionar(k1));
+    expect(result.current.task?.prompt).toBe("uno");
+  });
+
+  it("una tarea con error se reemplaza al arrancar otra", () => {
+    const { result } = renderHook(() => useTasks());
+    let k = 0;
+    act(() => {
+      k = result.current.arrancar("falla", "a");
+    });
+    act(() => result.current.cambiar(k, { estado: "error" }));
+    expect(result.current.algunaViva).toBe(false);
+    act(() => {
+      result.current.arrancar("nueva", "a");
+    });
+    expect(result.current.tasks.map((t) => t.prompt)).toEqual(["nueva"]);
+  });
+
+  it("cerrarTodas vacía la lista y la selección", () => {
+    const { result } = renderHook(() => useTasks());
+    act(() => {
+      result.current.arrancar("uno", "a");
+      result.current.arrancar("dos", "b");
+    });
+    act(() => result.current.cerrarTodas());
+    expect(result.current.tasks).toEqual([]);
+    expect(result.current.task).toBeNull();
+    expect(result.current.algunaViva).toBe(false);
+  });
+});

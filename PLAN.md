@@ -580,7 +580,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 #### T4.4d Estado de varias tareas en App (pantalla)
 - Archivos: `src/features/tasks/useTasks.ts` nuevo, `App.tsx`.
 - Detalle: lista de tareas, seleccionada, arrancar agrega, cambiar por key, `algunaViva`, ocupados. La vista todavía muestra solo la seleccionada.
-- Estado: pendiente
+- Estado: hecha
 
 #### T4.4e Terminales por tarea siempre montadas (pantalla)
 - Archivos: `App.tsx`, `usePty.ts` (no mandar resize con tamaño 0; ajustar al volverse visible), `Terminal.tsx`.

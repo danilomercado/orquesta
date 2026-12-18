@@ -1,0 +1,81 @@
+import { useCallback, useMemo, useRef, useState } from "react";
+import type { Decision } from "../changes/DecisionBar";
+
+/** Tope de tareas vivas a la vez en la app. Lo aplica Rust; acá solo se muestra. */
+export const MAX_VIVAS = 3;
+
+/** Tarea de la sesión. `slug` y `taskId` llegan cuando `task_start` responde. */
+export interface Task {
+  key: number;
+  prompt: string;
+  devId: string;
+  slug: string | null;
+  taskId: string | null;
+  estado: "corriendo" | "error" | "terminada";
+  /** Cómo se resolvió: con el worktree ya borrado, la lista de cambios no tiene qué mostrar. */
+  decision: Decision | null;
+}
+
+/**
+ * Lista de tareas de la sesión (no se persisten) y cuál se está viendo. Cada tarea se
+ * identifica por su `key` local: los cambios de estado que llegan tarde se aplican solo si
+ * la tarea sigue en la lista.
+ */
+export function useTasks() {
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [seleccionada, setSeleccionada] = useState<number | null>(null);
+  const nextKey = useRef(1);
+
+  // Una tarea que no pudo arrancar no tiene terminal ni worktree: la nueva la reemplaza.
+  const arrancar = useCallback((prompt: string, devId: string) => {
+    const key = nextKey.current++;
+    const nueva: Task = {
+      key,
+      prompt,
+      devId,
+      slug: null,
+      taskId: null,
+      estado: "corriendo",
+      decision: null,
+    };
+    setTasks((ts) => [...ts.filter((t) => t.estado !== "error"), nueva]);
+    setSeleccionada(key);
+    return key;
+  }, []);
+
+  const cambiar = useCallback(
+    (key: number, parche: Partial<Task>) =>
+      setTasks((ts) =>
+        ts.some((t) => t.key === key)
+          ? ts.map((t) => (t.key === key ? { ...t, ...parche } : t))
+          : ts,
+      ),
+    [],
+  );
+
+  const cerrarTodas = useCallback(() => {
+    setTasks([]);
+    setSeleccionada(null);
+  }, []);
+
+  const task = tasks.find((t) => t.key === seleccionada) ?? null;
+  const algunaViva = tasks.some((t) => t.estado === "corriendo");
+  const cantidadVivas = tasks.filter((t) => t.estado === "corriendo").length;
+  // Agentes con una tarea corriendo: no se pueden volver a elegir hasta que termine.
+  const ocupados = useMemo(
+    () => new Set(tasks.filter((t) => t.estado === "corriendo").map((t) => t.devId)),
+    [tasks],
+  );
+
+  return {
+    tasks,
+    task,
+    seleccionar: setSeleccionada,
+    arrancar,
+    cambiar,
+    cerrarTodas,
+    algunaViva,
+    cantidadVivas,
+    ocupados,
+  };
+}

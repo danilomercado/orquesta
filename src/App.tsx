@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import "./App.css";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
-import { DecisionBar, type Decision } from "./features/changes/DecisionBar";
+import { DecisionBar } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
@@ -10,6 +10,7 @@ import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
+import { useTasks } from "./features/tasks/useTasks";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import {
   mismaRuta,
@@ -62,26 +63,13 @@ function useVertical(): boolean {
   return vertical;
 }
 
-/** Tarea de la sesión. `slug` llega cuando `task_start` responde. */
-interface Task {
-  key: number;
-  prompt: string;
-  devId: string;
-  slug: string | null;
-  taskId: string | null;
-  estado: "corriendo" | "error" | "terminada";
-  /** Cómo se resolvió: con el worktree ya borrado, la lista de cambios no tiene qué mostrar. */
-  decision: Decision | null;
-}
-
 function App() {
   const vertical = useVertical();
   const [project, setProject] = useState<Project | null>(null);
   const [recientes, setRecientes] = useState<Project[]>([]);
-  const [task, setTask] = useState<Task | null>(null);
+  const { task, arrancar, cambiar, cerrarTodas, algunaViva } = useTasks();
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
-  const nextKey = useRef(1);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
   // Mientras dure no se cambia de proyecto ni se arranca otra tarea: el resultado se vería
   // en una barra que ya no es la de esa tarea. El ref lo leen los callbacks sin re-crearse.
@@ -97,7 +85,7 @@ function App() {
   const [manual, setManual] = useState(0);
   const actual = useRef({ project, viva: false });
   useEffect(() => {
-    actual.current = { project, viva: task?.estado === "corriendo" };
+    actual.current = { project, viva: algunaViva };
   });
 
   // Permiso de UN solo uso para cerrar una tarea viva por cambio de proyecto: lo da solo
@@ -105,18 +93,21 @@ function App() {
   // camino del flujo se olvide de preguntar, `abrirProyecto` no cierra la tarea sin él.
   const permiso = useRef(false);
 
-  const abrirProyecto = useCallback((p: Project) => {
-    const otro = p.path !== actual.current.project?.path;
-    if (otro && accionRef.current) return; // acción en curso: no se cambia nada
-    if (otro && actual.current.viva) {
-      if (!permiso.current) return; // sin confirmación no se cambia nada
-      permiso.current = false;
-    }
-    // Otro proyecto = otra sesión: la tarea (y su terminal, por la `key`) se cierra.
-    if (otro) setTask(null);
-    setProject(p);
-    projectRecent().then(setRecientes, () => {});
-  }, []);
+  const abrirProyecto = useCallback(
+    (p: Project) => {
+      const otro = p.path !== actual.current.project?.path;
+      if (otro && accionRef.current) return; // acción en curso: no se cambia nada
+      if (otro && actual.current.viva) {
+        if (!permiso.current) return; // sin confirmación no se cambia nada
+        permiso.current = false;
+      }
+      // Otro proyecto = otra sesión: todas las tareas (y sus terminales, por la `key`) se cierran.
+      if (otro) cerrarTodas();
+      setProject(p);
+      projectRecent().then(setRecientes, () => {});
+    },
+    [cerrarTodas],
+  );
 
   // Con una tarea corriendo, abrir OTRO proyecto pide confirmación ANTES de que el flujo
   // toque nada (project_open, y por lo tanto tampoco project_init): Cancelar no deja rastros.
@@ -159,21 +150,8 @@ function App() {
     };
   }, []);
 
-  const arrancar = (prompt: string, devId: string) =>
-    setTask({
-      key: nextKey.current++,
-      prompt,
-      devId,
-      slug: null,
-      taskId: null,
-      estado: "corriendo",
-      decision: null,
-    });
-
   // `launch` es lo único que la terminal sabe de la tarea. Los cambios de estado se aplican
-  // solo si la tarea sigue siendo la misma (`key`): lo que llegue tarde de otra se descarta.
-  const cambiar = (key: number, parche: Partial<Task>) =>
-    setTask((t) => (t !== null && t.key === key ? { ...t, ...parche } : t));
+  // solo si la tarea sigue en la lista (`key`): lo que llegue tarde de otra se descarta.
   let launch: Launch | null = null;
   if (task !== null && project !== null) {
     const { key, prompt, devId } = task;
