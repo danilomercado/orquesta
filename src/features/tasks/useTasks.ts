@@ -36,6 +36,11 @@ export function useTasks() {
   // La selección vigente (síncrona) y la que había antes de arrancar cada tarea.
   const selRef = useRef<number | null>(null);
   const previas = useRef(new Map<number, number | null>());
+  // La lista más reciente, leída sin depender del render (ver `cerrar`).
+  const ultimas = useRef<Task[]>(tasks);
+  useEffect(() => {
+    ultimas.current = tasks;
+  });
   const elegir = useCallback((key: number | null) => {
     selRef.current = key;
     setSeleccionada(key);
@@ -58,6 +63,8 @@ export function useTasks() {
         manual: 0,
         raizEn: null,
       };
+      // Las tareas en error se descartan: sus entradas de `previas` también.
+      for (const t of ultimas.current) if (t.estado === "error") previas.current.delete(t.key);
       setTasks((ts) => [...ts.filter((t) => t.estado !== "error"), nueva]);
       previas.current.set(key, selRef.current);
       elegir(key);
@@ -80,10 +87,6 @@ export function useTasks() {
   // siguiente, si no la anterior) o a ninguna; cerrar otra no cambia la selección. Lee la lista
   // por una ref porque `Terminal` llama a `launch` una sola vez, con el `cerrar` del render en
   // que nació la tarea: con la lista de ese momento no encontraría las que llegaron después.
-  const ultimas = useRef<Task[]>(tasks);
-  useEffect(() => {
-    ultimas.current = tasks;
-  });
   // Con `rechazo` (el arranque fue rechazado) vuelve a la que estaba elegida antes de arrancar,
   // si todavía existe; si no, la regla de la vecina.
   const cerrar = useCallback((key: number, rechazo = false): boolean => {

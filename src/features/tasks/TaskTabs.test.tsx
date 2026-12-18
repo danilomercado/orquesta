@@ -96,19 +96,59 @@ describe("TaskTabs", () => {
 });
 
 describe("TaskTabs: scroll a la vista", () => {
-  it("lleva la pestaña seleccionada a la vista al cambiar la selección", () => {
-    const spy = vi.fn();
-    Element.prototype.scrollIntoView = spy;
-    const tasks = [T(1), T(2)];
+  /** jsdom no mide: se simulan las medidas de la fila y de la pestaña (su .tab-wrap). */
+  function medir(fila: HTMLElement, cajas: { left: number; width: number }[], vista: number) {
+    Object.defineProperty(fila, "offsetLeft", { configurable: true, value: 0 });
+    Object.defineProperty(fila, "clientWidth", { configurable: true, value: vista });
+    screen.getAllByRole("tab").forEach((t, i) => {
+      Object.defineProperty(t.parentElement, "offsetLeft", { value: cajas[i].left });
+      Object.defineProperty(t.parentElement, "offsetWidth", { value: cajas[i].width });
+    });
+  }
+  const cajas = [
+    { left: 0, width: 100 },
+    { left: 104, width: 100 },
+    { left: 208, width: 100 },
+  ];
+
+  it("desplaza solo la fila para mostrar la pestaña que queda fuera, a la derecha", () => {
+    const tasks = [T(1), T(2), T(3)];
     const { rerender } = render(<TaskTabs tasks={tasks} seleccionada={1} onElegir={() => {}} />);
-    rerender(<TaskTabs tasks={tasks} seleccionada={2} onElegir={() => {}} />);
-    expect(spy).toHaveBeenLastCalledWith({ block: "nearest", inline: "nearest" });
-    expect(spy.mock.contexts[spy.mock.contexts.length - 1]).toBe(screen.getAllByRole("tab")[1]);
-    // @ts-expect-error restaurar el entorno sin la API (jsdom)
-    delete Element.prototype.scrollIntoView;
+    const fila = screen.getByRole("tablist");
+    medir(fila, cajas, 150);
+    rerender(<TaskTabs tasks={tasks} seleccionada={3} onElegir={() => {}} />);
+    expect(fila.scrollLeft).toBe(308 - 150);
   });
 
-  it("sin scrollIntoView (jsdom) no falla", () => {
+  it("vuelve hacia la izquierda si la pestaña queda antes de lo visible", () => {
+    const tasks = [T(1), T(2), T(3)];
+    const { rerender } = render(<TaskTabs tasks={tasks} seleccionada={1} onElegir={() => {}} />);
+    const fila = screen.getByRole("tablist");
+    medir(fila, cajas, 150);
+    fila.scrollLeft = 200;
+    rerender(<TaskTabs tasks={tasks} seleccionada={2} onElegir={() => {}} />);
+    expect(fila.scrollLeft).toBe(104);
+  });
+
+  it("si la pestaña ya se ve, no mueve nada y no usa scrollIntoView", () => {
+    const original = Element.prototype.scrollIntoView;
+    const spy = vi.fn();
+    Element.prototype.scrollIntoView = spy;
+    try {
+      const tasks = [T(1), T(2)];
+      const { rerender } = render(<TaskTabs tasks={tasks} seleccionada={1} onElegir={() => {}} />);
+      const fila = screen.getByRole("tablist");
+      medir(fila, cajas, 400);
+      rerender(<TaskTabs tasks={tasks} seleccionada={2} onElegir={() => {}} />);
+      expect(fila.scrollLeft).toBe(0);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      if (original) Element.prototype.scrollIntoView = original;
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("sin medidas (jsdom) no falla", () => {
     expect(() =>
       render(<TaskTabs tasks={[T(1)]} seleccionada={1} onElegir={() => {}} />),
     ).not.toThrow();

@@ -926,6 +926,16 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     expect(term.desmontadas).toBe(2);
   });
 
+  it("un arranque rechazado vuelve a la pestaña elegida antes, no a la vecina", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    tasks.taskStart.mockRejectedValueOnce({ kind: "member_busy" });
+    await arrancarTarea("tercera");
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(tab(0).getAttribute("aria-selected")).toBe("true");
+    expect(tab(1).getAttribute("aria-selected")).toBe("false");
+  });
+
   it("con una acción en curso el ✕ no cierra nada", async () => {
     await dosTareas(true);
     fireEvent.click(tab(0));

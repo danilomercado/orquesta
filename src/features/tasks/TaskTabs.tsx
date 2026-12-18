@@ -45,13 +45,18 @@ export function TaskTabs({
 }) {
   const lista = useRef<HTMLDivElement>(null);
   // Al cambiar la selección, la pestaña elegida se lleva a la vista (en pantallas angostas la
-  // fila tiene scroll propio). Sin animación, así que no hay nada que adaptar a reduced-motion.
+  // fila tiene scroll propio). Se mueve solo el `scrollLeft` de la fila, como `nearest`: con
+  // `scrollIntoView` el navegador también podría desplazar contenedores con overflow hidden.
   useEffect(() => {
-    const el = lista.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    // jsdom no implementa scrollIntoView.
-    if (typeof el?.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
+    const fila = lista.current;
+    const el = fila?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!fila || !el) return;
+    // La pestaña va dentro de un `.tab-wrap` (con el ✕): se mide ese contenedor.
+    const caja = el.parentElement ?? el;
+    const izq = caja.offsetLeft - fila.offsetLeft;
+    const der = izq + caja.offsetWidth;
+    if (izq < fila.scrollLeft) fila.scrollLeft = izq;
+    else if (der > fila.scrollLeft + fila.clientWidth) fila.scrollLeft = der - fila.clientWidth;
   }, [seleccionada, tasks.length]);
   if (tasks.length === 0) return null;
   return (
