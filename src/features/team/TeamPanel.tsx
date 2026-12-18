@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Project } from "../projects/projectsApi";
 import { NewTaskDialog } from "../tasks/NewTaskDialog";
+import { MAX_VIVAS } from "../tasks/useTasks";
 import { EditMemberDialog } from "./EditMemberDialog";
 import { TEXTO_ESTADO, type EstadoAgente } from "./useAgentEvents";
 import {
@@ -25,32 +26,43 @@ const aInput = (m: TeamMember): MemberInput => ({ ...m });
  */
 export function TeamPanel({
   project,
-  tareaViva,
+  vivas = 0,
+  ocupados,
   accionEnCurso = false,
   borrador,
-  vivo,
+  vivos,
+  rechazo,
+  onRechazoVisto,
   onArrancar,
 }: {
   project: Project | null;
-  /** Hay una tarea corriendo: por ahora una a la vez. */
-  tareaViva: boolean;
+  /** Cuántas tareas corren: con `MAX_VIVAS` no se arranca otra (Rust también lo frena). */
+  vivas?: number;
+  /** Agentes con una tarea corriendo: no se pueden elegir para otra. */
+  ocupados?: ReadonlySet<string>;
   /** Una acción de la barra de decisión corre en Rust (solo cambia el motivo del botón). */
   accionEnCurso?: boolean;
   /** Prompt y agente de la última tarea que no pudo arrancar (para reintentar). */
   borrador?: { prompt: string; devId: string };
-  /** Estado en vivo de quien desarrolla la tarea; los demás agentes no tienen estado. */
-  vivo?: { agenteId: string; estado: EstadoAgente | null };
-  onArrancar: (prompt: string, devId: string) => void;
+  /** Estado en vivo por id de agente (quien desarrolla una tarea); los demás no tienen. */
+  vivos?: Readonly<Record<string, EstadoAgente | null>>;
+  /** Rust rechazó el arranque (agente ocupado o tope): el diálogo se abre con este error. */
+  rechazo?: { prompt: string; devId: string; texto: string } | null;
+  onRechazoVisto?: () => void;
+  onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const path = project?.path ?? null;
   return (
     <TeamRail
       key={path ?? ""}
       path={path}
-      tareaViva={tareaViva}
+      vivas={vivas}
+      ocupados={ocupados}
       accionEnCurso={accionEnCurso}
       borrador={borrador}
-      vivo={vivo}
+      vivos={vivos}
+      rechazo={rechazo}
+      onRechazoVisto={onRechazoVisto}
       onArrancar={onArrancar}
     />
   );
@@ -58,18 +70,24 @@ export function TeamPanel({
 
 function TeamRail({
   path,
-  tareaViva,
+  vivas,
+  ocupados,
   accionEnCurso,
   borrador,
-  vivo,
+  vivos,
+  rechazo,
+  onRechazoVisto,
   onArrancar,
 }: {
   path: string | null;
-  tareaViva: boolean;
+  vivas: number;
+  ocupados?: ReadonlySet<string>;
   accionEnCurso: boolean;
   borrador?: { prompt: string; devId: string };
-  vivo?: { agenteId: string; estado: EstadoAgente | null };
-  onArrancar: (prompt: string, devId: string) => void;
+  vivos?: Readonly<Record<string, EstadoAgente | null>>;
+  rechazo?: { prompt: string; devId: string; texto: string } | null;
+  onRechazoVisto?: () => void;
+  onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -142,6 +160,9 @@ function TeamRail({
   const libres = PALETTE.map((c) => c.hex).filter((h) => !usados.includes(h));
   const lleno = cargados.length >= MAX_MEMBERS;
   const devs = cargados.filter((m) => m.kind === "desarrolla");
+  const tope = vivas >= MAX_VIVAS;
+  const sinLibres = devs.length > 0 && devs.every((d) => ocupados?.has(d.id));
+  const sinCupo = tope || sinLibres || accionEnCurso;
 
   return (
     <aside className="rail" aria-label="Equipo">
@@ -160,8 +181,8 @@ function TeamRail({
           <div className="empty">Cargando…</div>
         ) : (
           members.map((m) => {
-            const esDev = vivo?.agenteId === m.id;
-            const est = esDev ? vivo.estado : null;
+            const esDev = vivos !== undefined && m.id in vivos;
+            const est = esDev ? vivos[m.id] : null;
             return (
               <div className="agent" key={m.id} style={{ "--c": m.color } as CSSProperties}>
                 <span className={est === null ? "dot" : `dot ${est.tipo}`} />
@@ -208,33 +229,44 @@ function TeamRail({
         <button
           type="button"
           className="btn pri"
-          disabled={path === null || devs.length === 0 || tareaViva || guardando}
+          disabled={path === null || devs.length === 0 || sinCupo || guardando}
           title={
             accionEnCurso
               ? "Hay una acción en curso"
-              : tareaViva
-                ? "Ya hay una tarea corriendo"
-                : members !== null && devs.length === 0
-                  ? "El equipo necesita un agente que desarrolle"
-                  : undefined
+              : tope
+                ? `Ya hay ${MAX_VIVAS} tareas corriendo`
+                : sinLibres
+                  ? "Todos los agentes que desarrollan están ocupados"
+                  : members !== null && devs.length === 0
+                    ? "El equipo necesita un agente que desarrolle"
+                    : undefined
           }
           onClick={() => setNuevaTarea(true)}
         >
           Nueva tarea
         </button>
       </div>
-      {nuevaTarea && path !== null && devs.length > 0 && !tareaViva && (
-        <NewTaskDialog
-          path={path}
-          devs={devs}
-          inicial={borrador}
-          onArrancar={(prompt, devId) => {
-            setNuevaTarea(false);
-            onArrancar(prompt, devId);
-          }}
-          onCancelar={() => setNuevaTarea(false)}
-        />
-      )}
+      {path !== null &&
+        devs.length > 0 &&
+        ((rechazo != null && !accionEnCurso && editando === null) || (nuevaTarea && !sinCupo)) && (
+          <NewTaskDialog
+            key={rechazo ? `r:${rechazo.devId}:${rechazo.prompt}:${rechazo.texto}` : "n"}
+            path={path}
+            devs={devs}
+            ocupados={ocupados}
+            inicial={rechazo ?? borrador}
+            error={rechazo?.texto}
+            onArrancar={(prompt, devId) => {
+              setNuevaTarea(false);
+              onRechazoVisto?.();
+              onArrancar(prompt, devId, devs.find((d) => d.id === devId)?.color ?? "");
+            }}
+            onCancelar={() => {
+              setNuevaTarea(false);
+              onRechazoVisto?.();
+            }}
+          />
+        )}
       {editando !== null && (editando === "nuevo" || enEdicion !== null) && (
         <EditMemberDialog
           key={editando}

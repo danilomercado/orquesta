@@ -2,14 +2,16 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import "./App.css";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
-import { DecisionBar, type Decision } from "./features/changes/DecisionBar";
+import { DecisionBar } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
-import { useAgentEvents } from "./features/team/useAgentEvents";
+import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
 import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
+import { TaskTabs } from "./features/tasks/TaskTabs";
+import { useTasks, type Task } from "./features/tasks/useTasks";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import {
   mismaRuta,
@@ -62,26 +64,24 @@ function useVertical(): boolean {
   return vertical;
 }
 
-/** Tarea de la sesión. `slug` llega cuando `task_start` responde. */
-interface Task {
-  key: number;
-  prompt: string;
-  devId: string;
-  slug: string | null;
-  taskId: string | null;
-  estado: "corriendo" | "error" | "terminada";
-  /** Cómo se resolvió: con el worktree ya borrado, la lista de cambios no tiene qué mostrar. */
-  decision: Decision | null;
-}
-
 function App() {
   const vertical = useVertical();
   const [project, setProject] = useState<Project | null>(null);
   const [recientes, setRecientes] = useState<Project[]>([]);
-  const [task, setTask] = useState<Task | null>(null);
+  const {
+    tasks,
+    task,
+    seleccionar,
+    arrancar,
+    cambiar,
+    cerrar,
+    cerrarTodas,
+    algunaViva,
+    cantidadVivas,
+    ocupados,
+  } = useTasks();
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
-  const nextKey = useRef(1);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
   // Mientras dure no se cambia de proyecto ni se arranca otra tarea: el resultado se vería
   // en una barra que ya no es la de esa tarea. El ref lo leen los callbacks sin re-crearse.
@@ -94,10 +94,13 @@ function App() {
     setAccion(v);
     if (!v) setBloqueado(false);
   }, []);
-  const [manual, setManual] = useState(0);
+  // Rust rechazó el arranque por agente ocupado o tope de tareas: se muestra en "Nueva tarea".
+  const [rechazo, setRechazo] = useState<{ prompt: string; devId: string; texto: string } | null>(
+    null,
+  );
   const actual = useRef({ project, viva: false });
   useEffect(() => {
-    actual.current = { project, viva: task?.estado === "corriendo" };
+    actual.current = { project, viva: algunaViva };
   });
 
   // Permiso de UN solo uso para cerrar una tarea viva por cambio de proyecto: lo da solo
@@ -105,18 +108,24 @@ function App() {
   // camino del flujo se olvide de preguntar, `abrirProyecto` no cierra la tarea sin él.
   const permiso = useRef(false);
 
-  const abrirProyecto = useCallback((p: Project) => {
-    const otro = p.path !== actual.current.project?.path;
-    if (otro && accionRef.current) return; // acción en curso: no se cambia nada
-    if (otro && actual.current.viva) {
-      if (!permiso.current) return; // sin confirmación no se cambia nada
-      permiso.current = false;
-    }
-    // Otro proyecto = otra sesión: la tarea (y su terminal, por la `key`) se cierra.
-    if (otro) setTask(null);
-    setProject(p);
-    projectRecent().then(setRecientes, () => {});
-  }, []);
+  const abrirProyecto = useCallback(
+    (p: Project) => {
+      const otro = p.path !== actual.current.project?.path;
+      if (otro && accionRef.current) return; // acción en curso: no se cambia nada
+      if (otro && actual.current.viva) {
+        if (!permiso.current) return; // sin confirmación no se cambia nada
+        permiso.current = false;
+      }
+      // Otro proyecto = otra sesión: todas las tareas (y sus terminales, por la `key`) se cierran.
+      if (otro) {
+        cerrarTodas();
+        setRechazo(null);
+      }
+      setProject(p);
+      projectRecent().then(setRecientes, () => {});
+    },
+    [cerrarTodas],
+  );
 
   // Con una tarea corriendo, abrir OTRO proyecto pide confirmación ANTES de que el flujo
   // toque nada (project_open, y por lo tanto tampoco project_init): Cancelar no deja rastros.
@@ -159,42 +168,56 @@ function App() {
     };
   }, []);
 
-  const arrancar = (prompt: string, devId: string) =>
-    setTask({
-      key: nextKey.current++,
-      prompt,
-      devId,
-      slug: null,
-      taskId: null,
-      estado: "corriendo",
-      decision: null,
-    });
-
   // `launch` es lo único que la terminal sabe de la tarea. Los cambios de estado se aplican
-  // solo si la tarea sigue siendo la misma (`key`): lo que llegue tarde de otra se descarta.
-  const cambiar = (key: number, parche: Partial<Task>) =>
-    setTask((t) => (t !== null && t.key === key ? { ...t, ...parche } : t));
-  let launch: Launch | null = null;
-  if (task !== null && project !== null) {
-    const { key, prompt, devId } = task;
-    const path = project.path;
-    launch = async (rows, cols, canal) => {
+  // solo si la tarea sigue en la lista (`key`): lo que llegue tarde de otra se descarta.
+  const lanzador = (t: Task, path: string): Launch => {
+    const { key, prompt, devId } = t;
+    return async (rows, cols, canal) => {
       try {
         const r = await taskStart(path, prompt, devId, rows, cols, canal);
         cambiar(key, { slug: r.slug, taskId: r.task_id });
         return r.pty_id;
       } catch (e) {
-        cambiar(key, { estado: "error" });
+        const kind = (e as { kind?: unknown } | null)?.kind;
+        if (kind === "member_busy" || kind === "too_many_tasks") {
+          // Nunca llegó a arrancar: no queda pestaña, y el error se ve en "Nueva tarea".
+          // Si el proyecto ya es otro, el rechazo es de una sesión cerrada: se descarta.
+          if (cerrar(key, true) && actual.current.project?.path === path)
+            setRechazo({ prompt, devId, texto: taskErrorMessage(e) });
+        } else {
+          cambiar(key, { estado: "error" });
+        }
         throw new LaunchError(taskErrorMessage(e));
       }
     };
-  }
+  };
+
+  // Con una acción en curso no se cambia de pestaña: la barra y su resultado son de esa tarea.
+  const elegirPestana = (key: number) => {
+    if (!accionRef.current) seleccionar(key);
+  };
+
+  // Cerrar una pestaña (solo de tareas no vivas, y nunca con una acción en curso).
+  const cerrarPestana = (key: number) => {
+    if (accionRef.current) return;
+    if (tasks.find((t) => t.key === key)?.estado === "corriendo") return;
+    cerrar(key);
+  };
 
   const viva = task?.estado === "corriendo";
-  const { estado: estadoDev, alEscribir } = useAgentEvents(
-    task?.taskId ?? null,
-    task?.estado === "terminada",
+  const { estadoDe, alEscribir } = useAgentEvents(
+    tasks.map((t) => ({ taskId: t.taskId, terminada: t.estado === "terminada" })),
   );
+  // Estado en vivo por agente (para el riel) y por pestaña. Si un agente tiene varias tareas
+  // gana la última (las nuevas van al final de la lista); las que fallaron no cuentan.
+  const vivos: Record<string, EstadoAgente | null> = {};
+  const porPestana: Record<number, TipoEstado> = {};
+  for (const t of tasks) {
+    if (t.estado === "error") continue;
+    const est = estadoDe(t.taskId);
+    vivos[t.devId] = est;
+    if (est !== null) porPestana[t.key] = est.tipo;
+  }
   const cambios = useChanges(
     project?.path ?? null,
     task?.slug ?? null,
@@ -230,11 +253,16 @@ function App() {
       <div className="body">
         <TeamPanel
           project={project}
-          tareaViva={viva || accion}
-          accionEnCurso={accion && !viva}
+          vivas={cantidadVivas}
+          ocupados={ocupados}
+          accionEnCurso={accion}
           borrador={borrador}
-          vivo={task === null ? undefined : { agenteId: task.devId, estado: estadoDev }}
-          onArrancar={arrancar}
+          vivos={vivos}
+          rechazo={rechazo}
+          onRechazoVisto={() => setRechazo(null)}
+          onArrancar={(p, d, c) => {
+            if (!accionRef.current) arrancar(p, d, c);
+          }}
         />
 
         {project === null ? (
@@ -243,49 +271,59 @@ function App() {
           </main>
         ) : (
           <main className="center">
-            <section className="task" aria-label="Tarea">
-              <div>
-                {conTarea ? (
-                  <>
-                    <h1>
-                      {task.decision === "aplicada"
-                        ? "Tarea aplicada"
-                        : task.decision === "descartada"
-                          ? "Tarea descartada"
-                          : task.estado === "terminada"
-                            ? "La tarea terminó"
-                            : task.prompt}
-                    </h1>
-                    <p>
-                      {task.slug === null ? (
-                        "Arrancando…"
-                      ) : (
-                        <>
-                          Worktree <code>.claude/worktrees/{task.slug}</code>
-                        </>
-                      )}
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <h1>Sin tarea</h1>
-                    <p>
-                      {task === null
-                        ? "Cuando arranques una tarea, el progreso aparece acá."
-                        : "La tarea no pudo arrancar. Probá de nuevo con «Nueva tarea»."}
-                    </p>
-                  </>
-                )}
-              </div>
-              <div className="steps" aria-label="Progreso">
-                {STEPS.map((step, i) => (
-                  <div className={i === 0 && conTarea ? "step on" : "step"} key={step}>
-                    <div className="bar" />
-                    <span>{step}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            <div className="head">
+              <TaskTabs
+                tasks={tasks}
+                seleccionada={task?.key ?? null}
+                estados={porPestana}
+                disabled={accion}
+                onElegir={elegirPestana}
+                onCerrar={cerrarPestana}
+              />
+              <section className="task" aria-label="Tarea">
+                <div>
+                  {conTarea ? (
+                    <>
+                      <h1>
+                        {task.decision === "aplicada"
+                          ? "Tarea aplicada"
+                          : task.decision === "descartada"
+                            ? "Tarea descartada"
+                            : task.estado === "terminada"
+                              ? "La tarea terminó"
+                              : task.prompt}
+                      </h1>
+                      <p>
+                        {task.slug === null ? (
+                          "Arrancando…"
+                        ) : (
+                          <>
+                            Worktree <code>.claude/worktrees/{task.slug}</code>
+                          </>
+                        )}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h1>Sin tarea</h1>
+                      <p>
+                        {task === null
+                          ? "Cuando arranques una tarea, el progreso aparece acá."
+                          : "La tarea no pudo arrancar. Probá de nuevo con «Nueva tarea»."}
+                      </p>
+                    </>
+                  )}
+                </div>
+                <div className="steps" aria-label="Progreso">
+                  {STEPS.map((step, i) => (
+                    <div className={i === 0 && conTarea ? "step on" : "step"} key={step}>
+                      <div className="bar" />
+                      <span>{step}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
 
             <section className="review" aria-label="Cambios">
               <nav className="files" aria-label="Archivos cambiados">
@@ -306,7 +344,7 @@ function App() {
                     onElegir={cambios.elegir}
                     refrescarApagado={accion}
                     onRefrescar={() => {
-                      setManual((n) => n + 1);
+                      if (task !== null) cambiar(task.key, { manual: task.manual + 1 });
                       cambios.refrescar();
                     }}
                   />
@@ -341,14 +379,17 @@ function App() {
 
             <section className="term" aria-label="Terminales">
               <div className="pane">
-                <Terminal
-                  key={`${project.path}:${task?.key ?? 0}`}
-                  launch={launch}
-                  onInput={alEscribir}
-                  onExit={
-                    task === null ? undefined : () => cambiar(task.key, { estado: "terminada" })
-                  }
-                />
+                {tasks.length === 0 && <Terminal key={project.path} launch={null} />}
+                {/* Todas montadas, solo la seleccionada visible: ocultar no cierra el proceso. */}
+                {tasks.map((t) => (
+                  <div className="task-term" key={`${project.path}:${t.key}`} hidden={t !== task}>
+                    <Terminal
+                      launch={lanzador(t, project.path)}
+                      onInput={() => alEscribir(t.taskId)}
+                      onExit={() => cambiar(t.key, { estado: "terminada" })}
+                    />
+                  </div>
+                ))}
               </div>
               <div className="pane">
                 <Terminal key={project.path} launch={null} />
@@ -372,7 +413,10 @@ function App() {
             rama={cambios.rootBranch}
             cargando={cambios.cargando}
             tareaViva={viva}
-            refrescoManual={manual}
+            refrescoManual={task?.manual ?? 0}
+            decision={task?.decision ?? null}
+            inicial={{ sinLimpiar: task?.sinLimpiar ?? false, raizEn: task?.raizEn ?? null }}
+            onRecordar={(r) => task !== null && cambiar(task.key, r)}
             onHecho={cambios.refrescar}
             onEnCurso={enCurso}
             onFin={(d) => task !== null && cambiar(task.key, { decision: d })}

@@ -391,7 +391,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 #### T4.1b Las dos versiones de un archivo (Rust)
 - Archivos: `src-tauri/src/git/versions.rs` (nuevo), ajustes en `changes.rs` (`locate`, `list_at`, error `file`) y registro en `lib.rs`/`git/mod.rs`.
 - Detalle: versión base con `git ls-tree -z` + `git cat-file` por sha (no `git show`) y versión actual del worktree, con la ruta validada dentro del worktree (`..` rechazada, canonicalizada).
-- Estado: hecha (pendiente de auditoría). `git/versions.rs`: comando `changes_file(path, slug, file)` que devuelve `{base, current}` con `Version` = `text | binary | too_large | missing`. `file` debe ser una de las rutas de `gather` (lista completa, sin tope y sin leer el disco) (mismas validaciones que `changes_list`, compartidas en `locate`); error nuevo `kind: "file"`. Base por `ls-tree -z` + `cat-file` por sha; actual del disco con la carpeta contenedora canonicalizada dentro del worktree. Tope de 1 MB, BOM UTF-8 quitado.
+- Estado: hecha (auditada). `git/versions.rs`: comando `changes_file(path, slug, file)` que devuelve `{base, current}` con `Version` = `text | binary | too_large | missing`. `file` debe ser una de las rutas de `gather` (lista completa, sin tope y sin leer el disco) (mismas validaciones que `changes_list`, compartidas en `locate`); error nuevo `kind: "file"`. Base por `ls-tree -z` + `cat-file` por sha; actual del disco con la carpeta contenedora canonicalizada dentro del worktree. Tope de 1 MB, BOM UTF-8 quitado.
 - Auditoría: 4de3d6a aprobada con anotaciones; arreglos por amend (nombres que Windows normaliza rechazados en `valid_rel`: terminan en `.` o espacio, `~<dígito>` y reservados con o sin extensión, reusando `is_reserved`; canónico completo igual a la ruta pedida; apertura con `FILE_FLAG_OPEN_REPARSE_POINT` y revalidación sobre el handle; `gather` separado del conteo de líneas).
 - Anotaciones de la auditoría (pendientes):
   - Baja: enlaces duros (`mklink /H`) dentro del worktree hacia un archivo de afuera pasan las verificaciones (haría falta `nNumberOfLinks`); el contenido solo va al front local y el agente ya podía leerlo.
@@ -548,9 +548,73 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha (auditada)
 
 ### T4.4 Tareas en paralelo
-- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14).
-- Detalle: a definir al cerrar la fase 4 (lista de tareas activas, terminales por tarea, cambiar de tarea en el centro). Probablemente se parte en varias.
-- Estado: pendiente
+- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14). Se parte en T4.4a a T4.4h (lote 9, rama `feat/lote-9-paralelo`).
+- Estado: partida en ocho (T4.4a a T4.4h hechas).
+- Decisiones de Danilo (2026-12-16):
+  - Hasta 3 tareas vivas a la vez por app, tope aplicado en Rust.
+  - Cambio de tarea con pestañas arriba del centro (prompt corto, punto de estado, color del agente).
+  - Una terminal por tarea, todas montadas; solo la seleccionada visible.
+  - "Audita": uno por tarea, pero se implementa en la fase 5 (T5.1); T4.4 deja el registro de ocupación listo.
+  - Las tareas no se persisten por ahora (persistir la lista queda como tarea futura).
+  - Cambiar de proyecto con tareas vivas: confirmación y se cierran todas (como hoy).
+  - Aplicar, descartar o rechazar una tarea mientras otra corre en el mismo proyecto: permitido, con lock por proyecto en Rust; en pantalla una sola acción a la vez para toda la app.
+
+#### T4.4a Lock por proyecto en las acciones (Rust)
+- Archivos: `src-tauri/src/git/actions.rs`, `src-tauri/src/git/changes.rs` (kind), `src-tauri/src/lib.rs` (`.manage`).
+- Detalle: `ProjectLocks` (conjunto de claves tomadas: `.git` común canónico en minúsculas) tomado sin esperar (`try_acquire`) en `changes_apply`, `changes_discard` y `changes_reject` después de validar el proyecto y antes de cualquier lectura o git de la acción; si está tomado, kind nuevo `project_busy` sin tocar nada. `changes_list` y `changes_file` no lo toman (solo leen). Sin lock, dos `apply_task` sobre la misma raíz se cruzan: si el merge de B falla por el `index.lock` de A y HEAD todavía no se movió, `after_failed_merge` de B hace `reset -q --merge <head_before>` y puede pisar el merge de A a medio escribir; `teardown` (`worktree remove`, `branch -D`) puede cruzarse con un merge por `packed-refs.lock`. `busy` solo mira el worktree de esa tarea. La clave es el `.git` común del repo (`git_common_dir`, en minúsculas), no la carpeta de trabajo: dos carpetas pueden compartir `.git` y lo que se pisa son los refs y `packed-refs`.
+- Notas:
+  - El lock es por proceso: no excluye a otra instancia de Orquesta ni a un `git merge` manual de Danilo. La raíz queda cubierta en parte por `still_on`, `in_progress` y `after_failed_merge`. Single-instance o un lock en el `.git` común sería una decisión de arquitectura.
+  - Escrituras sin lock aceptadas: `task_start` (`info/exclude`; `worktree add` crea un ref suelto y no toma `packed-refs.lock`) y el agente de otra tarea viva (`gc --auto` puede correr `pack-refs` y chocar con `branch -d`, que da `cleaned: false` y se reintenta, o con el merge, que cae en `after_failed_merge`).
+  - Los pánicos que el lock tolera (envenenado, guard que suelta) valen sin `panic = "abort"` (dev y test); en release un pánico cierra la app.
+- Tests: misma raíz anidada (apply, discard y reject frenados y el repo intacto), a mano, proyectos distintos libres, capitalización, lock envenenado, pánico en la acción suelta la clave, JSON `project_busy`.
+- Estado: hecha (auditada)
+
+#### T4.4b Registro de tareas vivas y agente ocupado (Rust)
+- Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/agents/mod.rs`.
+- Detalle: el registro de `hooks/mod.rs` (antes `task_id` a worktree) guarda por tarea `worktree` (se completa en `set_worktree`), `root` y `dev_id`; `reserve_task` chequea (`MemberBusy` por proyecto + id, luego `TooManyTasks` con tope `MAX_LIVE_TASKS` = 3) y da de alta bajo un mismo lock, solo en memoria; `release_task` y `end_task` la dan de baja (idempotentes); `member_busy` y `live_count` para T5.1 (T4.4g calcula los ocupados en el front). En `start_task`, antes de token, settings, slug y proceso: `TaskError::MemberBusy` y `TaskError::TooManyTasks` (JSON `member_busy`, `too_many_tasks`). Si falla `begin_task` se libera con `release_task`; después lo libera `TaskCleanup`.
+- Estado: hecha (auditada)
+
+#### T4.4c Mensajes nuevos (pantalla)
+- Archivos: `src/features/tasks/tasksApi.ts` (`member_busy`, `too_many_tasks`), `src/features/changes/changesApi.ts` (`project_busy`).
+- Estado: hecha
+
+#### T4.4d Estado de varias tareas en App (pantalla)
+- Archivos: `src/features/tasks/useTasks.ts` nuevo, `App.tsx`.
+- Detalle: lista de tareas, seleccionada, arrancar agrega, cambiar por key, `algunaViva`, ocupados. La vista todavía muestra solo la seleccionada.
+- Estado: hecha
+
+#### T4.4e Terminales por tarea siempre montadas (pantalla)
+- Archivos: `App.tsx`, `usePty.ts` (no mandar resize con tamaño 0; ajustar al volverse visible), `Terminal.tsx` (sin cambios: ocultar se hace desde `App` con `hidden`).
+- Estado: hecha
+
+#### T4.4f Pestañas de tareas (pantalla)
+- Archivos: `src/features/tasks/TaskTabs.tsx` nuevo, `App.tsx`, `App.css`. Además `TeamPanel.tsx` (una línea: `onArrancar` pasa el color del agente, que la pestaña guarda en la tarea) y `useTasks.ts` (campo `color`).
+- Estado: hecha
+
+#### T4.4g Estado en vivo de varios agentes y "Nueva tarea" con tareas vivas (pantalla)
+- Archivos: `useAgentEvents.ts` (mapa taskId a estado), `TeamPanel.tsx`, `NewTaskDialog.tsx` (agentes ocupados deshabilitados). Si no entra, se parte en g1/g2. Entró en un solo commit: `useAgentEvents(tareas)` devuelve `estadoDe(taskId)` y `alEscribir(taskId)` con un solo oyente mientras haya alguna tarea viva; `TeamPanel` recibe `vivas`, `ocupados` y `vivos` (por agente) en vez de `tareaViva`/`vivo`.
+- Arreglos de la auditoría: (B1) `App` pasa `estados={porPestana}` a `TaskTabs`. (B2) con una acción en curso las pestañas se deshabilitan y `elegirPestana` no hace nada; lo que la barra tiene que recordar por tarea (`sinLimpiar`, `raizEn` y el contador `manual` de "Actualizar") vive en `Task` y la barra lo recibe por `inicial` y lo informa con `onRecordar`; `decision` bloquea los tres botones.
+- Estado: hecha (auditada)
+
+#### T4.4h Cerrar pestañas y errores de arranque en "Nueva tarea" (pantalla)
+- Archivos: `src/features/tasks/TaskTabs.tsx` (✕), `useTasks.ts` (`cerrar`), `App.tsx` (`cerrarPestana`, `rechazo`), `TeamPanel.tsx` y `NewTaskDialog.tsx` (error en el diálogo), `useAgentEvents.ts` (limpieza), `App.css`.
+- Detalle (decisiones de Danilo, 2026-12-18):
+  - ✕ solo en pestañas de tareas no vivas (terminadas, cortadas, aplicadas, descartadas, rechazadas o con error); nunca en una que corre ni con una acción en curso. Cerrar quita la tarea de la lista y desmonta su terminal. Si era la seleccionada pasa a la vecina (la siguiente, si no la anterior) o a ninguna.
+  - `useAgentEvents` olvida el estado de los `taskId` que ya no están en la lista (cerrar una pestaña o `cerrarTodas`).
+  - Si `task_start` falla con `member_busy` o `too_many_tasks`, la tarea se quita (no queda pestaña) y "Nueva tarea" se abre con el prompt, el agente y el mensaje fijo de `tasksApi.ts`; se puede elegir otro agente o cancelar. Los demás errores de arranque siguen como antes (pestaña en error y `borrador`).
+- Estado: hecha (auditada); arreglos de la auditoría: rechazo sin abrir el diálogo durante una acción ni con la edición de un miembro abierta, rechazo tardío descartado tras cambiar de proyecto, diálogo remontado con el prompt rechazado, nota fija de `sin_limpiar` en la barra; arreglos de la auditoría de los ajustes (test de selección tras rechazo en App, scroll limitado a la fila de pestañas).
+- Prueba visual (2026-12-18): build de producción con `invoke` simulado, 1920 y 390: dos y tres tareas, estado en vivo por pestaña, ✕ en la terminada, rechazo `member_busy` con el diálogo y el prompt, tope de 3 con Nueva tarea deshabilitada; sin scroll horizontal de la página. Ajustes: en la fila de un agente ocupado, "ocupado" va junto al nombre y el modelo queda a la derecha como en las demás; tras un rechazo de arranque vuelve a quedar seleccionada la pestaña que estaba antes de arrancar (si existe; ✕ sigue con la vecina); la pestaña seleccionada se lleva a la vista moviendo solo el scroll de la fila (como `nearest`, sin animación).
+
+#### Después de T4.4
+- El punto de estado no distingue "terminó bien" de "se cortó" (las dos son `terminada`).
+- Se pierden los primeros eventos de hook de una tarea hasta que llega su `taskId` y el `listen` asíncrono se suscribe. Arreglo posible: escuchar mientras haya alguna `corriendo` y guardar un rato los eventos de ids desconocidos.
+- Justo después de cambiar de proyecto con 3 tareas vivas, Rust puede devolver `too_many_tasks` un momento, porque libera los cupos cuando muere cada PTY (el mensaje es correcto). Si molesta en la prueba real: reintentar o pedir `live_count`.
+- Una acción en curso bloquea "Nueva tarea" en toda la app: decisión de Danilo, se mantiene.
+- Persistir las tareas en `tasks.json` (Rust, con auditoría): hoy se pierden al cerrar la app.
+- "Audita" por tarea: T5.1 (un auditor por tarea, usando el registro de ocupación de T4.4b).
+- Si llega un rechazo (`member_busy`/`too_many_tasks`) con "Nueva tarea" abierto y texto escrito, el diálogo se remonta con el prompt rechazado y lo escrito se pierde; dos rechazos seguidos: el segundo pisa al primero. Arreglo posible: no remontar si hay texto y mostrar solo el error, o encolar rechazos.
+- Tests de `agents` lentos: `los_ids_de_tarea_son_unicos` y `al_terminar_la_tarea_se_libera_el_agente_y_el_cupo` esperan hasta 10 s a que termine el `claude` falso. Si aparecen fallos intermitentes, cerrar la terminal en vez de esperar.
+- Tras un `member_busy`, el diálogo "Nueva tarea" preselecciona el mismo agente (el rechazado, si sigue ocupado queda deshabilitado y se elige el primero libre; aceptado).
 
 ## Fase 5: auditoría
 

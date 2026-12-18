@@ -12,9 +12,70 @@ use crate::agents::SlugRegistry;
 use crate::agents::command::is_valid_slug;
 use crate::hooks::HooksState;
 use crate::projects::{self, canonical, data_dir, git_command, run, same_path};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
+
+/// Proyectos con una acción de escritura en curso (estado de Tauri). Aplicar, descartar y
+/// rechazar escriben en el repo (índice, refs, `packed-refs`, el merge de la raíz); dos a la
+/// vez sobre la misma raíz se pisan (el `reset --merge` de una tras un merge fallido puede
+/// deshacer el merge de la otra a medio escribir). Se guarda el conjunto de claves tomadas y
+/// no un `Mutex` por proyecto: así se toma sin esperar y el guard suelta la clave solo,
+/// incluso si la acción entra en pánico.
+#[derive(Default)]
+pub struct ProjectLocks(Mutex<HashSet<String>>);
+
+/// Clave tomada de un proyecto; la suelta al salir de alcance.
+pub struct ProjectGuard {
+    locks: Arc<ProjectLocks>,
+    key: String,
+}
+
+impl ProjectLocks {
+    /// Toma el proyecto sin esperar: `None` si ya está tomado. La clave va en minúsculas
+    /// (Windows no distingue mayúsculas: `C:\Repo` y `c:\repo` son la misma carpeta). Un
+    /// `Mutex` envenenado (otro hilo entró en pánico con él tomado) se recupera con
+    /// `into_inner`: el conjunto de claves no queda a medias y no recuperarlo dejaría los
+    /// proyectos bloqueados para siempre. Esto vale sin `panic = "abort"` (dev y test); en
+    /// release un pánico cierra la app.
+    pub fn try_acquire(self: &Arc<Self>, root: &str) -> Option<ProjectGuard> {
+        let key = root.to_lowercase();
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(key.clone()).then(|| ProjectGuard {
+            locks: Arc::clone(self),
+            key,
+        })
+    }
+}
+
+impl Drop for ProjectGuard {
+    fn drop(&mut self) {
+        let mut held = self.locks.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.remove(&self.key);
+    }
+}
+
+/// Corre `action` con el proyecto tomado. Se toma DESPUÉS de validar (`projects::validate`
+/// y `git_common_dir` solo leen) y ANTES de cualquier lectura o git de la acción: el estado
+/// que la acción lee (HEAD, rama, índice) no puede cambiar bajo sus pies.
+/// La clave es el `.git` común canónico: dos carpetas de trabajo pueden compartirlo y lo que
+/// se pisa son sus refs y `packed-refs`.
+/// El guard vive hasta que `action` termina. Si está tomado devuelve `ProjectBusy` sin tocar
+/// nada. No se espera: la pantalla permite una acción a la vez, así que esperar solo
+/// escondería un bloqueo.
+fn with_project<T>(
+    locks: &Arc<ProjectLocks>,
+    path: &str,
+    action: impl FnOnce() -> Result<T, ChangesError>,
+) -> Result<T, ChangesError> {
+    let project = projects::validate(path)?;
+    let common = projects::git_common_dir(Path::new(&project.path))?;
+    let key = common.to_str().ok_or(ChangesError::GitError)?;
+    let _guard = locks.try_acquire(key).ok_or(ChangesError::ProjectBusy)?;
+    action()
+}
 
 /// Carpeta vacía y absoluta para `core.hooksPath`: un repo puede tener hooks que
 /// serían código ajeno. Se crea si falta y tiene que estar vacía (mismo patrón que
@@ -194,15 +255,19 @@ pub(super) fn reject_file(
 pub async fn changes_reject(
     app: AppHandle,
     hooks: State<'_, HooksState>,
+    locks: State<'_, Arc<ProjectLocks>>,
     path: String,
     slug: String,
     file: String,
 ) -> Result<(), ChangesError> {
     let hooks_dir = data_dir(&app)?.join("empty-hooks");
     let live = hooks.0.clone();
+    let locks = locks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
-        reject_file(&busy, &hooks_dir, &path, &slug, &file)
+        with_project(&locks, &path, || {
+            reject_file(&busy, &hooks_dir, &path, &slug, &file)
+        })
     })
     .await
     .map_err(|_| ChangesError::GitError)?
@@ -799,16 +864,20 @@ pub async fn changes_discard(
     app: AppHandle,
     hooks: State<'_, HooksState>,
     slugs: State<'_, std::sync::Arc<SlugRegistry>>,
+    locks: State<'_, Arc<ProjectLocks>>,
     path: String,
     slug: String,
 ) -> Result<(), ChangesError> {
     let hooks_dir = data_dir(&app)?.join("empty-hooks");
     let live = hooks.0.clone();
     let slugs = slugs.inner().clone();
+    let locks = locks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
         let known = |root: &Path, slug: &str| slugs.has(root, slug);
-        discard_worktree(&busy, &known, &hooks_dir, &path, &slug)
+        with_project(&locks, &path, || {
+            discard_worktree(&busy, &known, &hooks_dir, &path, &slug)
+        })
     })
     .await
     .map_err(|_| ChangesError::GitError)?
@@ -820,15 +889,19 @@ pub async fn changes_discard(
 pub async fn changes_apply(
     app: AppHandle,
     hooks: State<'_, HooksState>,
+    locks: State<'_, Arc<ProjectLocks>>,
     path: String,
     slug: String,
     branch: String,
 ) -> Result<Applied, ChangesError> {
     let hooks_dir = data_dir(&app)?.join("empty-hooks");
     let live = hooks.0.clone();
+    let locks = locks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
-        apply_task(&busy, &hooks_dir, &path, &slug, &branch)
+        with_project(&locks, &path, || {
+            apply_task(&busy, &hooks_dir, &path, &slug, &branch)
+        })
     })
     .await
     .map_err(|_| ChangesError::GitError)?
@@ -1648,6 +1721,138 @@ mod tests {
         std::fs::set_permissions(&p, permisos).unwrap();
         assert_eq!(desc(&t, &r, "tarea"), Ok(()));
         assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    // ---- lock por proyecto ----
+
+    fn locks() -> Arc<ProjectLocks> {
+        Arc::new(ProjectLocks::default())
+    }
+
+    #[test]
+    fn el_lock_no_se_toma_dos_veces_y_se_suelta_al_salir() {
+        let l = locks();
+        let g1 = l.try_acquire("C:\\repo").unwrap();
+        assert!(l.try_acquire("C:\\repo").is_none());
+        drop(g1);
+        assert!(l.try_acquire("C:\\repo").is_some());
+    }
+
+    #[test]
+    fn proyectos_distintos_no_se_bloquean() {
+        let l = locks();
+        let _a = l.try_acquire("C:\\a").unwrap();
+        assert!(l.try_acquire("C:\\b").is_some());
+    }
+
+    #[test]
+    fn la_clave_ignora_mayusculas() {
+        let l = locks();
+        let _a = l.try_acquire("C:\\Users\\Repo").unwrap();
+        assert!(l.try_acquire("c:\\users\\repo").is_none());
+    }
+
+    #[test]
+    fn un_lock_envenenado_se_recupera() {
+        let l = locks();
+        let l2 = Arc::clone(&l);
+        let _ = std::thread::spawn(move || {
+            let _held = l2.0.lock().unwrap();
+            panic!("pánico con el lock tomado");
+        })
+        .join();
+        assert!(l.0.is_poisoned());
+        let g = l.try_acquire("C:\\repo").unwrap();
+        assert!(l.try_acquire("C:\\repo").is_none());
+        drop(g);
+        assert!(l.try_acquire("C:\\repo").is_some());
+    }
+
+    #[test]
+    fn un_panico_en_la_accion_suelta_el_proyecto() {
+        let l = locks();
+        let t = TempDir::new();
+        let (r, _wt) = setup(&t);
+        let l2 = Arc::clone(&l);
+        let p = r.to_str().unwrap().to_string();
+        let _ = std::thread::spawn(move || {
+            let _ = with_project(&l2, &p, || -> Result<(), ChangesError> { panic!("x") });
+        })
+        .join();
+        assert_eq!(with_project(&l, r.to_str().unwrap(), || Ok(1)), Ok(1));
+    }
+
+    #[test]
+    fn segunda_accion_sobre_la_misma_raiz_es_project_busy_y_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"x\n");
+        g(&wt, &["add", "-A"]);
+        g(&wt, &["commit", "-qm", "tarea"]);
+        let antes = raiz(&r);
+        let l = locks();
+        let p = r.to_str().unwrap();
+        let hooks = t.path().join("hooks-vacios");
+        let rama = rama_actual(&r).unwrap();
+        // La primera acción sigue en curso (su guard vive dentro del cierre): las demás,
+        // de cualquier tipo, se frenan sin tocar el repo.
+        let res = with_project(&l, p, || {
+            let a = with_project(&l, p, || apply_task(&nadie, &hooks, p, "tarea", &rama));
+            let d = with_project(&l, p, || {
+                discard_worktree(&nadie, &siempre, &hooks, p, "tarea")
+            });
+            let x = with_project(&l, p, || {
+                reject_file(&nadie, &hooks, p, "tarea", "nuevo.txt")
+            });
+            assert_eq!(a.err(), Some(ChangesError::ProjectBusy));
+            assert_eq!(d, Err(ChangesError::ProjectBusy));
+            assert_eq!(x, Err(ChangesError::ProjectBusy));
+            Ok(())
+        });
+        assert_eq!(res, Ok(()));
+        assert_eq!(raiz(&r), antes);
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+        // Ya libre, la acción corre de verdad.
+        let ok = with_project(&l, p, || apply_task(&nadie, &hooks, p, "tarea", &rama));
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn el_lock_a_mano_frena_y_otra_raiz_sigue_libre() {
+        let t = TempDir::new();
+        let (r, _wt) = setup(&t);
+        let t2 = TempDir::new();
+        let (r2, _wt2) = setup(&t2);
+        let l = locks();
+        let common = projects::git_common_dir(&r).unwrap();
+        let _g = l.try_acquire(common.to_str().unwrap()).unwrap();
+        let busy = with_project(&l, r.to_str().unwrap(), || Ok(()));
+        assert_eq!(busy, Err(ChangesError::ProjectBusy));
+        assert_eq!(with_project(&l, r2.to_str().unwrap(), || Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn dos_carpetas_con_el_mismo_git_comun_comparten_lock() {
+        let t = TempDir::new();
+        let (r, _wt) = setup(&t);
+        // Segunda carpeta de trabajo con un `.git` que es un archivo `gitdir:` hacia el de `r`.
+        let otra = t.path().join("otra");
+        std::fs::create_dir_all(&otra).unwrap();
+        let gd = canonical(&r.join(".git")).unwrap();
+        let apunta = format!("gitdir: {}\n", gd.display());
+        std::fs::write(otra.join(".git"), apunta).unwrap();
+        let l = locks();
+        let (pr, po) = (r.to_str().unwrap(), otra.to_str().unwrap());
+        let res = with_project(&l, pr, || with_project(&l, po, || Ok(())));
+        assert_eq!(res, Err(ChangesError::ProjectBusy));
+    }
+
+    #[test]
+    fn proyecto_invalido_es_error_de_proyecto_no_busy() {
+        let l = locks();
+        let res = with_project(&l, "C:/no/existe/xyz", || Ok(()));
+        assert!(matches!(res, Err(ChangesError::Project { .. })));
     }
 
     // ---- aplicar ----

@@ -65,6 +65,20 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
   ...tasks,
 }));
 
+// Varios hooks escuchan `hook-event` (estado en vivo, cambios): el emisor avisa a todos.
+const ev = vi.hoisted(() => ({
+  hs: [] as ((x: { payload: unknown }) => void)[],
+  emitir(payload: unknown) {
+    for (const h of this.hs) h({ payload });
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (_n: string, h: (x: { payload: unknown }) => void) => {
+    ev.hs.push(h);
+    return Promise.resolve(() => {});
+  },
+}));
+
 const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), apply: vi.fn(), montajes: 0 }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
@@ -101,6 +115,7 @@ beforeEach(() => {
   term.onExit = undefined;
   term.montadas = 0;
   term.desmontadas = 0;
+  ev.hs.length = 0;
   api.projectRecent.mockResolvedValue([]);
   cambios.montajes = 0;
   cambios.list.mockRejectedValue({ kind: "no_worktree" });
@@ -273,6 +288,149 @@ describe("nueva tarea", () => {
     act(() => term.onExit?.(0));
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("La tarea terminó");
     expect(nueva().disabled).toBe(false);
+  });
+
+  it("una tarea nueva no desmonta la terminal de la anterior: queda oculta, no cerrada", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea();
+    act(() => term.onExit?.(0));
+    await arrancarTarea("otra cosa");
+    expect(term.montadas).toBe(2);
+    expect(term.desmontadas).toBe(0);
+    const activas = screen.getAllByTestId("terminal-activa");
+    expect(activas).toHaveLength(2);
+    expect(activas.map((t) => t.parentElement?.hidden)).toEqual([true, false]);
+  });
+
+  it("con una tarea corriendo se puede arrancar otra con otro agente; el ocupado queda deshabilitado", async () => {
+    const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+    tasks.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    expect(nueva().disabled).toBe(false);
+    fireEvent.click(nueva());
+    expect((screen.getByRole("radio", { name: /Sonnet/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: /Opus dev/ }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), {
+      target: { value: "segunda" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(tasks.taskStart).toHaveBeenLastCalledWith(P.path, "segunda", "a2", 24, 80, "canal");
+  });
+
+  it.each([
+    ["member_busy", /Ese agente ya tiene una tarea corriendo/],
+    ["too_many_tasks", /Ya hay 3 tareas corriendo/],
+  ])("si Rust dice %s: sin pestaña y el error queda en el diálogo abierto", async (kind, re) => {
+    tasks.taskStart.mockRejectedValue({ kind });
+    await conEquipo();
+    await arrancarTarea("mi prompt");
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    const dlg = screen.getByRole("dialog");
+    expect(within(dlg).getByRole("alert").textContent).toMatch(re);
+    expect((screen.getByLabelText("Qué tiene que hacer") as HTMLTextAreaElement).value).toBe(
+      "mi prompt",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("un rechazo que llega después de cambiar de proyecto no reabre el diálogo en el nuevo", async () => {
+    let rechazar!: (e: unknown) => void;
+    tasks.taskStart.mockReturnValueOnce(
+      new Promise((_ok, no) => {
+        rechazar = no;
+      }),
+    );
+    await conEquipo();
+    await waitFor(() => expect(nueva().disabled).toBe(false));
+    fireEvent.click(nueva());
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), {
+      target: { value: "mi prompt" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await pedirOtroProyecto();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
+    await screen.findByRole("button", { name: "otro" });
+    await act(async () => {
+      rechazar({ kind: "member_busy" });
+      await Promise.all(term.launches);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("otro agente tras un member_busy: el diálogo arranca la tarea y el error desaparece", async () => {
+    const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+    tasks.taskStart
+      .mockRejectedValueOnce({ kind: "member_busy" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("mi prompt");
+    fireEvent.click(screen.getByRole("radio", { name: /Opus dev/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(tasks.taskStart).toHaveBeenLastCalledWith(P.path, "mi prompt", "a2", 24, 80, "canal");
+  });
+
+  it("cambiar de proyecto con varias tareas vivas pide confirmación y las cierra todas", async () => {
+    const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    fireEvent.click(nueva());
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), {
+      target: { value: "segunda" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(term.montadas).toBe(2);
+    await pedirOtroProyecto();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
+    await screen.findByRole("button", { name: "otro" });
+    expect(term.desmontadas).toBe(2);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("cambiar de pestaña muestra otra tarea sin desmontar ninguna terminal", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea("primera");
+    act(() => term.onExit?.(0));
+    await arrancarTarea("segunda");
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    fireEvent.click(tabs[0]);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("La tarea terminó");
+    expect(screen.getAllByTestId("terminal-activa").map((t) => t.parentElement?.hidden)).toEqual([
+      false,
+      true,
+    ]);
+    expect(term.desmontadas).toBe(0);
   });
 
   async function pedirOtroProyecto() {
@@ -614,5 +772,178 @@ describe("barra de decisión en la app", () => {
     expect((await screen.findAllByText(/El merge se hizo/)).length).toBeGreaterThan(0);
     expect(nueva().disabled).toBe(false);
     expect(screen.queryByText(/Hay una acción en curso. Esperá a que termine/)).toBeNull();
+  });
+});
+
+describe("varias tareas: pestañas y barra de decisión", () => {
+  const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+  const lista = {
+    base: "b",
+    truncated: false,
+    root_branch: "main",
+    files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+  };
+  const tab = (i: number) => screen.getAllByRole("tab")[i] as HTMLButtonElement;
+  const boton = (n: string) => screen.getByRole("button", { name: n }) as HTMLButtonElement;
+  const apagado = (n: string) => boton(n).disabled;
+  const delDialogo = (n: string) =>
+    [...screen.getByRole("dialog").querySelectorAll("button")].find((b) => b.textContent === n)!;
+  const punto = (i: number) => tab(i).querySelector(".dot")?.className.replace("dot ", "");
+
+  /** Dos tareas (uno y dos) con el mismo agente; la primera ya terminó. Queda elegida la segunda. */
+  async function dosTareas(terminarSegunda: boolean) {
+    tasks.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno", task_id: "t1" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    cambios.list.mockResolvedValue(lista);
+    cambios.file.mockResolvedValue({
+      base: { kind: "missing" },
+      current: { kind: "text", text: "" },
+    });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    act(() => term.onExit?.(0));
+    await arrancarTarea("segunda");
+    if (terminarSegunda) act(() => term.onExit?.(0));
+  }
+  const aplicarEnLaElegida = async () => {
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    await act(async () => {
+      fireEvent.click(delDialogo("Aplicar"));
+    });
+  };
+
+  it("la pestaña muestra el estado en vivo de SU tarea (permiso) y la otra no", async () => {
+    await dosTareas(false);
+    expect(punto(0)).toBe("terminada");
+    await act(async () => {
+      ev.emitir({ task_id: "t2", kind: "permission", tool: "Bash", file: null });
+    });
+    await waitFor(() => expect(punto(1)).toBe("permiso"));
+    expect(punto(0)).toBe("terminada");
+  });
+
+  it("el estado en vivo no se mezcla entre pestañas vivas", async () => {
+    tasks.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno", task_id: "t1" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    await arrancarTarea("segunda");
+    await act(async () => {
+      ev.emitir({ task_id: "t1", kind: "permission", tool: "Bash", file: null });
+    });
+    await waitFor(() => expect(punto(0)).toBe("permiso"));
+    expect(punto(1)).toBe("esperando");
+  });
+
+  it("con una acción en curso no se cambia de pestaña, y después sí", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    let terminar!: (v: { cleaned: boolean }) => void;
+    cambios.apply.mockReturnValue(new Promise((ok) => (terminar = ok)));
+    await aplicarEnLaElegida();
+    await waitFor(() => expect(cambios.apply).toHaveBeenCalled());
+    expect(tab(1).disabled).toBe(true);
+    fireEvent.click(tab(1));
+    expect(tab(0).getAttribute("aria-selected")).toBe("true");
+    await act(async () => terminar({ cleaned: true }));
+    await waitFor(() => expect(tab(1).disabled).toBe(false));
+    fireEvent.click(tab(1));
+    expect(tab(1).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("raíz dudosa en A sobrevive al cambio de pestaña; Actualizar en B no la libera, en A sí", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockRejectedValue({ kind: "root_dirty_after_error" });
+    await aplicarEnLaElegida();
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(true));
+    await waitFor(() => expect(tab(1).disabled).toBe(false));
+    fireEvent.click(tab(1));
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    fireEvent.click(boton("Actualizar")); // Actualizar en B
+    fireEvent.click(tab(0));
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(apagado("Rechazar archivo")).toBe(true);
+    expect(apagado("Descartar worktree")).toBe(false);
+    await waitFor(() => expect(boton("Actualizar").disabled).toBe(false));
+    fireEvent.click(boton("Actualizar")); // Actualizar en A
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+  });
+
+  it("una tarea ya aplicada sigue bloqueada al volver a su pestaña", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockResolvedValue({ cleaned: true });
+    await aplicarEnLaElegida();
+    await screen.findByText("Tarea aplicada");
+    fireEvent.click(tab(1));
+    await waitFor(() => expect(apagado("Descartar worktree")).toBe(false));
+    fireEvent.click(tab(0));
+    for (const n of ["Descartar worktree", "Aplicar a la rama actual", "Rechazar archivo"]) {
+      expect(apagado(n), n).toBe(true);
+    }
+  });
+
+  it("merge hecho sin limpiar: al volver a la pestaña solo queda Descartar", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockResolvedValue({ cleaned: false });
+    await aplicarEnLaElegida();
+    await screen.findAllByText(/El merge se hizo/);
+    await waitFor(() => expect(tab(1).disabled).toBe(false));
+    fireEvent.click(tab(1));
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    fireEvent.click(tab(0));
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(apagado("Descartar worktree")).toBe(false);
+  });
+
+  const cruz = () => screen.queryAllByRole("button", { name: /Cerrar la pestaña/ });
+
+  it("el ✕ solo sale en tareas no vivas y cierra la pestaña y su terminal", async () => {
+    await dosTareas(false);
+    expect(cruz()).toHaveLength(1); // solo la primera (terminada); la segunda corre
+    expect(tab(0).parentElement?.querySelector(".tab-x")).toBeTruthy();
+    expect(tab(1).parentElement?.querySelector(".tab-x")).toBeNull();
+    fireEvent.click(cruz()[0]);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(tab(0).getAttribute("aria-selected")).toBe("true"); // sigue la que corre
+    expect(term.desmontadas).toBe(1);
+    expect(cruz()).toHaveLength(0);
+  });
+
+  it("cerrar la seleccionada elige la vecina; cerrar la última deja 'Sin tarea'", async () => {
+    await dosTareas(true);
+    expect(tab(1).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(cruz()[1]); // cierra la seleccionada (la segunda)
+    expect(tab(0).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(cruz()[0]);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+    expect(term.desmontadas).toBe(2);
+  });
+
+  it("un arranque rechazado vuelve a la pestaña elegida antes, no a la vecina", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    tasks.taskStart.mockRejectedValueOnce({ kind: "member_busy" });
+    await arrancarTarea("tercera");
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(tab(0).getAttribute("aria-selected")).toBe("true");
+    expect(tab(1).getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("con una acción en curso el ✕ no cierra nada", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockReturnValue(new Promise(() => {}));
+    await aplicarEnLaElegida();
+    await waitFor(() => expect(cambios.apply).toHaveBeenCalled());
+    for (const x of cruz()) expect((x as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(cruz()[1]);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
 });

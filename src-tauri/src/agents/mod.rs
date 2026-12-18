@@ -4,7 +4,7 @@
 pub mod command;
 mod exclude;
 
-use crate::hooks::{Hooks, HooksState, server::Token, settings};
+use crate::hooks::{Hooks, HooksState, ReserveError, server::Token, settings};
 use crate::projects::{self, ProjectError, team};
 use crate::pty::{Launch, OpenError, PtyEvent, PtyManager, claude_env};
 use command::CommandError;
@@ -90,6 +90,10 @@ pub enum TaskError {
     Exclude,
     /// Ya hay el máximo de terminales abiertas.
     TooManyTerminals,
+    /// Ese agente ya está en una tarea viva.
+    MemberBusy,
+    /// Ya hay el máximo de tareas vivas a la vez en la app.
+    TooManyTasks,
     /// La terminal no se pudo abrir por otro motivo (tamaño, spawn).
     Pty,
     /// El servidor de hooks no está disponible o no se pudo escribir el archivo
@@ -224,9 +228,24 @@ where
     let prompt = command::validate_prompt(req.prompt)?;
     let claude = command::find_claude_exe(path_env)?;
 
-    // Token y archivo de settings: desde acá, cualquier salida los deshace (Drop).
+    // Reserva el agente y el cupo ANTES de tocar nada (settings, slug, exclude,
+    // proceso). Chequeo y alta son atómicos dentro del registro. El lock del registro
+    // se suelta al volver; después se toma el de `SlugRegistry`, nunca los dos juntos
+    // (sin orden entre ellos, no hay deadlock). Desde acá la entrada la libera
+    // `TaskCleanup` (o `release_task` si falla el token, antes de que exista).
     let task_id = next_task_id();
-    let token = hooks.begin_task(&task_id).map_err(|_| TaskError::Hooks)?;
+    hooks
+        .reserve_task(&task_id, &root, &dev.id)
+        .map_err(|e| match e {
+            ReserveError::MemberBusy => TaskError::MemberBusy,
+            ReserveError::TooManyTasks => TaskError::TooManyTasks,
+        })?;
+
+    // Token y archivo de settings: desde acá, cualquier salida los deshace (Drop).
+    let token = hooks.begin_task(&task_id).map_err(|_| {
+        hooks.release_task(&task_id);
+        TaskError::Hooks
+    })?;
     let file = settings::settings_path(data_dir, hooks.nonce(), &task_id);
     let cleanup = TaskCleanup {
         hooks: hooks.clone(),

@@ -431,7 +431,7 @@ fn los_json_tienen_exactamente_estos_campos() {
     };
     assert_eq!(keys(&ok), ["pty_id", "slug", "task_id"]);
 
-    let casos: [(TaskError, &str, Vec<&str>); 8] = [
+    let casos: [(TaskError, &str, Vec<&str>); 10] = [
         (
             TaskError::Project {
                 error: ProjectError::NoRepo,
@@ -451,6 +451,8 @@ fn los_json_tienen_exactamente_estos_campos() {
         (TaskError::ClaudeMissing, "claude_missing", vec!["kind"]),
         (TaskError::Exclude, "exclude", vec!["kind"]),
         (TaskError::Pty, "pty", vec!["kind"]),
+        (TaskError::MemberBusy, "member_busy", vec!["kind"]),
+        (TaskError::TooManyTasks, "too_many_tasks", vec!["kind"]),
         (TaskError::Hooks, "hooks", vec!["kind"]),
     ];
     for (e, kind, campos) in casos {
@@ -766,6 +768,8 @@ fn los_ids_de_tarea_son_unicos() {
     let a = start_with(&m, &hooks, &reg, &t, &r, "Misma", "a1")
         .0
         .unwrap();
+    // El mismo agente no puede tener dos tareas vivas: se espera a que termine.
+    assert!(esperar(|| hooks.live_count() == 0));
     let b = start_with(&m, &hooks, &reg, &t, &r, "Misma", "a1")
         .0
         .unwrap();
@@ -791,4 +795,177 @@ fn slug_registry_has_ve_lo_que_guarda_task_start() {
     std::fs::create_dir_all(&r2).unwrap();
     assert!(!reg.has(&r2, &a.slug));
     echoed(&m, &a.pty_id, &rx_a);
+}
+
+/// Nada visible de una tarea que se rechazó antes de empezar.
+fn sin_efectos(t: &TempDir, r: &Path, reg: &SlugRegistry, hooks: &Hooks) {
+    assert_eq!(hooks.token_count(), 0);
+    assert!(!hooks_dir(t).exists(), "sin settings");
+    assert!(
+        !exclude_text(r).contains(".claude/worktrees/"),
+        "sin exclude"
+    );
+    assert!(!reg.has(r, "x"), "sin slug reservado");
+}
+
+#[test]
+fn agente_ocupado_se_rechaza_sin_efectos() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let reg = SlugRegistry::default();
+    let root = PathBuf::from(projects::validate(r.to_str().unwrap()).unwrap().path);
+    hooks.reserve_task("t-previa", &root, "a1").unwrap();
+    let (res, _rx) = start_with(&m, &hooks, &reg, &t, &r, "x", "a1");
+    assert_eq!(res.unwrap_err(), TaskError::MemberBusy);
+    sin_efectos(&t, &r, &reg, &hooks);
+    assert_eq!(hooks.live_count(), 1, "solo queda la previa");
+    // Libre la previa, el mismo agente arranca.
+    hooks.release_task("t-previa");
+    let (res, rx) = start_with(&m, &hooks, &reg, &t, &r, "x", "a1");
+    echoed(&m, &res.unwrap().pty_id, &rx);
+}
+
+#[test]
+fn con_el_tope_de_tareas_vivas_se_rechaza_sin_efectos() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let reg = SlugRegistry::default();
+    let root = PathBuf::from(projects::validate(r.to_str().unwrap()).unwrap().path);
+    for i in 0..crate::hooks::MAX_LIVE_TASKS {
+        hooks
+            .reserve_task(&format!("t-p{i}"), &root, &format!("z{i}"))
+            .unwrap();
+    }
+    let (res, _rx) = start_with(&m, &hooks, &reg, &t, &r, "x", "a1");
+    assert_eq!(res.unwrap_err(), TaskError::TooManyTasks);
+    sin_efectos(&t, &r, &reg, &hooks);
+    assert_eq!(hooks.live_count(), crate::hooks::MAX_LIVE_TASKS);
+    // Al liberarse un cupo, entra.
+    hooks.release_task("t-p0");
+    let (res, rx) = start_with(&m, &hooks, &reg, &t, &r, "x", "a1");
+    echoed(&m, &res.unwrap().pty_id, &rx);
+}
+
+#[test]
+fn al_terminar_la_tarea_se_libera_el_agente_y_el_cupo() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let root = PathBuf::from(projects::validate(r.to_str().unwrap()).unwrap().path);
+    let (res, rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "x", "a1");
+    let ok = res.unwrap();
+    echoed(&m, &ok.pty_id, &rx);
+    assert!(esperar(|| hooks.live_count() == 0));
+    assert!(!hooks.member_busy(&root, "a1"));
+}
+
+#[test]
+fn si_el_arranque_falla_despues_de_reservar_se_libera() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::with_max(0);
+    let hooks = new_hooks();
+    let (res, _rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "x", "a1");
+    assert_eq!(res.unwrap_err(), TaskError::TooManyTerminals);
+    assert_eq!(hooks.live_count(), 0);
+    // Sin claude: falla antes de reservar.
+    let vacio = t.path().join("vacio");
+    std::fs::create_dir_all(&vacio).unwrap();
+    let e = start_task(
+        &m,
+        &hooks,
+        &t.path().join("datos"),
+        Some(&path_env(&vacio)),
+        &SlugRegistry::default(),
+        &req(r.to_str().unwrap(), "x", "a1"),
+        |_| true,
+    )
+    .unwrap_err();
+    assert_eq!(e, TaskError::ClaudeMissing);
+    assert_eq!(hooks.live_count(), 0);
+}
+
+#[test]
+fn dos_reservas_a_la_vez_del_mismo_agente_solo_pasa_una() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    // El hijo falso termina enseguida y libera el cupo: se prueba con la reserva
+    // directa, que es el chequeo atómico que usa `start_task`.
+    let hooks = new_hooks();
+    let root = PathBuf::from(projects::validate(r.to_str().unwrap()).unwrap().path);
+    let barrera = Arc::new(std::sync::Barrier::new(2));
+    let hilos: Vec<_> = (0..2)
+        .map(|i| {
+            let (h, b, root) = (hooks.clone(), barrera.clone(), root.clone());
+            std::thread::spawn(move || {
+                b.wait();
+                h.reserve_task(&format!("t-{i}"), &root, "a1")
+            })
+        })
+        .collect();
+    let res: Vec<_> = hilos.into_iter().map(|j| j.join().unwrap()).collect();
+    assert_eq!(res.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(res.contains(&Err(ReserveError::MemberBusy)));
+}
+
+#[test]
+fn si_el_servidor_de_hooks_esta_apagado_se_libera_la_reserva() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    hooks.shutdown();
+    let (res, _rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "x", "a1");
+    assert_eq!(res.unwrap_err(), TaskError::Hooks);
+    assert_eq!(hooks.live_count(), 0, "la reserva se soltó");
+}
+
+#[test]
+fn agentes_distintos_arrancan_en_paralelo() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let key = projects::validate(r.to_str().unwrap()).unwrap().path;
+    let member = |id: &str, color: &str| {
+        serde_json::json!({"id":id,"name":id,"model":"opus","kind":"desarrolla",
+            "role":"","color":color})
+    };
+    let teams = serde_json::json!({"version":1,"teams":[{"path":key,"next_id":4,
+        "members":[member("a1","#FF8A3D"),member("a2","#5B7CFF"),member("a3","#F5C84B")]}]});
+    let datos = t.path().join("datos");
+    std::fs::create_dir_all(&datos).unwrap();
+    std::fs::write(datos.join("teams.json"), teams.to_string()).unwrap();
+    let m = Arc::new(PtyManager::default());
+    let hooks = new_hooks();
+    let reg = Arc::new(SlugRegistry::default());
+    let env = path_env(&fake_claude_dir(&t));
+    let barrera = Arc::new(std::sync::Barrier::new(3));
+    let hilos: Vec<_> = ["a1", "a2", "a3"]
+        .into_iter()
+        .map(|dev| {
+            let (m, hooks, reg, b) = (m.clone(), hooks.clone(), reg.clone(), barrera.clone());
+            let (datos, env, path) = (datos.clone(), env.clone(), r.to_str().unwrap().to_string());
+            std::thread::spawn(move || {
+                b.wait();
+                start_task(
+                    &m,
+                    &hooks,
+                    &datos,
+                    Some(&env),
+                    &reg,
+                    &req(&path, "x", dev),
+                    |_| true,
+                )
+            })
+        })
+        .collect();
+    for h in hilos {
+        assert!(h.join().unwrap().is_ok());
+    }
+    m.close_all_on_exit();
+    assert!(esperar(|| hooks.live_count() == 0));
 }

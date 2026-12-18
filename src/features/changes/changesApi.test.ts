@@ -168,6 +168,7 @@ describe("changesErrorMessage de las acciones", () => {
     "branch",
     "branch_changed",
     "busy",
+    "project_busy",
     "no_worktree",
     "git_error",
     "git_missing",
@@ -186,6 +187,7 @@ describe("changesErrorMessage de las acciones", () => {
   it("textos clave por kind", () => {
     const m = (kind: string) => changesErrorMessage({ kind }, "aplicar");
     expect(m("busy")).toMatch(/sigue corriendo/);
+    expect(m("project_busy")).toMatch(/otra acción/);
     expect(m("branch_changed")).toBe(
       "La rama de la raíz cambió desde que abriste la lista. Revisala y volvé a confirmar.",
     );

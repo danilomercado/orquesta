@@ -105,7 +105,10 @@ export function usePty(
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    fit.fit();
+    // Oculta (display: none) el contenedor mide 0: ajustar ahí achicaría xterm a 1 fila y
+    // reacomodaría su contenido, y Rust recibiría un tamaño inútil. Se espera a que se vea.
+    const oculta = () => el.clientWidth === 0 || el.clientHeight === 0;
+    if (!oculta()) fit.fit();
 
     let activo = true;
     let terminado = false;
@@ -171,7 +174,7 @@ export function usePty(
     el.addEventListener("paste", alPegar, true);
 
     const ajustar = () => {
-      if (!activo) return;
+      if (!activo || oculta()) return;
       fit.fit();
       const rows = acotar(term.rows, MAX_ROWS);
       const cols = acotar(term.cols, MAX_COLS);
@@ -191,6 +194,7 @@ export function usePty(
         ajustar();
       });
     });
+    // Al volverse visible el contenedor cambia de 0 a su tamaño: el observer llama a `ajustar`.
     observer.observe(el);
     // Las fuentes web cargan después del primer fit: sin esto las columnas quedan medidas
     // con la fuente de respaldo y el contenedor no cambia de tamaño, así que nadie reajusta.

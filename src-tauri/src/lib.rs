@@ -32,6 +32,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(pty::PtyManager::default()))
         .manage(std::sync::Arc::new(agents::SlugRegistry::default()))
+        .manage(std::sync::Arc::new(git::actions::ProjectLocks::default()))
         .manage(projects::RecentLock::default())
         .manage(projects::TeamLock::default())
         .manage(projects::pick::PickBusy::default())

@@ -12,6 +12,11 @@ describe("taskErrorMessage", () => {
     expect(taskErrorMessage({ kind: "member" })).toContain("ya no está en el equipo");
   });
 
+  it("agente ocupado y demasiadas tareas tienen mensaje propio", () => {
+    expect(taskErrorMessage({ kind: "member_busy" })).toMatch(/ya tiene una tarea corriendo/);
+    expect(taskErrorMessage({ kind: "too_many_tasks" })).toMatch(/3 tareas/);
+  });
+
   it("project reutiliza los mensajes de proyecto", () => {
     expect(taskErrorMessage({ kind: "project", error: { kind: "git_missing" } })).toBe(
       "No se encontró git en este equipo.",

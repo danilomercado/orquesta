@@ -149,6 +149,13 @@ describe("DecisionBar", () => {
     expect(h.invoke).toHaveBeenLastCalledWith("changes_discard", { path: "C:/p", slug: "tarea" });
   });
 
+  it("al volver con el merge hecho y sin limpiar, una nota fija explica por qué solo queda Descartar", () => {
+    const p = props({ inicial: { sinLimpiar: true } as Props["inicial"] });
+    render(<DecisionBar {...p} />);
+    expect(screen.getByText(/El merge se hizo; falta limpiar/)).toBeTruthy();
+    expect(apagado("Descartar worktree")).toBe(false);
+  });
+
   it("descartar: llama al comando y cierra la barra", async () => {
     h.invoke.mockResolvedValueOnce(null);
     montar();
@@ -419,6 +426,54 @@ describe("DecisionBar: bloqueo de raíz dudosa y Actualizar a mitad de la acció
     // Un Actualizar posterior sí lo levanta.
     rerender(<DecisionBar {...p} refrescoManual={5} />);
     expect(apagado("Aplicar a la rama actual")).toBe(false);
+  });
+});
+
+describe("DecisionBar: lo que se recuerda por tarea", () => {
+  it("con la tarea ya decidida los tres botones están apagados al montarse", () => {
+    render(<DecisionBar {...props({ decision: "aplicada" })} />);
+    for (const n of TODOS) expect(apagado(n), n).toBe(true);
+  });
+
+  it("arranca con sin_limpiar: solo queda Descartar", () => {
+    render(<DecisionBar {...props({ inicial: { sinLimpiar: true, raizEn: null } })} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(apagado("Rechazar archivo")).toBe(true);
+    expect(apagado("Descartar worktree")).toBe(false);
+  });
+
+  it("arranca con la raíz dudosa mientras el contador no avance, y lo explica", () => {
+    const p = props({ inicial: { sinLimpiar: false, raizEn: 2 }, refrescoManual: 2 });
+    const { rerender } = render(<DecisionBar {...p} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(screen.getByText(/puede haber quedado a medias/)).toBeTruthy();
+    rerender(<DecisionBar {...p} refrescoManual={3} />);
+    expect(apagado("Aplicar a la rama actual")).toBe(false);
+  });
+
+  it("avisa con onRecordar la raíz dudosa y el merge sin limpiar", async () => {
+    const onRecordar = vi.fn();
+    h.invoke.mockRejectedValueOnce({ kind: "root_dirty_after_error" });
+    render(<DecisionBar {...props({ onRecordar, refrescoManual: 5 })} />);
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    confirmar("Aplicar");
+    await waitFor(() => expect(onRecordar).toHaveBeenCalledWith({ raizEn: 5 }));
+    cleanup();
+    h.invoke.mockResolvedValueOnce({ cleaned: false });
+    render(<DecisionBar {...props({ onRecordar })} />);
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    confirmar("Aplicar");
+    await waitFor(() => expect(onRecordar).toHaveBeenCalledWith({ sinLimpiar: true }));
+  });
+
+  it("un error común no se recuerda", async () => {
+    const onRecordar = vi.fn();
+    h.invoke.mockRejectedValueOnce({ kind: "conflict" });
+    render(<DecisionBar {...props({ onRecordar })} />);
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    confirmar("Aplicar");
+    await waitFor(() => expect(aviso().className).toMatch(/error/));
+    expect(onRecordar).not.toHaveBeenCalled();
   });
 });
 

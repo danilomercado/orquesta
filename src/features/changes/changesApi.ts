@@ -187,6 +187,8 @@ export function changesErrorMessage(e: unknown, accion: Accion = "listar"): stri
       return "La rama de la raíz cambió desde que abriste la lista. Revisala y volvé a confirmar.";
     case "busy":
       return "La tarea sigue corriendo. Esperá a que termine.";
+    case "project_busy":
+      return "Hay otra acción sobre este proyecto en curso. Esperá a que termine y reintentá.";
     case "branch":
       return "La rama del worktree no es la de esta tarea, o la raíz del proyecto está parada en ella. No se tocó nada.";
     case "detached":
