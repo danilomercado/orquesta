@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Decision } from "../changes/DecisionBar";
 
 /** Tope de tareas vivas a la vez en la app. Lo aplica Rust; acá solo se muestra. */
@@ -65,6 +65,25 @@ export function useTasks() {
     [],
   );
 
+  // Quita una tarea de la lista y dice si estaba. Si era la seleccionada pasa a la vecina (la
+  // siguiente, si no la anterior) o a ninguna; cerrar otra no cambia la selección. Lee la lista
+  // por una ref porque `Terminal` llama a `launch` una sola vez, con el `cerrar` del render en
+  // que nació la tarea: con la lista de ese momento no encontraría las que llegaron después.
+  const ultimas = useRef<Task[]>(tasks);
+  useEffect(() => {
+    ultimas.current = tasks;
+  });
+  const cerrar = useCallback((key: number): boolean => {
+    const ts = ultimas.current;
+    const i = ts.findIndex((t) => t.key === key);
+    if (i < 0) return false;
+    const resto = ts.filter((t) => t.key !== key);
+    ultimas.current = resto;
+    setTasks((actuales) => actuales.filter((t) => t.key !== key));
+    setSeleccionada((sel) => (sel === key ? ((resto[i] ?? resto[i - 1])?.key ?? null) : sel));
+    return true;
+  }, []);
+
   const cerrarTodas = useCallback(() => {
     setTasks([]);
     setSeleccionada(null);
@@ -85,6 +104,7 @@ export function useTasks() {
     seleccionar: setSeleccionada,
     arrancar,
     cambiar,
+    cerrar,
     cerrarTodas,
     algunaViva,
     cantidadVivas,

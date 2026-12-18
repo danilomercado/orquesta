@@ -916,3 +916,34 @@ button.crumb {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.tab-wrap {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+.tab.cerrable {
+  padding-right: 30px;
+}
+.tab-x {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+}
+.tab-x:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text);
+}
+.tab-x:disabled {
+  opacity: 0.4;
+}

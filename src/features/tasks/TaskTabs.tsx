@@ -31,6 +31,7 @@ export function TaskTabs({
   estados = {},
   disabled = false,
   onElegir,
+  onCerrar,
 }: {
   tasks: Task[];
   seleccionada: number | null;
@@ -39,6 +40,8 @@ export function TaskTabs({
   /** Una acción está corriendo: no se puede cambiar de pestaña. */
   disabled?: boolean;
   onElegir: (key: number) => void;
+  /** Cierra la pestaña (quita la tarea de la lista). El ✕ solo sale en las tareas no vivas. */
+  onCerrar?: (key: number) => void;
 }) {
   if (tasks.length === 0) return null;
   return (
@@ -49,22 +52,35 @@ export function TaskTabs({
         // El color llega de datos guardados: solo se pinta si tiene la forma esperada.
         const estilo = (HEX.test(t.color) ? { "--c": t.color } : undefined) as
           CSSProperties | undefined;
+        const cerrable = onCerrar !== undefined && t.estado !== "corriendo";
         return (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={activa}
-            className={activa ? "tab on" : "tab"}
-            style={estilo}
-            title={t.prompt}
-            disabled={disabled}
-            onClick={() => onElegir(t.key)}
-          >
-            <span className={`dot ${tipo}`} />
-            <span className="tab-txt">{t.prompt}</span>
-            <span className="sr-only">{`, ${TEXTO[tipo]}`}</span>
-          </button>
+          <div className="tab-wrap" key={t.key}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activa}
+              className={`${activa ? "tab on" : "tab"}${cerrable ? " cerrable" : ""}`}
+              style={estilo}
+              title={t.prompt}
+              disabled={disabled}
+              onClick={() => onElegir(t.key)}
+            >
+              <span className={`dot ${tipo}`} />
+              <span className="tab-txt">{t.prompt}</span>
+              <span className="sr-only">{`, ${TEXTO[tipo]}`}</span>
+            </button>
+            {cerrable && (
+              <button
+                type="button"
+                className="tab-x"
+                aria-label={`Cerrar la pestaña: ${t.prompt}`}
+                disabled={disabled}
+                onClick={() => onCerrar(t.key)}
+              >
+                ✕
+              </button>
+            )}
+          </div>
         );
       })}
     </div>

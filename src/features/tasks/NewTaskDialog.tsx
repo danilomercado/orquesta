@@ -21,12 +21,22 @@ interface Props {
   ocupados?: ReadonlySet<string>;
   /** Lo que se había escrito en una tarea que no pudo arrancar. */
   inicial?: { prompt: string; devId: string };
+  /** Por qué falló el arranque anterior (agente ocupado o demasiadas tareas). */
+  error?: string;
   onArrancar: (prompt: string, devId: string) => void;
   onCancelar: () => void;
 }
 
 /** Diálogo "Nueva tarea": prompt, quién desarrolla y vista previa del worktree. */
-export function NewTaskDialog({ path, devs, ocupados, inicial, onArrancar, onCancelar }: Props) {
+export function NewTaskDialog({
+  path,
+  devs,
+  ocupados,
+  inicial,
+  error,
+  onArrancar,
+  onCancelar,
+}: Props) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -121,6 +131,11 @@ export function NewTaskDialog({ path, devs, ocupados, inicial, onArrancar, onCan
           {largoOk && vista?.texto === prompt && vista.error !== undefined && (
             <p className="note" role="alert">
               {vista.error}
+            </p>
+          )}
+          {error !== undefined && (
+            <p className="note" role="alert">
+              {error}
             </p>
           )}
           <fieldset className="field">

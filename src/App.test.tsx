@@ -329,12 +329,42 @@ describe("nueva tarea", () => {
     expect(tasks.taskStart).toHaveBeenLastCalledWith(P.path, "segunda", "a2", 24, 80, "canal");
   });
 
-  it("si Rust dice member_busy se muestra el mensaje fijo", async () => {
-    tasks.taskStart.mockRejectedValue({ kind: "member_busy" });
+  it.each([
+    ["member_busy", /Ese agente ya tiene una tarea corriendo/],
+    ["too_many_tasks", /Ya hay 3 tareas corriendo/],
+  ])("si Rust dice %s: sin pestaña y el error queda en el diálogo abierto", async (kind, re) => {
+    tasks.taskStart.mockRejectedValue({ kind });
     await conEquipo();
-    await arrancarTarea();
-    expect(screen.getByText(/Probá de nuevo/)).toBeTruthy();
-    expect(nueva().disabled).toBe(false);
+    await arrancarTarea("mi prompt");
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    const dlg = screen.getByRole("dialog");
+    expect(within(dlg).getByRole("alert").textContent).toMatch(re);
+    expect((screen.getByLabelText("Qué tiene que hacer") as HTMLTextAreaElement).value).toBe(
+      "mi prompt",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("otro agente tras un member_busy: el diálogo arranca la tarea y el error desaparece", async () => {
+    const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+    tasks.taskStart
+      .mockRejectedValueOnce({ kind: "member_busy" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("mi prompt");
+    fireEvent.click(screen.getByRole("radio", { name: /Opus dev/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(tasks.taskStart).toHaveBeenLastCalledWith(P.path, "mi prompt", "a2", 24, 80, "canal");
   });
 
   it("cambiar de proyecto con varias tareas vivas pide confirmación y las cierra todas", async () => {
@@ -843,5 +873,41 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     fireEvent.click(tab(0));
     expect(apagado("Aplicar a la rama actual")).toBe(true);
     expect(apagado("Descartar worktree")).toBe(false);
+  });
+
+  const cruz = () => screen.queryAllByRole("button", { name: /Cerrar la pestaña/ });
+
+  it("el ✕ solo sale en tareas no vivas y cierra la pestaña y su terminal", async () => {
+    await dosTareas(false);
+    expect(cruz()).toHaveLength(1); // solo la primera (terminada); la segunda corre
+    expect(tab(0).parentElement?.querySelector(".tab-x")).toBeTruthy();
+    expect(tab(1).parentElement?.querySelector(".tab-x")).toBeNull();
+    fireEvent.click(cruz()[0]);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(tab(0).getAttribute("aria-selected")).toBe("true"); // sigue la que corre
+    expect(term.desmontadas).toBe(1);
+    expect(cruz()).toHaveLength(0);
+  });
+
+  it("cerrar la seleccionada elige la vecina; cerrar la última deja 'Sin tarea'", async () => {
+    await dosTareas(true);
+    expect(tab(1).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(cruz()[1]); // cierra la seleccionada (la segunda)
+    expect(tab(0).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(cruz()[0]);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
+    expect(term.desmontadas).toBe(2);
+  });
+
+  it("con una acción en curso el ✕ no cierra nada", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockReturnValue(new Promise(() => {}));
+    await aplicarEnLaElegida();
+    await waitFor(() => expect(cambios.apply).toHaveBeenCalled());
+    for (const x of cruz()) expect((x as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(cruz()[1]);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
 });

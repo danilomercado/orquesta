@@ -228,6 +228,36 @@ describe("useAgentEvents", () => {
     expect(result.current.estado?.tipo).toBe("terminada");
   });
 
+  it("olvida el estado de las tareas que salen de la lista", async () => {
+    type P = { tareas: { taskId: string | null; terminada: boolean }[] };
+    const { result, rerender } = renderHook(({ tareas }: P) => useAgentEvents(tareas), {
+      initialProps: { tareas: [{ taskId: "t1", terminada: false }] } as P,
+    });
+    await avanzar(0);
+    emitir(e("post_tool", "Edit"));
+    await avanzar(100);
+    expect(result.current.estadoDe("t1")?.tipo).toBe("trabajando");
+    rerender({ tareas: [] }); // la pestaña se cerró
+    rerender({ tareas: [{ taskId: "t1", terminada: false }] }); // mismo id otra vez
+    expect(result.current.estadoDe("t1")).toEqual(ESPERANDO);
+  });
+
+  it("al olvidar una tarea no se pierde el estado de las que quedan", async () => {
+    type P = { tareas: { taskId: string | null; terminada: boolean }[] };
+    const dos = [
+      { taskId: "t1", terminada: false },
+      { taskId: "t2", terminada: false },
+    ];
+    const { result, rerender } = renderHook(({ tareas }: P) => useAgentEvents(tareas), {
+      initialProps: { tareas: dos } as P,
+    });
+    await avanzar(0);
+    emitir({ ...e("post_tool", "Edit"), task_id: "t2" });
+    await avanzar(100);
+    rerender({ tareas: [dos[1]] });
+    expect(result.current.estadoDe("t2")?.tipo).toBe("trabajando");
+  });
+
   it("unlisten al desmontar", async () => {
     const { unmount } = renderHook(() => useUsar("t1"));
     await avanzar(0);

@@ -44,6 +44,26 @@ describe("TaskTabs", () => {
     expect(onElegir).not.toHaveBeenCalled();
   });
 
+  it("el ✕ solo sale en las no vivas, con onCerrar, y se apaga con disabled", () => {
+    const onCerrar = vi.fn();
+    const ts = [T(1), T(2, { estado: "terminada" }), T(3, { estado: "error" })];
+    const { rerender } = render(
+      <TaskTabs tasks={ts} seleccionada={1} onElegir={() => {}} onCerrar={onCerrar} />,
+    );
+    const cruces = screen.getAllByRole("button", { name: /Cerrar la pestaña/ });
+    expect(cruces).toHaveLength(2);
+    fireEvent.click(cruces[0]);
+    expect(onCerrar).toHaveBeenCalledWith(2);
+    rerender(<TaskTabs tasks={ts} seleccionada={1} onElegir={() => {}} />);
+    expect(screen.queryAllByRole("button", { name: /Cerrar la pestaña/ })).toHaveLength(0);
+    rerender(
+      <TaskTabs tasks={ts} seleccionada={1} disabled onElegir={() => {}} onCerrar={onCerrar} />,
+    );
+    for (const x of screen.getAllByRole("button", { name: /Cerrar la pestaña/ })) {
+      expect((x as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
   it("el punto sale del estado en vivo o, si no hay, del de la tarea", () => {
     render(
       <TaskTabs

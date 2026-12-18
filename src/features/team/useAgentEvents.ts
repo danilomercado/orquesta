@@ -158,6 +158,14 @@ export function useAgentEvents(tareas: readonly TareaEscuchada[]): {
   });
   const hayVivas = ids.length > 0;
 
+  // Se olvida el estado de las tareas que ya no están en la lista (cerradas a mano o todas
+  // por cambio de proyecto): si no, `guardado` crecería sin límite. Es el patrón de React
+  // para ajustar estado al cambiar lo que llega por props: se corrige durante el render.
+  const quedan = new Set(tareas.flatMap((t) => (t.taskId ? [t.taskId] : [])));
+  if (Object.keys(guardado).some((id) => !quedan.has(id))) {
+    setGuardado(Object.fromEntries(Object.entries(guardado).filter(([id]) => quedan.has(id))));
+  }
+
   // Aplica ya el lote pendiente (lo usa `alEscribir`).
   const vaciarYa = useRef<(() => void) | null>(null);
 

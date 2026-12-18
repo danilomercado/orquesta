@@ -74,6 +74,7 @@ function App() {
     seleccionar,
     arrancar,
     cambiar,
+    cerrar,
     cerrarTodas,
     algunaViva,
     cantidadVivas,
@@ -93,6 +94,10 @@ function App() {
     setAccion(v);
     if (!v) setBloqueado(false);
   }, []);
+  // Rust rechazó el arranque por agente ocupado o tope de tareas: se muestra en "Nueva tarea".
+  const [rechazo, setRechazo] = useState<{ prompt: string; devId: string; texto: string } | null>(
+    null,
+  );
   const actual = useRef({ project, viva: false });
   useEffect(() => {
     actual.current = { project, viva: algunaViva };
@@ -112,7 +117,10 @@ function App() {
         permiso.current = false;
       }
       // Otro proyecto = otra sesión: todas las tareas (y sus terminales, por la `key`) se cierran.
-      if (otro) cerrarTodas();
+      if (otro) {
+        cerrarTodas();
+        setRechazo(null);
+      }
       setProject(p);
       projectRecent().then(setRecientes, () => {});
     },
@@ -170,7 +178,13 @@ function App() {
         cambiar(key, { slug: r.slug, taskId: r.task_id });
         return r.pty_id;
       } catch (e) {
-        cambiar(key, { estado: "error" });
+        const kind = (e as { kind?: unknown } | null)?.kind;
+        if (kind === "member_busy" || kind === "too_many_tasks") {
+          // Nunca llegó a arrancar: no queda pestaña, y el error se ve en "Nueva tarea".
+          if (cerrar(key)) setRechazo({ prompt, devId, texto: taskErrorMessage(e) });
+        } else {
+          cambiar(key, { estado: "error" });
+        }
         throw new LaunchError(taskErrorMessage(e));
       }
     };
@@ -179,6 +193,13 @@ function App() {
   // Con una acción en curso no se cambia de pestaña: la barra y su resultado son de esa tarea.
   const elegirPestana = (key: number) => {
     if (!accionRef.current) seleccionar(key);
+  };
+
+  // Cerrar una pestaña (solo de tareas no vivas, y nunca con una acción en curso).
+  const cerrarPestana = (key: number) => {
+    if (accionRef.current) return;
+    if (tasks.find((t) => t.key === key)?.estado === "corriendo") return;
+    cerrar(key);
   };
 
   const viva = task?.estado === "corriendo";
@@ -235,6 +256,8 @@ function App() {
           accionEnCurso={accion}
           borrador={borrador}
           vivos={vivos}
+          rechazo={rechazo}
+          onRechazoVisto={() => setRechazo(null)}
           onArrancar={arrancar}
         />
 
@@ -251,6 +274,7 @@ function App() {
                 estados={porPestana}
                 disabled={accion}
                 onElegir={elegirPestana}
+                onCerrar={cerrarPestana}
               />
               <section className="task" aria-label="Tarea">
                 <div>

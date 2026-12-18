@@ -548,7 +548,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha (auditada)
 
 ### T4.4 Tareas en paralelo
-- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14). Se parte en T4.4a a T4.4g (lote 9, rama `feat/lote-9-paralelo`).
+- Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14). Se parte en T4.4a a T4.4h (lote 9, rama `feat/lote-9-paralelo`).
 - Decisiones de Danilo (2026-12-16):
   - Hasta 3 tareas vivas a la vez por app, tope aplicado en Rust.
   - Cambio de tarea con pestañas arriba del centro (prompt corto, punto de estado, color del agente).
@@ -595,7 +595,19 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Arreglos de la auditoría: (B1) `App` pasa `estados={porPestana}` a `TaskTabs`. (B2) con una acción en curso las pestañas se deshabilitan y `elegirPestana` no hace nada; lo que la barra tiene que recordar por tarea (`sinLimpiar`, `raizEn` y el contador `manual` de "Actualizar") vive en `Task` y la barra lo recibe por `inicial` y lo informa con `onRecordar`; `decision` bloquea los tres botones.
 - Estado: hecha; arreglos de la auditoría (pendiente de re-auditoría)
 
+#### T4.4h Cerrar pestañas y errores de arranque en "Nueva tarea" (pantalla)
+- Archivos: `src/features/tasks/TaskTabs.tsx` (✕), `useTasks.ts` (`cerrar`), `App.tsx` (`cerrarPestana`, `rechazo`), `TeamPanel.tsx` y `NewTaskDialog.tsx` (error en el diálogo), `useAgentEvents.ts` (limpieza), `App.css`.
+- Detalle (decisiones de Danilo, 2026-12-18):
+  - ✕ solo en pestañas de tareas no vivas (terminadas, cortadas, aplicadas, descartadas, rechazadas o con error); nunca en una que corre ni con una acción en curso. Cerrar quita la tarea de la lista y desmonta su terminal. Si era la seleccionada pasa a la vecina (la siguiente, si no la anterior) o a ninguna.
+  - `useAgentEvents` olvida el estado de los `taskId` que ya no están en la lista (cerrar una pestaña o `cerrarTodas`).
+  - Si `task_start` falla con `member_busy` o `too_many_tasks`, la tarea se quita (no queda pestaña) y "Nueva tarea" se abre con el prompt, el agente y el mensaje fijo de `tasksApi.ts`; se puede elegir otro agente o cancelar. Los demás errores de arranque siguen como antes (pestaña en error y `borrador`).
+- Estado: hecha
+
 #### Después de T4.4
+- El punto de estado no distingue "terminó bien" de "se cortó" (las dos son `terminada`).
+- Se pierden los primeros eventos de hook de una tarea hasta que llega su `taskId` y el `listen` asíncrono se suscribe. Arreglo posible: escuchar mientras haya alguna `corriendo` y guardar un rato los eventos de ids desconocidos.
+- Justo después de cambiar de proyecto con 3 tareas vivas, Rust puede devolver `too_many_tasks` un momento, porque libera los cupos cuando muere cada PTY (el mensaje es correcto). Si molesta en la prueba real: reintentar o pedir `live_count`.
+- Una acción en curso bloquea "Nueva tarea" en toda la app: decisión de Danilo, se mantiene.
 - Persistir las tareas en `tasks.json` (Rust, con auditoría): hoy se pierden al cerrar la app.
 - "Audita" por tarea: T5.1 (un auditor por tarea, usando el registro de ocupación de T4.4b).
 

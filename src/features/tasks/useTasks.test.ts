@@ -62,3 +62,48 @@ describe("useTasks", () => {
     expect(result.current.algunaViva).toBe(false);
   });
 });
+
+describe("useTasks: cerrar", () => {
+  function tres() {
+    const r = renderHook(() => useTasks());
+    const k: number[] = [];
+    act(() => {
+      k.push(r.result.current.arrancar("uno", "a", "#FF8A3D"));
+      k.push(r.result.current.arrancar("dos", "b", "#FF8A3D"));
+      k.push(r.result.current.arrancar("tres", "c", "#FF8A3D"));
+    });
+    return { r, k };
+  }
+
+  it("cerrar la seleccionada pasa a la siguiente; si era la última, a la anterior", () => {
+    const { r, k } = tres();
+    act(() => r.result.current.seleccionar(k[1]));
+    let ok = false;
+    act(() => {
+      ok = r.result.current.cerrar(k[1]);
+    });
+    expect(ok).toBe(true);
+    expect(r.result.current.tasks.map((t) => t.prompt)).toEqual(["uno", "tres"]);
+    expect(r.result.current.task?.prompt).toBe("tres");
+    act(() => {
+      r.result.current.cerrar(k[2]);
+    });
+    expect(r.result.current.task?.prompt).toBe("uno");
+    act(() => {
+      r.result.current.cerrar(k[0]);
+    });
+    expect(r.result.current.task).toBeNull();
+  });
+
+  it("cerrar otra no cambia la selección y una key desconocida no hace nada", () => {
+    const { r, k } = tres();
+    let ok = true;
+    act(() => {
+      r.result.current.cerrar(k[0]);
+      ok = r.result.current.cerrar(999);
+    });
+    expect(ok).toBe(false);
+    expect(r.result.current.task?.prompt).toBe("tres");
+    expect(r.result.current.tasks).toHaveLength(2);
+  });
+});

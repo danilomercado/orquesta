@@ -31,6 +31,8 @@ export function TeamPanel({
   accionEnCurso = false,
   borrador,
   vivos,
+  rechazo,
+  onRechazoVisto,
   onArrancar,
 }: {
   project: Project | null;
@@ -44,6 +46,9 @@ export function TeamPanel({
   borrador?: { prompt: string; devId: string };
   /** Estado en vivo por id de agente (quien desarrolla una tarea); los demás no tienen. */
   vivos?: Readonly<Record<string, EstadoAgente | null>>;
+  /** Rust rechazó el arranque (agente ocupado o tope): el diálogo se abre con este error. */
+  rechazo?: { prompt: string; devId: string; texto: string } | null;
+  onRechazoVisto?: () => void;
   onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const path = project?.path ?? null;
@@ -56,6 +61,8 @@ export function TeamPanel({
       accionEnCurso={accionEnCurso}
       borrador={borrador}
       vivos={vivos}
+      rechazo={rechazo}
+      onRechazoVisto={onRechazoVisto}
       onArrancar={onArrancar}
     />
   );
@@ -68,6 +75,8 @@ function TeamRail({
   accionEnCurso,
   borrador,
   vivos,
+  rechazo,
+  onRechazoVisto,
   onArrancar,
 }: {
   path: string | null;
@@ -76,6 +85,8 @@ function TeamRail({
   accionEnCurso: boolean;
   borrador?: { prompt: string; devId: string };
   vivos?: Readonly<Record<string, EstadoAgente | null>>;
+  rechazo?: { prompt: string; devId: string; texto: string } | null;
+  onRechazoVisto?: () => void;
   onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
@@ -235,17 +246,22 @@ function TeamRail({
           Nueva tarea
         </button>
       </div>
-      {nuevaTarea && path !== null && devs.length > 0 && !sinCupo && (
+      {path !== null && devs.length > 0 && (rechazo != null || (nuevaTarea && !sinCupo)) && (
         <NewTaskDialog
           path={path}
           devs={devs}
           ocupados={ocupados}
-          inicial={borrador}
+          inicial={rechazo ?? borrador}
+          error={rechazo?.texto}
           onArrancar={(prompt, devId) => {
             setNuevaTarea(false);
+            onRechazoVisto?.();
             onArrancar(prompt, devId, devs.find((d) => d.id === devId)?.color ?? "");
           }}
-          onCancelar={() => setNuevaTarea(false)}
+          onCancelar={() => {
+            setNuevaTarea(false);
+            onRechazoVisto?.();
+          }}
         />
       )}
       {editando !== null && (editando === "nuevo" || enEdicion !== null) && (
