@@ -69,6 +69,13 @@ describe("NewTaskDialog: agentes ocupados", () => {
     expect(onArrancar).toHaveBeenCalledWith("hacé algo", "a3");
   });
 
+  it("la etiqueta ocupado va antes del modelo, que queda último a la derecha", () => {
+    conOcupados(["a1"]);
+    const fila = screen.getByRole("radio", { name: /Sonnet/ }).closest("label")!;
+    const spans = Array.from(fila.querySelectorAll("span")).map((e) => e.className);
+    expect(spans.slice(-2)).toEqual(["busy", "mdl"]);
+  });
+
   it("si el agente del borrador está ocupado no se usa", () => {
     conOcupados(["a1"], { prompt: "x", devId: "a1" });
     expect((screen.getByRole("radio", { name: /Opus dev/ }) as HTMLInputElement).checked).toBe(

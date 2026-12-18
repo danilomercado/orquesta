@@ -94,3 +94,23 @@ describe("TaskTabs", () => {
     expect(b.style.getPropertyValue("--c")).toBe("");
   });
 });
+
+describe("TaskTabs: scroll a la vista", () => {
+  it("lleva la pestaña seleccionada a la vista al cambiar la selección", () => {
+    const spy = vi.fn();
+    Element.prototype.scrollIntoView = spy;
+    const tasks = [T(1), T(2)];
+    const { rerender } = render(<TaskTabs tasks={tasks} seleccionada={1} onElegir={() => {}} />);
+    rerender(<TaskTabs tasks={tasks} seleccionada={2} onElegir={() => {}} />);
+    expect(spy).toHaveBeenLastCalledWith({ block: "nearest", inline: "nearest" });
+    expect(spy.mock.contexts[spy.mock.contexts.length - 1]).toBe(screen.getAllByRole("tab")[1]);
+    // @ts-expect-error restaurar el entorno sin la API (jsdom)
+    delete Element.prototype.scrollIntoView;
+  });
+
+  it("sin scrollIntoView (jsdom) no falla", () => {
+    expect(() =>
+      render(<TaskTabs tasks={[T(1)]} seleccionada={1} onElegir={() => {}} />),
+    ).not.toThrow();
+  });
+});

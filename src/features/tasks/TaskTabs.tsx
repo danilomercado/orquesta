@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { TipoEstado } from "../team/useAgentEvents";
 import type { Task } from "./useTasks";
 
@@ -43,9 +43,19 @@ export function TaskTabs({
   /** Cierra la pestaña (quita la tarea de la lista). El ✕ solo sale en las tareas no vivas. */
   onCerrar?: (key: number) => void;
 }) {
+  const lista = useRef<HTMLDivElement>(null);
+  // Al cambiar la selección, la pestaña elegida se lleva a la vista (en pantallas angostas la
+  // fila tiene scroll propio). Sin animación, así que no hay nada que adaptar a reduced-motion.
+  useEffect(() => {
+    const el = lista.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    // jsdom no implementa scrollIntoView.
+    if (typeof el?.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [seleccionada, tasks.length]);
   if (tasks.length === 0) return null;
   return (
-    <div className="tabs" role="tablist" aria-label="Tareas">
+    <div className="tabs" ref={lista} role="tablist" aria-label="Tareas">
       {tasks.map((t) => {
         const tipo = tipoDePestana(t, estados[t.key]);
         const activa = t.key === seleccionada;

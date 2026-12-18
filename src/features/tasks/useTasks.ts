@@ -33,27 +33,38 @@ export function useTasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [seleccionada, setSeleccionada] = useState<number | null>(null);
   const nextKey = useRef(1);
+  // La selección vigente (síncrona) y la que había antes de arrancar cada tarea.
+  const selRef = useRef<number | null>(null);
+  const previas = useRef(new Map<number, number | null>());
+  const elegir = useCallback((key: number | null) => {
+    selRef.current = key;
+    setSeleccionada(key);
+  }, []);
 
   // Una tarea que no pudo arrancar no tiene terminal ni worktree: la nueva la reemplaza.
-  const arrancar = useCallback((prompt: string, devId: string, color: string) => {
-    const key = nextKey.current++;
-    const nueva: Task = {
-      key,
-      prompt,
-      devId,
-      color,
-      slug: null,
-      taskId: null,
-      estado: "corriendo",
-      decision: null,
-      sinLimpiar: false,
-      manual: 0,
-      raizEn: null,
-    };
-    setTasks((ts) => [...ts.filter((t) => t.estado !== "error"), nueva]);
-    setSeleccionada(key);
-    return key;
-  }, []);
+  const arrancar = useCallback(
+    (prompt: string, devId: string, color: string) => {
+      const key = nextKey.current++;
+      const nueva: Task = {
+        key,
+        prompt,
+        devId,
+        color,
+        slug: null,
+        taskId: null,
+        estado: "corriendo",
+        decision: null,
+        sinLimpiar: false,
+        manual: 0,
+        raizEn: null,
+      };
+      setTasks((ts) => [...ts.filter((t) => t.estado !== "error"), nueva]);
+      previas.current.set(key, selRef.current);
+      elegir(key);
+      return key;
+    },
+    [elegir],
+  );
 
   const cambiar = useCallback(
     (key: number, parche: Partial<Task>) =>
@@ -73,22 +84,31 @@ export function useTasks() {
   useEffect(() => {
     ultimas.current = tasks;
   });
-  const cerrar = useCallback((key: number): boolean => {
+  // Con `rechazo` (el arranque fue rechazado) vuelve a la que estaba elegida antes de arrancar,
+  // si todavía existe; si no, la regla de la vecina.
+  const cerrar = useCallback((key: number, rechazo = false): boolean => {
     const ts = ultimas.current;
     const i = ts.findIndex((t) => t.key === key);
     if (i < 0) return false;
     const resto = ts.filter((t) => t.key !== key);
     ultimas.current = resto;
     setTasks((actuales) => actuales.filter((t) => t.key !== key));
-    setSeleccionada((sel) => (sel === key ? ((resto[i] ?? resto[i - 1])?.key ?? null) : sel));
+    const previa = previas.current.get(key);
+    previas.current.delete(key);
+    const vuelve = rechazo && previa != null && resto.some((t) => t.key === previa);
+    const vecina = (resto[i] ?? resto[i - 1])?.key ?? null;
+    const nueva = selRef.current === key ? (vuelve ? previa : vecina) : selRef.current;
+    selRef.current = nueva;
+    setSeleccionada(nueva);
     return true;
   }, []);
 
   const cerrarTodas = useCallback(() => {
     ultimas.current = [];
     setTasks([]);
-    setSeleccionada(null);
-  }, []);
+    previas.current.clear();
+    elegir(null);
+  }, [elegir]);
 
   const task = tasks.find((t) => t.key === seleccionada) ?? null;
   const algunaViva = tasks.some((t) => t.estado === "corriendo");
@@ -102,7 +122,7 @@ export function useTasks() {
   return {
     tasks,
     task,
-    seleccionar: setSeleccionada,
+    seleccionar: elegir,
     arrancar,
     cambiar,
     cerrar,

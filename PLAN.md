@@ -603,6 +603,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - `useAgentEvents` olvida el estado de los `taskId` que ya no están en la lista (cerrar una pestaña o `cerrarTodas`).
   - Si `task_start` falla con `member_busy` o `too_many_tasks`, la tarea se quita (no queda pestaña) y "Nueva tarea" se abre con el prompt, el agente y el mensaje fijo de `tasksApi.ts`; se puede elegir otro agente o cancelar. Los demás errores de arranque siguen como antes (pestaña en error y `borrador`).
 - Estado: hecha (auditada); arreglos de la auditoría: rechazo sin abrir el diálogo durante una acción ni con la edición de un miembro abierta, rechazo tardío descartado tras cambiar de proyecto, diálogo remontado con el prompt rechazado, nota fija de `sin_limpiar` en la barra.
+- Prueba visual (2026-12-18): build de producción con `invoke` simulado, 1920 y 390: dos y tres tareas, estado en vivo por pestaña, ✕ en la terminada, rechazo `member_busy` con el diálogo y el prompt, tope de 3 con Nueva tarea deshabilitada; sin scroll horizontal de la página. Ajustes: en la fila de un agente ocupado, "ocupado" va junto al nombre y el modelo queda a la derecha como en las demás; tras un rechazo de arranque vuelve a quedar seleccionada la pestaña que estaba antes de arrancar (si existe; ✕ sigue con la vecina); la pestaña seleccionada se lleva a la vista con `scrollIntoView` (`nearest`, sin animación).
 
 #### Después de T4.4
 - El punto de estado no distingue "terminó bien" de "se cortó" (las dos son `terminada`).

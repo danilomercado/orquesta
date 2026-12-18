@@ -182,7 +182,7 @@ function App() {
         if (kind === "member_busy" || kind === "too_many_tasks") {
           // Nunca llegó a arrancar: no queda pestaña, y el error se ve en "Nueva tarea".
           // Si el proyecto ya es otro, el rechazo es de una sesión cerrada: se descarta.
-          if (cerrar(key) && actual.current.project?.path === path)
+          if (cerrar(key, true) && actual.current.project?.path === path)
             setRechazo({ prompt, devId, texto: taskErrorMessage(e) });
         } else {
           cambiar(key, { estado: "error" });

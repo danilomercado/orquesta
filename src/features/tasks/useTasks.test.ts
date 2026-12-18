@@ -123,3 +123,48 @@ describe("useTasks: cerrar", () => {
     expect(r.result.current.tasks).toHaveLength(2);
   });
 });
+
+describe("useTasks: rechazo de arranque", () => {
+  it("al quitar la rechazada vuelve a la que estaba elegida antes de arrancar", () => {
+    const r = renderHook(() => useTasks());
+    const k: number[] = [];
+    act(() => {
+      k.push(r.result.current.arrancar("A", "a", "#FF8A3D"));
+      k.push(r.result.current.arrancar("B", "b", "#FF8A3D"));
+      r.result.current.seleccionar(k[0]);
+      k.push(r.result.current.arrancar("C", "c", "#FF8A3D"));
+    });
+    act(() => {
+      r.result.current.cerrar(k[2], true);
+    });
+    expect(r.result.current.task?.prompt).toBe("A");
+  });
+
+  it("si la previa ya no existe, usa la vecina", () => {
+    const r = renderHook(() => useTasks());
+    const k: number[] = [];
+    act(() => {
+      k.push(r.result.current.arrancar("A", "a", "#FF8A3D"));
+      k.push(r.result.current.arrancar("B", "b", "#FF8A3D"));
+    });
+    act(() => {
+      r.result.current.cerrar(k[0]);
+      r.result.current.cerrar(k[1], true);
+    });
+    expect(r.result.current.task).toBeNull();
+  });
+
+  it("cerrar con la X (sin rechazo) sigue con la vecina", () => {
+    const r = renderHook(() => useTasks());
+    const k: number[] = [];
+    act(() => {
+      k.push(r.result.current.arrancar("A", "a", "#FF8A3D"));
+      k.push(r.result.current.arrancar("B", "b", "#FF8A3D"));
+      k.push(r.result.current.arrancar("C", "c", "#FF8A3D"));
+    });
+    act(() => {
+      r.result.current.cerrar(k[2]);
+    });
+    expect(r.result.current.task?.prompt).toBe("B");
+  });
+});

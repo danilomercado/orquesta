@@ -153,8 +153,8 @@ export function NewTaskDialog({
                   />
                   <span className="dot" />
                   <span className="nm">{d.name}</span>
+                  {ocupados?.has(d.id) && <span className="busy">ocupado</span>}
                   <span className="mdl">{d.model}</span>
-                  {ocupados?.has(d.id) && <span className="mdl">ocupado</span>}
                 </label>
               ))}
             </div>
