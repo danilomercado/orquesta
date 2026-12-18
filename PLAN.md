@@ -587,8 +587,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecha
 
 #### T4.4f Pestañas de tareas (pantalla)
-- Archivos: `src/features/tasks/TaskTabs.tsx` nuevo, `App.tsx`, `App.css`.
-- Estado: pendiente
+- Archivos: `src/features/tasks/TaskTabs.tsx` nuevo, `App.tsx`, `App.css`. Además `TeamPanel.tsx` (una línea: `onArrancar` pasa el color del agente, que la pestaña guarda en la tarea) y `useTasks.ts` (campo `color`).
+- Estado: hecha
 
 #### T4.4g Estado en vivo de varios agentes y "Nueva tarea" con tareas vivas (pantalla)
 - Archivos: `useAgentEvents.ts` (mapa taskId a estado), `TeamPanel.tsx`, `NewTaskDialog.tsx` (agentes ocupados deshabilitados). Si no entra, se parte en g1/g2.

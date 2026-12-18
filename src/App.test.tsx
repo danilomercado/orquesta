@@ -288,6 +288,23 @@ describe("nueva tarea", () => {
     expect(activas.map((t) => t.parentElement?.hidden)).toEqual([true, false]);
   });
 
+  it("cambiar de pestaña muestra otra tarea sin desmontar ninguna terminal", async () => {
+    tasks.taskStart.mockResolvedValue({ pty_id: "p1", slug: "x" });
+    await conEquipo();
+    await arrancarTarea("primera");
+    act(() => term.onExit?.(0));
+    await arrancarTarea("segunda");
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    fireEvent.click(tabs[0]);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("La tarea terminó");
+    expect(screen.getAllByTestId("terminal-activa").map((t) => t.parentElement?.hidden)).toEqual([
+      false,
+      true,
+    ]);
+    expect(term.desmontadas).toBe(0);
+  });
+
   async function pedirOtroProyecto() {
     api.projectPick.mockResolvedValue(B.path);
     api.projectOpen.mockImplementation((path: string) => Promise.resolve(path === B.path ? B : P));

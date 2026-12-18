@@ -9,6 +9,8 @@ export interface Task {
   key: number;
   prompt: string;
   devId: string;
+  /** Color del agente al arrancar (para la pestaña). */
+  color: string;
   slug: string | null;
   taskId: string | null;
   estado: "corriendo" | "error" | "terminada";
@@ -27,12 +29,13 @@ export function useTasks() {
   const nextKey = useRef(1);
 
   // Una tarea que no pudo arrancar no tiene terminal ni worktree: la nueva la reemplaza.
-  const arrancar = useCallback((prompt: string, devId: string) => {
+  const arrancar = useCallback((prompt: string, devId: string, color: string) => {
     const key = nextKey.current++;
     const nueva: Task = {
       key,
       prompt,
       devId,
+      color,
       slug: null,
       taskId: null,
       estado: "corriendo",

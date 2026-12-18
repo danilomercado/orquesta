@@ -40,7 +40,7 @@ export function TeamPanel({
   borrador?: { prompt: string; devId: string };
   /** Estado en vivo de quien desarrolla la tarea; los demás agentes no tienen estado. */
   vivo?: { agenteId: string; estado: EstadoAgente | null };
-  onArrancar: (prompt: string, devId: string) => void;
+  onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const path = project?.path ?? null;
   return (
@@ -69,7 +69,7 @@ function TeamRail({
   accionEnCurso: boolean;
   borrador?: { prompt: string; devId: string };
   vivo?: { agenteId: string; estado: EstadoAgente | null };
-  onArrancar: (prompt: string, devId: string) => void;
+  onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -230,7 +230,7 @@ function TeamRail({
           inicial={borrador}
           onArrancar={(prompt, devId) => {
             setNuevaTarea(false);
-            onArrancar(prompt, devId);
+            onArrancar(prompt, devId, devs.find((d) => d.id === devId)?.color ?? "");
           }}
           onCancelar={() => setNuevaTarea(false)}
         />

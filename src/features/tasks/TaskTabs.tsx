@@ -1,0 +1,68 @@
+import type { CSSProperties } from "react";
+import type { TipoEstado } from "../team/useAgentEvents";
+import type { Task } from "./useTasks";
+
+const HEX = /^#[0-9A-Fa-f]{6}$/;
+
+/** Estado de la pestaña para el punto: el en vivo si hay, si no el de la tarea. */
+export function tipoDePestana(t: Task, vivo: TipoEstado | undefined): TipoEstado {
+  if (t.estado === "terminada") return "terminada";
+  if (t.estado === "error") return "atencion";
+  return vivo ?? "esperando";
+}
+
+const TEXTO: Record<TipoEstado, string> = {
+  esperando: "arrancando",
+  trabajando: "trabajando",
+  permiso: "pide permiso",
+  atencion: "necesita atención",
+  turno: "terminó su turno",
+  terminada: "terminada",
+};
+
+/**
+ * Pestañas de las tareas de la sesión (arriba del centro). Cada una muestra el prompt
+ * (cortado por CSS), un punto de estado y el color del agente que la desarrolla. Cambiar
+ * de pestaña solo cambia cuál se ve: las terminales siguen montadas.
+ */
+export function TaskTabs({
+  tasks,
+  seleccionada,
+  estados = {},
+  onElegir,
+}: {
+  tasks: Task[];
+  seleccionada: number | null;
+  /** Estado en vivo por `key` de tarea (opcional). */
+  estados?: Record<number, TipoEstado>;
+  onElegir: (key: number) => void;
+}) {
+  if (tasks.length === 0) return null;
+  return (
+    <div className="tabs" role="tablist" aria-label="Tareas">
+      {tasks.map((t) => {
+        const tipo = tipoDePestana(t, estados[t.key]);
+        const activa = t.key === seleccionada;
+        // El color llega de datos guardados: solo se pinta si tiene la forma esperada.
+        const estilo = (HEX.test(t.color) ? { "--c": t.color } : undefined) as
+          CSSProperties | undefined;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={activa}
+            className={activa ? "tab on" : "tab"}
+            style={estilo}
+            title={t.prompt}
+            onClick={() => onElegir(t.key)}
+          >
+            <span className={`dot ${tipo}`} />
+            <span className="tab-txt">{t.prompt}</span>
+            <span className="sr-only">{`, ${TEXTO[tipo]}`}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}

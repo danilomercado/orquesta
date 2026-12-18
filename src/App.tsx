@@ -10,6 +10,7 @@ import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
+import { TaskTabs } from "./features/tasks/TaskTabs";
 import { useTasks, type Task } from "./features/tasks/useTasks";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import {
@@ -67,7 +68,7 @@ function App() {
   const vertical = useVertical();
   const [project, setProject] = useState<Project | null>(null);
   const [recientes, setRecientes] = useState<Project[]>([]);
-  const { tasks, task, arrancar, cambiar, cerrarTodas, algunaViva } = useTasks();
+  const { tasks, task, seleccionar, arrancar, cambiar, cerrarTodas, algunaViva } = useTasks();
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
@@ -219,49 +220,52 @@ function App() {
           </main>
         ) : (
           <main className="center">
-            <section className="task" aria-label="Tarea">
-              <div>
-                {conTarea ? (
-                  <>
-                    <h1>
-                      {task.decision === "aplicada"
-                        ? "Tarea aplicada"
-                        : task.decision === "descartada"
-                          ? "Tarea descartada"
-                          : task.estado === "terminada"
-                            ? "La tarea terminó"
-                            : task.prompt}
-                    </h1>
-                    <p>
-                      {task.slug === null ? (
-                        "Arrancando…"
-                      ) : (
-                        <>
-                          Worktree <code>.claude/worktrees/{task.slug}</code>
-                        </>
-                      )}
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <h1>Sin tarea</h1>
-                    <p>
-                      {task === null
-                        ? "Cuando arranques una tarea, el progreso aparece acá."
-                        : "La tarea no pudo arrancar. Probá de nuevo con «Nueva tarea»."}
-                    </p>
-                  </>
-                )}
-              </div>
-              <div className="steps" aria-label="Progreso">
-                {STEPS.map((step, i) => (
-                  <div className={i === 0 && conTarea ? "step on" : "step"} key={step}>
-                    <div className="bar" />
-                    <span>{step}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            <div className="head">
+              <TaskTabs tasks={tasks} seleccionada={task?.key ?? null} onElegir={seleccionar} />
+              <section className="task" aria-label="Tarea">
+                <div>
+                  {conTarea ? (
+                    <>
+                      <h1>
+                        {task.decision === "aplicada"
+                          ? "Tarea aplicada"
+                          : task.decision === "descartada"
+                            ? "Tarea descartada"
+                            : task.estado === "terminada"
+                              ? "La tarea terminó"
+                              : task.prompt}
+                      </h1>
+                      <p>
+                        {task.slug === null ? (
+                          "Arrancando…"
+                        ) : (
+                          <>
+                            Worktree <code>.claude/worktrees/{task.slug}</code>
+                          </>
+                        )}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h1>Sin tarea</h1>
+                      <p>
+                        {task === null
+                          ? "Cuando arranques una tarea, el progreso aparece acá."
+                          : "La tarea no pudo arrancar. Probá de nuevo con «Nueva tarea»."}
+                      </p>
+                    </>
+                  )}
+                </div>
+                <div className="steps" aria-label="Progreso">
+                  {STEPS.map((step, i) => (
+                    <div className={i === 0 && conTarea ? "step on" : "step"} key={step}>
+                      <div className="bar" />
+                      <span>{step}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
 
             <section className="review" aria-label="Cambios">
               <nav className="files" aria-label="Archivos cambiados">

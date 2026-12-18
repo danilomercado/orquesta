@@ -8,10 +8,10 @@ describe("useTasks", () => {
     expect(result.current.task).toBeNull();
     expect(result.current.algunaViva).toBe(false);
     act(() => {
-      result.current.arrancar("uno", "a");
+      result.current.arrancar("uno", "a", "#FF8A3D");
     });
     act(() => {
-      result.current.arrancar("dos", "b");
+      result.current.arrancar("dos", "b", "#FF8A3D");
     });
     expect(result.current.tasks).toHaveLength(2);
     expect(result.current.task?.prompt).toBe("dos");
@@ -23,8 +23,8 @@ describe("useTasks", () => {
     const { result } = renderHook(() => useTasks());
     let k1 = 0;
     act(() => {
-      k1 = result.current.arrancar("uno", "a");
-      result.current.arrancar("dos", "b");
+      k1 = result.current.arrancar("uno", "a", "#FF8A3D");
+      result.current.arrancar("dos", "b", "#FF8A3D");
     });
     const antes = result.current.tasks;
     act(() => result.current.cambiar(999, { estado: "terminada" }));
@@ -40,12 +40,12 @@ describe("useTasks", () => {
     const { result } = renderHook(() => useTasks());
     let k = 0;
     act(() => {
-      k = result.current.arrancar("falla", "a");
+      k = result.current.arrancar("falla", "a", "#FF8A3D");
     });
     act(() => result.current.cambiar(k, { estado: "error" }));
     expect(result.current.algunaViva).toBe(false);
     act(() => {
-      result.current.arrancar("nueva", "a");
+      result.current.arrancar("nueva", "a", "#FF8A3D");
     });
     expect(result.current.tasks.map((t) => t.prompt)).toEqual(["nueva"]);
   });
@@ -53,8 +53,8 @@ describe("useTasks", () => {
   it("cerrarTodas vacía la lista y la selección", () => {
     const { result } = renderHook(() => useTasks());
     act(() => {
-      result.current.arrancar("uno", "a");
-      result.current.arrancar("dos", "b");
+      result.current.arrancar("uno", "a", "#FF8A3D");
+      result.current.arrancar("dos", "b", "#FF8A3D");
     });
     act(() => result.current.cerrarTodas());
     expect(result.current.tasks).toEqual([]);

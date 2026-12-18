@@ -1,0 +1,64 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TaskTabs, tipoDePestana } from "./TaskTabs";
+import type { Task } from "./useTasks";
+
+const T = (key: number, parche: Partial<Task> = {}): Task => ({
+  key,
+  prompt: `tarea ${key}`,
+  devId: "a",
+  color: "#FF8A3D",
+  slug: null,
+  taskId: null,
+  estado: "corriendo",
+  decision: null,
+  ...parche,
+});
+
+afterEach(cleanup);
+
+describe("TaskTabs", () => {
+  it("sin tareas no dibuja nada", () => {
+    const { container } = render(<TaskTabs tasks={[]} seleccionada={null} onElegir={() => {}} />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("una pestaña por tarea con la seleccionada marcada; clic elige", () => {
+    const onElegir = vi.fn();
+    render(<TaskTabs tasks={[T(1), T(2)]} seleccionada={2} onElegir={onElegir} />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+    fireEvent.click(tabs[0]);
+    expect(onElegir).toHaveBeenCalledWith(1);
+  });
+
+  it("el punto sale del estado en vivo o, si no hay, del de la tarea", () => {
+    render(
+      <TaskTabs
+        tasks={[T(1), T(2), T(3, { estado: "terminada" }), T(4, { estado: "error" })]}
+        seleccionada={1}
+        estados={{ 1: "permiso" }}
+        onElegir={() => {}}
+      />,
+    );
+    const clases = screen
+      .getAllByRole("tab")
+      .map((t) => t.querySelector(".dot")?.className.replace("dot ", ""));
+    expect(clases).toEqual(["permiso", "esperando", "terminada", "atencion"]);
+    expect(tipoDePestana(T(5), "trabajando")).toBe("trabajando");
+    expect(tipoDePestana(T(5, { estado: "terminada" }), "trabajando")).toBe("terminada");
+  });
+
+  it("pinta el color del agente solo si es un hex válido", () => {
+    render(
+      <TaskTabs
+        tasks={[T(1), T(2, { color: "red; background: url(x)" })]}
+        seleccionada={1}
+        onElegir={() => {}}
+      />,
+    );
+    const [a, b] = screen.getAllByRole("tab");
+    expect(a.style.getPropertyValue("--c")).toBe("#FF8A3D");
+    expect(b.style.getPropertyValue("--c")).toBe("");
+  });
+});

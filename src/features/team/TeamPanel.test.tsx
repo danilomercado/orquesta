@@ -405,7 +405,7 @@ describe("TeamPanel: Nueva tarea", () => {
     click("Nueva tarea");
     fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "hacé X" } });
     fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
-    expect(onArrancar).toHaveBeenCalledWith("hacé X", "a1");
+    expect(onArrancar).toHaveBeenCalledWith("hacé X", "a1", "#FF8A3D");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
