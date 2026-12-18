@@ -132,7 +132,7 @@ impl Hooks {
         self.live().remove(task_id);
     }
 
-    /// ¿Ese miembro de ese proyecto tiene una tarea viva? (Lo consumen T4.4g y T5.1.)
+    /// ¿Ese miembro de ese proyecto tiene una tarea viva? (Lo consume T5.1.)
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn member_busy(&self, root: &Path, dev_id: &str) -> bool {
         self.live()
@@ -140,7 +140,7 @@ impl Hooks {
             .any(|t| t.dev_id == dev_id && crate::projects::same_path(&t.root, root))
     }
 
-    /// Tareas vivas en toda la app. (Lo consumen T4.4g y T5.1.)
+    /// Tareas vivas en toda la app. (Lo consume T5.1.)
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn live_count(&self) -> usize {
         self.live().len()

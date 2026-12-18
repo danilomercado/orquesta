@@ -549,6 +549,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 ### T4.4 Tareas en paralelo
 - Objetivo: que varios agentes `desarrolla` trabajen a la vez, cada uno en su tarea y su worktree (decisión de Danilo, 2026-12-14). Se parte en T4.4a a T4.4h (lote 9, rama `feat/lote-9-paralelo`).
+- Estado: partida en ocho (T4.4a a T4.4h hechas).
 - Decisiones de Danilo (2026-12-16):
   - Hasta 3 tareas vivas a la vez por app, tope aplicado en Rust.
   - Cambio de tarea con pestañas arriba del centro (prompt corto, punto de estado, color del agente).
@@ -570,7 +571,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.4b Registro de tareas vivas y agente ocupado (Rust)
 - Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/agents/mod.rs`.
-- Detalle: el registro de `hooks/mod.rs` (antes `task_id` a worktree) guarda por tarea `worktree` (se completa en `set_worktree`), `root` y `dev_id`; `reserve_task` chequea (`MemberBusy` por proyecto + id, luego `TooManyTasks` con tope `MAX_LIVE_TASKS` = 3) y da de alta bajo un mismo lock, solo en memoria; `release_task` y `end_task` la dan de baja (idempotentes); `member_busy` y `live_count` para T4.4g y T5.1. En `start_task`, antes de token, settings, slug y proceso: `TaskError::MemberBusy` y `TaskError::TooManyTasks` (JSON `member_busy`, `too_many_tasks`). Si falla `begin_task` se libera con `release_task`; después lo libera `TaskCleanup`.
+- Detalle: el registro de `hooks/mod.rs` (antes `task_id` a worktree) guarda por tarea `worktree` (se completa en `set_worktree`), `root` y `dev_id`; `reserve_task` chequea (`MemberBusy` por proyecto + id, luego `TooManyTasks` con tope `MAX_LIVE_TASKS` = 3) y da de alta bajo un mismo lock, solo en memoria; `release_task` y `end_task` la dan de baja (idempotentes); `member_busy` y `live_count` para T5.1 (T4.4g calcula los ocupados en el front). En `start_task`, antes de token, settings, slug y proceso: `TaskError::MemberBusy` y `TaskError::TooManyTasks` (JSON `member_busy`, `too_many_tasks`). Si falla `begin_task` se libera con `release_task`; después lo libera `TaskCleanup`.
 - Estado: hecha (auditada)
 
 #### T4.4c Mensajes nuevos (pantalla)
@@ -601,7 +602,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - ✕ solo en pestañas de tareas no vivas (terminadas, cortadas, aplicadas, descartadas, rechazadas o con error); nunca en una que corre ni con una acción en curso. Cerrar quita la tarea de la lista y desmonta su terminal. Si era la seleccionada pasa a la vecina (la siguiente, si no la anterior) o a ninguna.
   - `useAgentEvents` olvida el estado de los `taskId` que ya no están en la lista (cerrar una pestaña o `cerrarTodas`).
   - Si `task_start` falla con `member_busy` o `too_many_tasks`, la tarea se quita (no queda pestaña) y "Nueva tarea" se abre con el prompt, el agente y el mensaje fijo de `tasksApi.ts`; se puede elegir otro agente o cancelar. Los demás errores de arranque siguen como antes (pestaña en error y `borrador`).
-- Estado: hecha; arreglos de la auditoría
+- Estado: hecha (auditada); arreglos de la auditoría: rechazo sin abrir el diálogo durante una acción ni con la edición de un miembro abierta, rechazo tardío descartado tras cambiar de proyecto, diálogo remontado con el prompt rechazado, nota fija de `sin_limpiar` en la barra.
 
 #### Después de T4.4
 - El punto de estado no distingue "terminó bien" de "se cortó" (las dos son `terminada`).
@@ -610,6 +611,9 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Una acción en curso bloquea "Nueva tarea" en toda la app: decisión de Danilo, se mantiene.
 - Persistir las tareas en `tasks.json` (Rust, con auditoría): hoy se pierden al cerrar la app.
 - "Audita" por tarea: T5.1 (un auditor por tarea, usando el registro de ocupación de T4.4b).
+- Si llega un rechazo (`member_busy`/`too_many_tasks`) con "Nueva tarea" abierto y texto escrito, el diálogo se remonta con el prompt rechazado y lo escrito se pierde; dos rechazos seguidos: el segundo pisa al primero. Arreglo posible: no remontar si hay texto y mostrar solo el error, o encolar rechazos.
+- Tests de `agents` lentos: `los_ids_de_tarea_son_unicos` y `al_terminar_la_tarea_se_libera_el_agente_y_el_cupo` esperan hasta 10 s a que termine el `claude` falso. Si aparecen fallos intermitentes, cerrar la terminal en vez de esperar.
+- Tras un `member_busy`, el diálogo "Nueva tarea" preselecciona el mismo agente (el rechazado, si sigue ocupado queda deshabilitado y se elige el primero libre; aceptado).
 
 ## Fase 5: auditoría
 
@@ -655,5 +659,3 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 ### T7.1 Revisión de seguridad e instalador
 - Objetivo: revisar CSP, capabilities, validaciones de rutas y comandos, servidor de hooks, logs; `npm audit` y `cargo audit` en verde; generar el instalador y probarlo con un repo descartable.
 - Estado: pendiente
-- Tests de `agents` lentos: `los_ids_de_tarea_son_unicos` y `al_terminar_la_tarea_se_libera_el_agente_y_el_cupo` esperan hasta 10 s a que termine el `claude` falso. Si aparecen fallos intermitentes, cerrar la terminal en vez de esperar.
-- Tras un `member_busy`, el diálogo "Nueva tarea" preselecciona el mismo agente (el rechazado, si sigue ocupado queda deshabilitado y se elige el primero libre; aceptado).
