@@ -16,6 +16,12 @@ export interface Task {
   estado: "corriendo" | "error" | "terminada";
   /** Cómo se resolvió: con el worktree ya borrado, la lista de cambios no tiene qué mostrar. */
   decision: Decision | null;
+  /** Se hizo el merge pero no se pudo limpiar: la barra de decisión solo deja Descartar. */
+  sinLimpiar: boolean;
+  /** Contador de "Actualizar" manuales de ESTA tarea (el bloqueo de raíz dudosa lo compara). */
+  manual: number;
+  /** Valor de `manual` al que la raíz quedó dudosa (`root_dirty_after_error`), si pasó. */
+  raizEn: number | null;
 }
 
 /**
@@ -40,6 +46,9 @@ export function useTasks() {
       taskId: null,
       estado: "corriendo",
       decision: null,
+      sinLimpiar: false,
+      manual: 0,
+      raizEn: null,
     };
     setTasks((ts) => [...ts.filter((t) => t.estado !== "error"), nueva]);
     setSeleccionada(key);

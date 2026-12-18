@@ -29,12 +29,15 @@ export function TaskTabs({
   tasks,
   seleccionada,
   estados = {},
+  disabled = false,
   onElegir,
 }: {
   tasks: Task[];
   seleccionada: number | null;
   /** Estado en vivo por `key` de tarea (opcional). */
   estados?: Record<number, TipoEstado>;
+  /** Una acción está corriendo: no se puede cambiar de pestaña. */
+  disabled?: boolean;
   onElegir: (key: number) => void;
 }) {
   if (tasks.length === 0) return null;
@@ -55,6 +58,7 @@ export function TaskTabs({
             className={activa ? "tab on" : "tab"}
             style={estilo}
             title={t.prompt}
+            disabled={disabled}
             onClick={() => onElegir(t.key)}
           >
             <span className={`dot ${tipo}`} />

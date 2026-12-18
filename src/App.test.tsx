@@ -65,6 +65,20 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
   ...tasks,
 }));
 
+// Varios hooks escuchan `hook-event` (estado en vivo, cambios): el emisor avisa a todos.
+const ev = vi.hoisted(() => ({
+  hs: [] as ((x: { payload: unknown }) => void)[],
+  emitir(payload: unknown) {
+    for (const h of this.hs) h({ payload });
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (_n: string, h: (x: { payload: unknown }) => void) => {
+    ev.hs.push(h);
+    return Promise.resolve(() => {});
+  },
+}));
+
 const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), apply: vi.fn(), montajes: 0 }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
@@ -101,6 +115,7 @@ beforeEach(() => {
   term.onExit = undefined;
   term.montadas = 0;
   term.desmontadas = 0;
+  ev.hs.length = 0;
   api.projectRecent.mockResolvedValue([]);
   cambios.montajes = 0;
   cambios.list.mockRejectedValue({ kind: "no_worktree" });
@@ -701,5 +716,132 @@ describe("barra de decisión en la app", () => {
     expect((await screen.findAllByText(/El merge se hizo/)).length).toBeGreaterThan(0);
     expect(nueva().disabled).toBe(false);
     expect(screen.queryByText(/Hay una acción en curso. Esperá a que termine/)).toBeNull();
+  });
+});
+
+describe("varias tareas: pestañas y barra de decisión", () => {
+  const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
+  const lista = {
+    base: "b",
+    truncated: false,
+    root_branch: "main",
+    files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+  };
+  const tab = (i: number) => screen.getAllByRole("tab")[i] as HTMLButtonElement;
+  const boton = (n: string) => screen.getByRole("button", { name: n }) as HTMLButtonElement;
+  const apagado = (n: string) => boton(n).disabled;
+  const delDialogo = (n: string) =>
+    [...screen.getByRole("dialog").querySelectorAll("button")].find((b) => b.textContent === n)!;
+  const punto = (i: number) => tab(i).querySelector(".dot")?.className.replace("dot ", "");
+
+  /** Dos tareas (uno y dos) con el mismo agente; la primera ya terminó. Queda elegida la segunda. */
+  async function dosTareas(terminarSegunda: boolean) {
+    tasks.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno", task_id: "t1" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    cambios.list.mockResolvedValue(lista);
+    cambios.file.mockResolvedValue({
+      base: { kind: "missing" },
+      current: { kind: "text", text: "" },
+    });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    act(() => term.onExit?.(0));
+    await arrancarTarea("segunda");
+    if (terminarSegunda) act(() => term.onExit?.(0));
+  }
+  const aplicarEnLaElegida = async () => {
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    fireEvent.click(boton("Aplicar a la rama actual"));
+    await act(async () => {
+      fireEvent.click(delDialogo("Aplicar"));
+    });
+  };
+
+  it("la pestaña muestra el estado en vivo de SU tarea (permiso) y la otra no", async () => {
+    await dosTareas(false);
+    expect(punto(0)).toBe("terminada");
+    await act(async () => {
+      ev.emitir({ task_id: "t2", kind: "permission", tool: "Bash", file: null });
+    });
+    await waitFor(() => expect(punto(1)).toBe("permiso"));
+    expect(punto(0)).toBe("terminada");
+  });
+
+  it("el estado en vivo no se mezcla entre pestañas vivas", async () => {
+    tasks.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno", task_id: "t1" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    await conEquipo([DEV, OTRO]);
+    await arrancarTarea("primera");
+    await arrancarTarea("segunda");
+    await act(async () => {
+      ev.emitir({ task_id: "t1", kind: "permission", tool: "Bash", file: null });
+    });
+    await waitFor(() => expect(punto(0)).toBe("permiso"));
+    expect(punto(1)).toBe("esperando");
+  });
+
+  it("con una acción en curso no se cambia de pestaña, y después sí", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    let terminar!: (v: { cleaned: boolean }) => void;
+    cambios.apply.mockReturnValue(new Promise((ok) => (terminar = ok)));
+    await aplicarEnLaElegida();
+    await waitFor(() => expect(cambios.apply).toHaveBeenCalled());
+    expect(tab(1).disabled).toBe(true);
+    fireEvent.click(tab(1));
+    expect(tab(0).getAttribute("aria-selected")).toBe("true");
+    await act(async () => terminar({ cleaned: true }));
+    await waitFor(() => expect(tab(1).disabled).toBe(false));
+    fireEvent.click(tab(1));
+    expect(tab(1).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("raíz dudosa en A sobrevive al cambio de pestaña; Actualizar en B no la libera, en A sí", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockRejectedValue({ kind: "root_dirty_after_error" });
+    await aplicarEnLaElegida();
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(true));
+    await waitFor(() => expect(tab(1).disabled).toBe(false));
+    fireEvent.click(tab(1));
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    fireEvent.click(boton("Actualizar")); // Actualizar en B
+    fireEvent.click(tab(0));
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(apagado("Rechazar archivo")).toBe(true);
+    expect(apagado("Descartar worktree")).toBe(false);
+    await waitFor(() => expect(boton("Actualizar").disabled).toBe(false));
+    fireEvent.click(boton("Actualizar")); // Actualizar en A
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+  });
+
+  it("una tarea ya aplicada sigue bloqueada al volver a su pestaña", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockResolvedValue({ cleaned: true });
+    await aplicarEnLaElegida();
+    await screen.findByText("Tarea aplicada");
+    fireEvent.click(tab(1));
+    await waitFor(() => expect(apagado("Descartar worktree")).toBe(false));
+    fireEvent.click(tab(0));
+    for (const n of ["Descartar worktree", "Aplicar a la rama actual", "Rechazar archivo"]) {
+      expect(apagado(n), n).toBe(true);
+    }
+  });
+
+  it("merge hecho sin limpiar: al volver a la pestaña solo queda Descartar", async () => {
+    await dosTareas(true);
+    fireEvent.click(tab(0));
+    cambios.apply.mockResolvedValue({ cleaned: false });
+    await aplicarEnLaElegida();
+    await screen.findAllByText(/El merge se hizo/);
+    await waitFor(() => expect(tab(1).disabled).toBe(false));
+    fireEvent.click(tab(1));
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    fireEvent.click(tab(0));
+    expect(apagado("Aplicar a la rama actual")).toBe(true);
+    expect(apagado("Descartar worktree")).toBe(false);
   });
 });

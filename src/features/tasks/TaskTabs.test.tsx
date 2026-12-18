@@ -12,6 +12,9 @@ const T = (key: number, parche: Partial<Task> = {}): Task => ({
   taskId: null,
   estado: "corriendo",
   decision: null,
+  sinLimpiar: false,
+  manual: 0,
+  raizEn: null,
   ...parche,
 });
 
@@ -30,6 +33,15 @@ describe("TaskTabs", () => {
     expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
     fireEvent.click(tabs[0]);
     expect(onElegir).toHaveBeenCalledWith(1);
+  });
+
+  it("con disabled las pestañas no eligen", () => {
+    const onElegir = vi.fn();
+    render(<TaskTabs tasks={[T(1), T(2)]} seleccionada={2} disabled onElegir={onElegir} />);
+    for (const t of screen.getAllByRole("tab"))
+      expect((t as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(onElegir).not.toHaveBeenCalled();
   });
 
   it("el punto sale del estado en vivo o, si no hay, del de la tarea", () => {

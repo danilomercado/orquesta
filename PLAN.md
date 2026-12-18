@@ -592,7 +592,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.4g Estado en vivo de varios agentes y "Nueva tarea" con tareas vivas (pantalla)
 - Archivos: `useAgentEvents.ts` (mapa taskId a estado), `TeamPanel.tsx`, `NewTaskDialog.tsx` (agentes ocupados deshabilitados). Si no entra, se parte en g1/g2. Entró en un solo commit: `useAgentEvents(tareas)` devuelve `estadoDe(taskId)` y `alEscribir(taskId)` con un solo oyente mientras haya alguna tarea viva; `TeamPanel` recibe `vivas`, `ocupados` y `vivos` (por agente) en vez de `tareaViva`/`vivo`.
-- Estado: hecha
+- Arreglos de la auditoría: (B1) `App` pasa `estados={porPestana}` a `TaskTabs`. (B2) con una acción en curso las pestañas se deshabilitan y `elegirPestana` no hace nada; lo que la barra tiene que recordar por tarea (`sinLimpiar`, `raizEn` y el contador `manual` de "Actualizar") vive en `Task` y la barra lo recibe por `inicial` y lo informa con `onRecordar`; `decision` bloquea los tres botones.
+- Estado: hecha; arreglos de la auditoría (pendiente de re-auditoría)
 
 #### Después de T4.4
 - Persistir las tareas en `tasks.json` (Rust, con auditoría): hoy se pierden al cerrar la app.

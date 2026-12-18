@@ -124,6 +124,12 @@ interface Props {
   tareaViva?: boolean;
   /** Cuenta los "Actualizar" que hace Danilo a mano (no los refrescos automáticos). */
   refrescoManual?: number;
+  /** La tarea ya se resolvió (aplicada o descartada): ningún botón sirve. */
+  decision?: Decision | null;
+  /** Lo que la barra recordaba de esta tarea al montarse (vive en `App`, por tarea). */
+  inicial?: { sinLimpiar: boolean; raizEn: number | null };
+  /** Avisa lo que la barra tiene que recordar si se desmonta (cambio de pestaña). */
+  onRecordar?: (r: { sinLimpiar?: boolean; raizEn?: number | null }) => void;
   /** Se llama al terminar cada acción (bien o mal): la lista se vuelve a leer. */
   onHecho: () => void;
   /** Sube a `App` si hay una acción corriendo: mientras dure no se cambia de proyecto ni de tarea. */
@@ -145,16 +151,19 @@ export function DecisionBar({
   cargando = false,
   tareaViva = false,
   refrescoManual = 0,
+  decision = null,
+  inicial,
+  onRecordar,
   onHecho,
   onEnCurso,
   onFin,
 }: Props) {
   const [pedido, setPedido] = useState<Pedido | null>(null);
   const [ocupado, setOcupado] = useState(false);
-  const [fin, setFin] = useState<Fin>(null);
+  const [fin, setFin] = useState<Fin>(inicial?.sinLimpiar ? "sin_limpiar" : null);
   const [aviso, setAviso] = useState<Aviso | null>(null);
   // Si la raíz quedó rara tras un error, Aplicar y Rechazar esperan a un "Actualizar" manual.
-  const [raizEn, setRaizEn] = useState<number | null>(null);
+  const [raizEn, setRaizEn] = useState<number | null>(inicial?.raizEn ?? null);
   // `ocupado` (estado) se actualiza en el próximo render: dos clics seguidos podrían pasar
   // los dos. La ref cambia al instante y es la que de verdad frena la segunda acción.
   const corriendo = useRef(false);
@@ -177,7 +186,7 @@ export function DecisionBar({
   }, [pedido]);
 
   const raizSucia = raizEn !== null && raizEn === refrescoManual;
-  const cerrada = fin === "aplicada" || fin === "descartada";
+  const cerrada = decision !== null || fin === "aplicada" || fin === "descartada";
   const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada;
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
   const soloDescartar = bloqueado || fin === "sin_limpiar" || raizSucia;
@@ -226,6 +235,7 @@ export function DecisionBar({
           onFin("aplicada");
         } else {
           setFin("sin_limpiar");
+          onRecordar?.({ sinLimpiar: true });
           setAviso({
             tipo: "aviso",
             texto:
@@ -235,7 +245,10 @@ export function DecisionBar({
       }
     } catch (e) {
       const fuerte = (e as { kind?: unknown } | null)?.kind === "root_dirty_after_error";
-      if (fuerte) setRaizEn(manualAhora.current);
+      if (fuerte) {
+        setRaizEn(manualAhora.current);
+        onRecordar?.({ raizEn: manualAhora.current });
+      }
       setAviso({ tipo: fuerte ? "fuerte" : "error", texto: changesErrorMessage(e, p.accion) });
     } finally {
       corriendo.current = false;
@@ -260,6 +273,11 @@ export function DecisionBar({
       >
         {aviso?.texto ?? ""}
       </p>
+      {aviso === null && raizSucia && (
+        <p className="note">
+          La raíz del proyecto puede haber quedado a medias. Actualizá la lista y revisala con git.
+        </p>
+      )}
       {tareaViva && <p className="note">La tarea sigue corriendo. Esperá a que termine.</p>}
       {!tareaViva && ramaLarga && (
         <p className="note">

@@ -93,7 +93,6 @@ function App() {
     setAccion(v);
     if (!v) setBloqueado(false);
   }, []);
-  const [manual, setManual] = useState(0);
   const actual = useRef({ project, viva: false });
   useEffect(() => {
     actual.current = { project, viva: algunaViva };
@@ -177,6 +176,11 @@ function App() {
     };
   };
 
+  // Con una acción en curso no se cambia de pestaña: la barra y su resultado son de esa tarea.
+  const elegirPestana = (key: number) => {
+    if (!accionRef.current) seleccionar(key);
+  };
+
   const viva = task?.estado === "corriendo";
   const { estadoDe, alEscribir } = useAgentEvents(
     tasks.map((t) => ({ taskId: t.taskId, terminada: t.estado === "terminada" })),
@@ -241,7 +245,13 @@ function App() {
         ) : (
           <main className="center">
             <div className="head">
-              <TaskTabs tasks={tasks} seleccionada={task?.key ?? null} onElegir={seleccionar} />
+              <TaskTabs
+                tasks={tasks}
+                seleccionada={task?.key ?? null}
+                estados={porPestana}
+                disabled={accion}
+                onElegir={elegirPestana}
+              />
               <section className="task" aria-label="Tarea">
                 <div>
                   {conTarea ? (
@@ -306,7 +316,7 @@ function App() {
                     onElegir={cambios.elegir}
                     refrescarApagado={accion}
                     onRefrescar={() => {
-                      setManual((n) => n + 1);
+                      if (task !== null) cambiar(task.key, { manual: task.manual + 1 });
                       cambios.refrescar();
                     }}
                   />
@@ -375,7 +385,10 @@ function App() {
             rama={cambios.rootBranch}
             cargando={cambios.cargando}
             tareaViva={viva}
-            refrescoManual={manual}
+            refrescoManual={task?.manual ?? 0}
+            decision={task?.decision ?? null}
+            inicial={{ sinLimpiar: task?.sinLimpiar ?? false, raizEn: task?.raizEn ?? null }}
+            onRecordar={(r) => task !== null && cambiar(task.key, r)}
             onHecho={cambios.refrescar}
             onEnCurso={enCurso}
             onFin={(d) => task !== null && cambiar(task.key, { decision: d })}
