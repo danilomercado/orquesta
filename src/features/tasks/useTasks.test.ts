@@ -63,6 +63,22 @@ describe("useTasks", () => {
   });
 });
 
+describe("useTasks: cerrarTodas y cierre tardío", () => {
+  it("después de cerrarTodas, un cerrar tardío no encuentra la tarea", () => {
+    const { result } = renderHook(() => useTasks());
+    let k = 0;
+    act(() => {
+      k = result.current.arrancar("uno", "a", "#FF8A3D");
+    });
+    let encontro = true;
+    act(() => {
+      result.current.cerrarTodas();
+      encontro = result.current.cerrar(k);
+    });
+    expect(encontro).toBe(false);
+  });
+});
+
 describe("useTasks: cerrar", () => {
   function tres() {
     const r = renderHook(() => useTasks());

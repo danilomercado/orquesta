@@ -246,24 +246,27 @@ function TeamRail({
           Nueva tarea
         </button>
       </div>
-      {path !== null && devs.length > 0 && (rechazo != null || (nuevaTarea && !sinCupo)) && (
-        <NewTaskDialog
-          path={path}
-          devs={devs}
-          ocupados={ocupados}
-          inicial={rechazo ?? borrador}
-          error={rechazo?.texto}
-          onArrancar={(prompt, devId) => {
-            setNuevaTarea(false);
-            onRechazoVisto?.();
-            onArrancar(prompt, devId, devs.find((d) => d.id === devId)?.color ?? "");
-          }}
-          onCancelar={() => {
-            setNuevaTarea(false);
-            onRechazoVisto?.();
-          }}
-        />
-      )}
+      {path !== null &&
+        devs.length > 0 &&
+        ((rechazo != null && !accionEnCurso && editando === null) || (nuevaTarea && !sinCupo)) && (
+          <NewTaskDialog
+            key={rechazo ? `r:${rechazo.devId}:${rechazo.prompt}:${rechazo.texto}` : "n"}
+            path={path}
+            devs={devs}
+            ocupados={ocupados}
+            inicial={rechazo ?? borrador}
+            error={rechazo?.texto}
+            onArrancar={(prompt, devId) => {
+              setNuevaTarea(false);
+              onRechazoVisto?.();
+              onArrancar(prompt, devId, devs.find((d) => d.id === devId)?.color ?? "");
+            }}
+            onCancelar={() => {
+              setNuevaTarea(false);
+              onRechazoVisto?.();
+            }}
+          />
+        )}
       {editando !== null && (editando === "nuevo" || enEdicion !== null) && (
         <EditMemberDialog
           key={editando}

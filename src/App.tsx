@@ -181,7 +181,9 @@ function App() {
         const kind = (e as { kind?: unknown } | null)?.kind;
         if (kind === "member_busy" || kind === "too_many_tasks") {
           // Nunca llegó a arrancar: no queda pestaña, y el error se ve en "Nueva tarea".
-          if (cerrar(key)) setRechazo({ prompt, devId, texto: taskErrorMessage(e) });
+          // Si el proyecto ya es otro, el rechazo es de una sesión cerrada: se descarta.
+          if (cerrar(key) && actual.current.project?.path === path)
+            setRechazo({ prompt, devId, texto: taskErrorMessage(e) });
         } else {
           cambiar(key, { estado: "error" });
         }
@@ -258,7 +260,9 @@ function App() {
           vivos={vivos}
           rechazo={rechazo}
           onRechazoVisto={() => setRechazo(null)}
-          onArrancar={arrancar}
+          onArrancar={(p, d, c) => {
+            if (!accionRef.current) arrancar(p, d, c);
+          }}
         />
 
         {project === null ? (

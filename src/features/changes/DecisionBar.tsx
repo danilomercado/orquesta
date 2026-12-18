@@ -278,6 +278,9 @@ export function DecisionBar({
           La raíz del proyecto puede haber quedado a medias. Actualizá la lista y revisala con git.
         </p>
       )}
+      {aviso === null && fin === "sin_limpiar" && (
+        <p className="note">El merge se hizo; falta limpiar. Podés descartar el resto.</p>
+      )}
       {tareaViva && <p className="note">La tarea sigue corriendo. Esperá a que termine.</p>}
       {!tareaViva && ramaLarga && (
         <p className="note">

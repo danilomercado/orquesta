@@ -85,6 +85,7 @@ export function useTasks() {
   }, []);
 
   const cerrarTodas = useCallback(() => {
+    ultimas.current = [];
     setTasks([]);
     setSeleccionada(null);
   }, []);

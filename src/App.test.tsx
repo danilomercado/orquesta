@@ -348,6 +348,32 @@ describe("nueva tarea", () => {
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 
+  it("un rechazo que llega después de cambiar de proyecto no reabre el diálogo en el nuevo", async () => {
+    let rechazar!: (e: unknown) => void;
+    tasks.taskStart.mockReturnValueOnce(
+      new Promise((_ok, no) => {
+        rechazar = no;
+      }),
+    );
+    await conEquipo();
+    await waitFor(() => expect(nueva().disabled).toBe(false));
+    fireEvent.click(nueva());
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), {
+      target: { value: "mi prompt" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    await pedirOtroProyecto();
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
+    await screen.findByRole("button", { name: "otro" });
+    await act(async () => {
+      rechazar({ kind: "member_busy" });
+      await Promise.all(term.launches);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("otro agente tras un member_busy: el diálogo arranca la tarea y el error desaparece", async () => {
     const OTRO = { ...DEV, id: "a2", name: "Opus dev", color: "#5B7CFF" };
     tasks.taskStart

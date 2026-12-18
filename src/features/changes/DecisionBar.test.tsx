@@ -149,6 +149,13 @@ describe("DecisionBar", () => {
     expect(h.invoke).toHaveBeenLastCalledWith("changes_discard", { path: "C:/p", slug: "tarea" });
   });
 
+  it("al volver con el merge hecho y sin limpiar, una nota fija explica por qué solo queda Descartar", () => {
+    const p = props({ inicial: { sinLimpiar: true } as Props["inicial"] });
+    render(<DecisionBar {...p} />);
+    expect(screen.getByText(/El merge se hizo; falta limpiar/)).toBeTruthy();
+    expect(apagado("Descartar worktree")).toBe(false);
+  });
+
   it("descartar: llama al comando y cierra la barra", async () => {
     h.invoke.mockResolvedValueOnce(null);
     montar();

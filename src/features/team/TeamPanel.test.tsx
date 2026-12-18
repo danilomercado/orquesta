@@ -43,6 +43,43 @@ const dialogo = () => screen.getByRole("dialog");
 const escribirNombre = (v: string) =>
   fireEvent.change(within(dialogo()).getByLabelText("Nombre"), { target: { value: v } });
 
+describe("TeamPanel: rechazo de arranque", () => {
+  const R = { prompt: "mi prompt", devId: "a1", texto: "Ese agente ya tiene una tarea corriendo." };
+  const panel = (extra: Partial<Parameters<typeof TeamPanel>[0]> = {}) => (
+    <TeamPanel project={PA} onArrancar={() => {}} {...extra} />
+  );
+
+  it("con una acción en curso el diálogo del rechazo no se abre; se abre al terminar", async () => {
+    const r = render(panel({ rechazo: R, accionEnCurso: true }));
+    await screen.findByText("Sonnet");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    r.rerender(panel({ rechazo: R, accionEnCurso: false }));
+    expect(dialogo()).toBeTruthy();
+  });
+
+  it("con EditMemberDialog abierto no se abre un segundo modal; se abre al cerrar la edición", async () => {
+    const r = render(panel());
+    await screen.findByText("Sonnet");
+    click("Editar Sonnet");
+    r.rerender(panel({ rechazo: R }));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(within(dialogo()).getByLabelText("Nombre")).toBeTruthy();
+    click("Cancelar");
+    expect(within(dialogo()).getByLabelText("Qué tiene que hacer")).toBeTruthy();
+  });
+
+  it("un rechazo que llega con «Nueva tarea» abierta trae el prompt rechazado", async () => {
+    const r = render(panel());
+    await screen.findByText("Sonnet");
+    click("Nueva tarea");
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "otro" } });
+    r.rerender(panel({ rechazo: R }));
+    expect((screen.getByLabelText("Qué tiene que hacer") as HTMLTextAreaElement).value).toBe(
+      "mi prompt",
+    );
+  });
+});
+
 describe("TeamPanel", () => {
   it("sin proyecto: riel vacío y botones deshabilitados", () => {
     render(<TeamPanel project={null} onArrancar={() => {}} />);
