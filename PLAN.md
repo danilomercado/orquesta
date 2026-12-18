@@ -570,8 +570,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.4b Registro de tareas vivas y agente ocupado (Rust)
 - Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/agents/mod.rs`.
-- Detalle: el registro de `hooks/mod.rs` (hoy `task_id` a worktree) pasa a guardar también root y dev_id; `member_busy` y `live_count`; en `start_task` (antes de reservar el slug) `TaskError::MemberBusy` y `TaskError::TooManyTasks` (tope 3), con chequeo y alta bajo un mismo lock.
-- Estado: pendiente
+- Detalle: el registro de `hooks/mod.rs` (antes `task_id` a worktree) guarda por tarea `worktree` (se completa en `set_worktree`), `root` y `dev_id`; `reserve_task` chequea (`MemberBusy` por proyecto + id, luego `TooManyTasks` con tope `MAX_LIVE_TASKS` = 3) y da de alta bajo un mismo lock, solo en memoria; `release_task` y `end_task` la dan de baja (idempotentes); `member_busy` y `live_count` para T4.4g y T5.1. En `start_task`, antes de token, settings, slug y proceso: `TaskError::MemberBusy` y `TaskError::TooManyTasks` (JSON `member_busy`, `too_many_tasks`). Si falla `begin_task` se libera con `release_task`; después lo libera `TaskCleanup`.
+- Estado: hecha (pendiente de auditoría)
 
 #### T4.4c Mensajes nuevos (pantalla)
 - Archivos: `src/features/tasks/tasksApi.ts` (`member_busy`, `too_many_tasks`), `src/features/changes/changesApi.ts` (`project_busy`).

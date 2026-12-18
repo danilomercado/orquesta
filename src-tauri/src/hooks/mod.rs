@@ -24,27 +24,48 @@ pub struct HookPayload {
     pub file: Option<String>,
 }
 
-type Worktrees = Arc<Mutex<HashMap<String, PathBuf>>>;
+/// Máximo de tareas vivas a la vez en toda la app (decisión de Danilo, 2026-12-16).
+/// Queda por debajo de las 8 conexiones simultáneas del servidor de hooks y de los
+/// 16 terminales (PTY) que admite la app.
+pub const MAX_LIVE_TASKS: usize = 3;
 
-/// Servidor + qué worktree corresponde a cada tarea (para sanear rutas).
+/// Una tarea viva. `worktree` se conoce recién cuando `task_start` elige el slug.
+/// `dev_id` es el miembro "desarrolla"; el registro admite cualquier id de miembro
+/// (T5.1 lo usará también para el que audita).
+struct LiveTask {
+    worktree: Option<PathBuf>,
+    root: PathBuf,
+    dev_id: String,
+}
+
+type Live = Arc<Mutex<HashMap<String, LiveTask>>>;
+
+/// Por qué no se pudo reservar una tarea viva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReserveError {
+    MemberBusy,
+    TooManyTasks,
+}
+
+/// Servidor + registro de tareas vivas (`task_id` a worktree, proyecto y agente).
 pub struct Hooks {
     /// Aleatorio por ejecución de la app: va en el nombre de los settings.
     nonce: String,
     server: HookServer,
-    worktrees: Worktrees,
+    live: Live,
 }
 
 impl Hooks {
     /// `emit` recibe el evento ya saneado (en producción: `app.emit`).
     pub fn start(emit: impl Fn(HookPayload) + Send + Sync + 'static) -> std::io::Result<Self> {
-        let worktrees = Worktrees::default();
-        let wt = worktrees.clone();
+        let live = Live::default();
+        let wt = live.clone();
         let server = HookServer::start(move |ev| {
             let dir = wt
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&ev.task)
-                .cloned();
+                .and_then(|t| t.worktree.clone());
             emit(sanitize(ev, dir.as_deref()));
         })?;
         let mut raw = [0u8; 8];
@@ -53,7 +74,7 @@ impl Hooks {
         Ok(Self {
             nonce,
             server,
-            worktrees,
+            live,
         })
     }
 
@@ -69,23 +90,83 @@ impl Hooks {
         self.server.register(task_id.to_string())
     }
 
+    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, LiveTask>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reserva el cupo de una tarea: chequeo y alta bajo el MISMO lock, así dos
+    /// `task_start` simultáneos con el mismo agente no pasan los dos (condición de
+    /// carrera TOCTOU: chequear y anotar por separado deja una ventana en medio).
+    /// Solo hace trabajo en memoria: no hay I/O con el lock tomado. El miembro se
+    /// identifica por proyecto + id (los ids `a1`, `a2` se repiten entre proyectos).
+    /// Se libera con `end_task` o `release_task`.
+    pub fn reserve_task(
+        &self,
+        task_id: &str,
+        root: &Path,
+        dev_id: &str,
+    ) -> Result<(), ReserveError> {
+        let mut map = self.live();
+        if map
+            .values()
+            .any(|t| t.dev_id == dev_id && crate::projects::same_path(&t.root, root))
+        {
+            return Err(ReserveError::MemberBusy);
+        }
+        if map.len() >= MAX_LIVE_TASKS {
+            return Err(ReserveError::TooManyTasks);
+        }
+        map.insert(
+            task_id.to_string(),
+            LiveTask {
+                worktree: None,
+                root: root.to_path_buf(),
+                dev_id: dev_id.to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Suelta una reserva (arranque fallido). Idempotente.
+    pub fn release_task(&self, task_id: &str) {
+        self.live().remove(task_id);
+    }
+
+    /// ¿Ese miembro de ese proyecto tiene una tarea viva? (Lo consumen T4.4g y T5.1.)
+    #[allow(dead_code)]
+    pub fn member_busy(&self, root: &Path, dev_id: &str) -> bool {
+        self.live()
+            .values()
+            .any(|t| t.dev_id == dev_id && crate::projects::same_path(&t.root, root))
+    }
+
+    /// Tareas vivas en toda la app. (Lo consumen T4.4g y T5.1.)
+    #[allow(dead_code)]
+    pub fn live_count(&self) -> usize {
+        self.live().len()
+    }
+
+    /// Anota el worktree de una tarea ya reservada (si no existe, no hace nada).
     pub fn set_worktree(&self, task_id: &str, dir: PathBuf) {
-        let mut map = self.worktrees.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(task_id.to_string(), dir);
+        if let Some(t) = self.live().get_mut(task_id) {
+            t.worktree = Some(dir);
+        }
     }
 
     /// ¿Hay una tarea viva (su `claude` sigue abierto) en este worktree? El registro se
     /// llena en `task_start` y se vacía cuando termina la sesión del PTY.
     pub fn worktree_busy(&self, dir: &Path) -> bool {
-        let map = self.worktrees.lock().unwrap_or_else(|e| e.into_inner());
-        map.values().any(|d| crate::projects::same_path(d, dir))
+        self.live().values().any(|t| {
+            t.worktree
+                .as_deref()
+                .is_some_and(|d| crate::projects::same_path(d, dir))
+        })
     }
 
-    /// Idempotente: desregistra el token y olvida el worktree.
+    /// Idempotente: desregistra el token y olvida la tarea (libera agente y cupo).
     pub fn end_task(&self, token: &str, task_id: &str) {
         self.server.unregister(token);
-        let mut map = self.worktrees.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(task_id);
+        self.release_task(task_id);
     }
 
     pub fn shutdown(&self) {
@@ -280,6 +361,7 @@ mod tests {
     fn worktree_busy_mientras_la_tarea_vive() {
         let h = Hooks::start(|_| {}).unwrap();
         let token = h.begin_task("t-1").unwrap();
+        h.reserve_task("t-1", Path::new(ROOT), "a1").unwrap();
         assert!(!h.worktree_busy(Path::new(WT)));
         h.set_worktree("t-1", PathBuf::from(WT));
         assert!(h.worktree_busy(Path::new(WT)));
@@ -287,6 +369,83 @@ mod tests {
         assert!(!h.worktree_busy(Path::new(r"C:\Users\d\proy\.claude\worktrees\otra")));
         h.end_task(&token, "t-1");
         assert!(!h.worktree_busy(Path::new(WT)));
+        h.shutdown();
+    }
+
+    const ROOT: &str = r"C:\Users\d\proy";
+
+    #[test]
+    fn reservar_ocupa_al_agente_y_el_cupo_y_end_task_los_libera() {
+        let h = Hooks::start(|_| {}).unwrap();
+        let root = Path::new(ROOT);
+        assert!(!h.member_busy(root, "a1"));
+        h.reserve_task("t-1", root, "a1").unwrap();
+        assert!(h.member_busy(root, "a1"));
+        assert!(h.member_busy(Path::new(&ROOT.to_uppercase()), "a1"));
+        assert!(!h.member_busy(root, "a3"));
+        // Otro proyecto: los ids se repiten entre proyectos, no es el mismo miembro.
+        assert!(!h.member_busy(Path::new(r"C:\otro"), "a1"));
+        assert_eq!(
+            h.reserve_task("t-2", root, "a1"),
+            Err(ReserveError::MemberBusy)
+        );
+        assert_eq!(h.live_count(), 1);
+        h.reserve_task("t-3", Path::new(r"C:\otro"), "a1").unwrap();
+        h.reserve_task("t-4", root, "a3").unwrap();
+        assert_eq!(h.live_count(), MAX_LIVE_TASKS);
+        assert_eq!(
+            h.reserve_task("t-5", root, "a9"),
+            Err(ReserveError::TooManyTasks)
+        );
+        // Agente ocupado y sin cupo a la vez: gana member_busy.
+        assert_eq!(
+            h.reserve_task("t-6", root, "a1"),
+            Err(ReserveError::MemberBusy)
+        );
+        assert_eq!(h.live_count(), MAX_LIVE_TASKS, "un rechazo no deja rastro");
+        h.end_task("x", "t-1");
+        assert!(!h.member_busy(root, "a1"));
+        h.reserve_task("t-5", root, "a9").unwrap();
+        h.release_task("t-5");
+        h.release_task("t-5");
+        assert_eq!(h.live_count(), 2);
+        h.shutdown();
+    }
+
+    fn reservar_en_paralelo(h: &Arc<Hooks>, agente: impl Fn(usize) -> String) -> usize {
+        let barrera = Arc::new(std::sync::Barrier::new(8));
+        let hilos: Vec<_> = (0..8)
+            .map(|i| {
+                let (h, b, id) = (h.clone(), barrera.clone(), agente(i));
+                std::thread::spawn(move || {
+                    b.wait();
+                    h.reserve_task(&format!("t-{i}"), Path::new(ROOT), &id)
+                })
+            })
+            .collect();
+        hilos
+            .into_iter()
+            .map(|j| j.join().unwrap())
+            .filter(|r| r.is_ok())
+            .count()
+    }
+
+    #[test]
+    fn reservas_simultaneas_del_mismo_agente_solo_pasa_una() {
+        let h = Arc::new(Hooks::start(|_| {}).unwrap());
+        for _ in 0..20 {
+            assert_eq!(reservar_en_paralelo(&h, |_| "a1".into()), 1);
+            assert_eq!(h.live_count(), 1);
+            for i in 0..8 {
+                h.release_task(&format!("t-{i}"));
+            }
+        }
+        // Agentes distintos: el tope deja pasar exactamente 3 de 8.
+        assert_eq!(
+            reservar_en_paralelo(&h, |i| format!("a{i}")),
+            MAX_LIVE_TASKS
+        );
+        assert_eq!(h.live_count(), MAX_LIVE_TASKS);
         h.shutdown();
     }
 
@@ -299,6 +458,7 @@ mod tests {
         })
         .unwrap();
         let token = h.begin_task("t-9").unwrap();
+        h.reserve_task("t-9", Path::new(ROOT), "a1").unwrap();
         h.set_worktree("t-9", PathBuf::from(WT));
         let file = format!(r"{WT}\src\a.rs").replace('\\', "\\\\");
         let body = format!(
