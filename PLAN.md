@@ -391,7 +391,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 #### T4.1b Las dos versiones de un archivo (Rust)
 - Archivos: `src-tauri/src/git/versions.rs` (nuevo), ajustes en `changes.rs` (`locate`, `list_at`, error `file`) y registro en `lib.rs`/`git/mod.rs`.
 - Detalle: versión base con `git ls-tree -z` + `git cat-file` por sha (no `git show`) y versión actual del worktree, con la ruta validada dentro del worktree (`..` rechazada, canonicalizada).
-- Estado: hecha (pendiente de auditoría). `git/versions.rs`: comando `changes_file(path, slug, file)` que devuelve `{base, current}` con `Version` = `text | binary | too_large | missing`. `file` debe ser una de las rutas de `gather` (lista completa, sin tope y sin leer el disco) (mismas validaciones que `changes_list`, compartidas en `locate`); error nuevo `kind: "file"`. Base por `ls-tree -z` + `cat-file` por sha; actual del disco con la carpeta contenedora canonicalizada dentro del worktree. Tope de 1 MB, BOM UTF-8 quitado.
+- Estado: hecha (auditada). `git/versions.rs`: comando `changes_file(path, slug, file)` que devuelve `{base, current}` con `Version` = `text | binary | too_large | missing`. `file` debe ser una de las rutas de `gather` (lista completa, sin tope y sin leer el disco) (mismas validaciones que `changes_list`, compartidas en `locate`); error nuevo `kind: "file"`. Base por `ls-tree -z` + `cat-file` por sha; actual del disco con la carpeta contenedora canonicalizada dentro del worktree. Tope de 1 MB, BOM UTF-8 quitado.
 - Auditoría: 4de3d6a aprobada con anotaciones; arreglos por amend (nombres que Windows normaliza rechazados en `valid_rel`: terminan en `.` o espacio, `~<dígito>` y reservados con o sin extensión, reusando `is_reserved`; canónico completo igual a la ruta pedida; apertura con `FILE_FLAG_OPEN_REPARSE_POINT` y revalidación sobre el handle; `gather` separado del conteo de líneas).
 - Anotaciones de la auditoría (pendientes):
   - Baja: enlaces duros (`mklink /H`) dentro del worktree hacia un archivo de afuera pasan las verificaciones (haría falta `nNumberOfLinks`); el contenido solo va al front local y el agente ya podía leerlo.
@@ -560,18 +560,18 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.4a Lock por proyecto en las acciones (Rust)
 - Archivos: `src-tauri/src/git/actions.rs`, `src-tauri/src/git/changes.rs` (kind), `src-tauri/src/lib.rs` (`.manage`).
-- Detalle: `ProjectLocks` (conjunto de claves tomadas: ruta canónica en minúsculas) tomado sin esperar (`try_acquire`) en `changes_apply`, `changes_discard` y `changes_reject` después de validar el proyecto y antes de cualquier lectura o git de la acción; si está tomado, kind nuevo `project_busy` sin tocar nada. `changes_list` y `changes_file` no lo toman (solo leen). Sin lock, dos `apply_task` sobre la misma raíz se cruzan: si el merge de B falla por el `index.lock` de A y HEAD todavía no se movió, `after_failed_merge` de B hace `reset -q --merge <head_before>` y puede pisar el merge de A a medio escribir; `teardown` (`worktree remove`, `branch -D`) puede cruzarse con un merge por `packed-refs.lock`. `busy` solo mira el worktree de esa tarea. La clave es el `.git` común del repo (`git_common_dir`, en minúsculas), no la carpeta de trabajo: dos carpetas pueden compartir `.git` y lo que se pisa son los refs y `packed-refs`.
+- Detalle: `ProjectLocks` (conjunto de claves tomadas: `.git` común canónico en minúsculas) tomado sin esperar (`try_acquire`) en `changes_apply`, `changes_discard` y `changes_reject` después de validar el proyecto y antes de cualquier lectura o git de la acción; si está tomado, kind nuevo `project_busy` sin tocar nada. `changes_list` y `changes_file` no lo toman (solo leen). Sin lock, dos `apply_task` sobre la misma raíz se cruzan: si el merge de B falla por el `index.lock` de A y HEAD todavía no se movió, `after_failed_merge` de B hace `reset -q --merge <head_before>` y puede pisar el merge de A a medio escribir; `teardown` (`worktree remove`, `branch -D`) puede cruzarse con un merge por `packed-refs.lock`. `busy` solo mira el worktree de esa tarea. La clave es el `.git` común del repo (`git_common_dir`, en minúsculas), no la carpeta de trabajo: dos carpetas pueden compartir `.git` y lo que se pisa son los refs y `packed-refs`.
 - Notas:
   - El lock es por proceso: no excluye a otra instancia de Orquesta ni a un `git merge` manual de Danilo. La raíz queda cubierta en parte por `still_on`, `in_progress` y `after_failed_merge`. Single-instance o un lock en el `.git` común sería una decisión de arquitectura.
   - Escrituras sin lock aceptadas: `task_start` (`info/exclude`; `worktree add` crea un ref suelto y no toma `packed-refs.lock`) y el agente de otra tarea viva (`gc --auto` puede correr `pack-refs` y chocar con `branch -d`, que da `cleaned: false` y se reintenta, o con el merge, que cae en `after_failed_merge`).
   - Los pánicos que el lock tolera (envenenado, guard que suelta) valen sin `panic = "abort"` (dev y test); en release un pánico cierra la app.
 - Tests: misma raíz anidada (apply, discard y reject frenados y el repo intacto), a mano, proyectos distintos libres, capitalización, lock envenenado, pánico en la acción suelta la clave, JSON `project_busy`.
-- Estado: hecha; arreglos de la auditoría (pendiente de re-auditoría)
+- Estado: hecha (auditada)
 
 #### T4.4b Registro de tareas vivas y agente ocupado (Rust)
 - Archivos: `src-tauri/src/hooks/mod.rs`, `src-tauri/src/agents/mod.rs`.
 - Detalle: el registro de `hooks/mod.rs` (antes `task_id` a worktree) guarda por tarea `worktree` (se completa en `set_worktree`), `root` y `dev_id`; `reserve_task` chequea (`MemberBusy` por proyecto + id, luego `TooManyTasks` con tope `MAX_LIVE_TASKS` = 3) y da de alta bajo un mismo lock, solo en memoria; `release_task` y `end_task` la dan de baja (idempotentes); `member_busy` y `live_count` para T4.4g y T5.1. En `start_task`, antes de token, settings, slug y proceso: `TaskError::MemberBusy` y `TaskError::TooManyTasks` (JSON `member_busy`, `too_many_tasks`). Si falla `begin_task` se libera con `release_task`; después lo libera `TaskCleanup`.
-- Estado: hecha (pendiente de auditoría)
+- Estado: hecha (auditada)
 
 #### T4.4c Mensajes nuevos (pantalla)
 - Archivos: `src/features/tasks/tasksApi.ts` (`member_busy`, `too_many_tasks`), `src/features/changes/changesApi.ts` (`project_busy`).
@@ -655,3 +655,5 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 ### T7.1 Revisión de seguridad e instalador
 - Objetivo: revisar CSP, capabilities, validaciones de rutas y comandos, servidor de hooks, logs; `npm audit` y `cargo audit` en verde; generar el instalador y probarlo con un repo descartable.
 - Estado: pendiente
+- Tests de `agents` lentos: `los_ids_de_tarea_son_unicos` y `al_terminar_la_tarea_se_libera_el_agente_y_el_cupo` esperan hasta 10 s a que termine el `claude` falso. Si aparecen fallos intermitentes, cerrar la terminal en vez de esperar.
+- Tras un `member_busy`, el diálogo "Nueva tarea" preselecciona el mismo agente (el rechazado, si sigue ocupado queda deshabilitado y se elige el primero libre; aceptado).

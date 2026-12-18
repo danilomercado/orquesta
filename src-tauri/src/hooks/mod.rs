@@ -133,7 +133,7 @@ impl Hooks {
     }
 
     /// ¿Ese miembro de ese proyecto tiene una tarea viva? (Lo consumen T4.4g y T5.1.)
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn member_busy(&self, root: &Path, dev_id: &str) -> bool {
         self.live()
             .values()
@@ -141,7 +141,7 @@ impl Hooks {
     }
 
     /// Tareas vivas en toda la app. (Lo consumen T4.4g y T5.1.)
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn live_count(&self) -> usize {
         self.live().len()
     }

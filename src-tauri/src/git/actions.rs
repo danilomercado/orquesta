@@ -58,9 +58,10 @@ impl Drop for ProjectGuard {
 }
 
 /// Corre `action` con el proyecto tomado. Se toma DESPUÉS de validar (`projects::validate`
-/// y `git_common_dir` solo leen; la clave es el `.git` común canónico: dos carpetas de
-/// trabajo pueden compartirlo y lo que se pisa son sus refs y `packed-refs`) y ANTES de cualquier lectura o git de la
-/// acción: el estado que la acción lee (HEAD, rama, índice) no puede cambiar bajo sus pies.
+/// y `git_common_dir` solo leen) y ANTES de cualquier lectura o git de la acción: el estado
+/// que la acción lee (HEAD, rama, índice) no puede cambiar bajo sus pies.
+/// La clave es el `.git` común canónico: dos carpetas de trabajo pueden compartirlo y lo que
+/// se pisa son sus refs y `packed-refs`.
 /// El guard vive hasta que `action` termina. Si está tomado devuelve `ProjectBusy` sin tocar
 /// nada. No se espera: la pantalla permite una acción a la vez, así que esperar solo
 /// escondería un bloqueo.
@@ -1839,11 +1840,7 @@ mod tests {
         let otra = t.path().join("otra");
         std::fs::create_dir_all(&otra).unwrap();
         let gd = canonical(&r.join(".git")).unwrap();
-        let apunta = format!(
-            "gitdir: {}
-",
-            gd.display()
-        );
+        let apunta = format!("gitdir: {}\n", gd.display());
         std::fs::write(otra.join(".git"), apunta).unwrap();
         let l = locks();
         let (pr, po) = (r.to_str().unwrap(), otra.to_str().unwrap());

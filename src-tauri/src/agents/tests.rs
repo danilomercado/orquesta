@@ -891,7 +891,7 @@ fn si_el_arranque_falla_despues_de_reservar_se_libera() {
 }
 
 #[test]
-fn dos_task_start_a_la_vez_con_el_mismo_agente_solo_pasa_uno() {
+fn dos_reservas_a_la_vez_del_mismo_agente_solo_pasa_una() {
     let t = TempDir::new();
     let r = repo(&t);
     // El hijo falso termina enseguida y libera el cupo: se prueba con la reserva
@@ -911,6 +911,18 @@ fn dos_task_start_a_la_vez_con_el_mismo_agente_solo_pasa_uno() {
     let res: Vec<_> = hilos.into_iter().map(|j| j.join().unwrap()).collect();
     assert_eq!(res.iter().filter(|r| r.is_ok()).count(), 1);
     assert!(res.contains(&Err(ReserveError::MemberBusy)));
+}
+
+#[test]
+fn si_el_servidor_de_hooks_esta_apagado_se_libera_la_reserva() {
+    let t = TempDir::new();
+    let r = repo(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    hooks.shutdown();
+    let (res, _rx) = start_with(&m, &hooks, &SlugRegistry::default(), &t, &r, "x", "a1");
+    assert_eq!(res.unwrap_err(), TaskError::Hooks);
+    assert_eq!(hooks.live_count(), 0, "la reserva se soltó");
 }
 
 #[test]
