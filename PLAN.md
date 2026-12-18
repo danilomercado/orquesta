@@ -575,7 +575,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 #### T4.4c Mensajes nuevos (pantalla)
 - Archivos: `src/features/tasks/tasksApi.ts` (`member_busy`, `too_many_tasks`), `src/features/changes/changesApi.ts` (`project_busy`).
-- Estado: pendiente
+- Estado: hecha
 
 #### T4.4d Estado de varias tareas en App (pantalla)
 - Archivos: `src/features/tasks/useTasks.ts` nuevo, `App.tsx`.

@@ -97,6 +97,10 @@ export function taskErrorMessage(e: unknown): string {
       return "El agente elegido ya no está en el equipo o no desarrolla.";
     case "prompt":
       return mensajePrompt(o.reason);
+    case "member_busy":
+      return "Ese agente ya tiene una tarea corriendo en este proyecto.";
+    case "too_many_tasks":
+      return "Ya hay 3 tareas corriendo. Esperá a que termine alguna.";
     case "slug":
       return "No se pudo armar un nombre libre para el worktree.";
     case "claude_missing":
