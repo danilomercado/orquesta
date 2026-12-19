@@ -33,6 +33,7 @@ export function TeamPanel({
   vivos,
   rechazo,
   onRechazoVisto,
+  onEquipo,
   onArrancar,
 }: {
   project: Project | null;
@@ -49,6 +50,8 @@ export function TeamPanel({
   /** Rust rechazó el arranque (agente ocupado o tope): el diálogo se abre con este error. */
   rechazo?: { prompt: string; devId: string; texto: string } | null;
   onRechazoVisto?: () => void;
+  /** Avisa el equipo vigente (al leerlo y al guardarlo): lo usa la barra de decisión. */
+  onEquipo?: (members: TeamMember[]) => void;
   onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const path = project?.path ?? null;
@@ -63,6 +66,7 @@ export function TeamPanel({
       vivos={vivos}
       rechazo={rechazo}
       onRechazoVisto={onRechazoVisto}
+      onEquipo={onEquipo}
       onArrancar={onArrancar}
     />
   );
@@ -77,6 +81,7 @@ function TeamRail({
   vivos,
   rechazo,
   onRechazoVisto,
+  onEquipo,
   onArrancar,
 }: {
   path: string | null;
@@ -87,6 +92,7 @@ function TeamRail({
   vivos?: Readonly<Record<string, EstadoAgente | null>>;
   rechazo?: { prompt: string; devId: string; texto: string } | null;
   onRechazoVisto?: () => void;
+  onEquipo?: (members: TeamMember[]) => void;
   onArrancar: (prompt: string, devId: string, color: string) => void;
 }) {
   const [members, setMembers] = useState<TeamMember[] | null>(null);
@@ -117,6 +123,15 @@ function TeamRail({
     if (path === null) return;
     teamGet(path).then(setMembers, (e) => setLoadError(teamErrorMessage(e, "leer")));
   }, [path]);
+
+  // El equipo sube a `App` cada vez que cambia (leído o guardado).
+  const alEquipo = useRef(onEquipo);
+  useEffect(() => {
+    alEquipo.current = onEquipo;
+  });
+  useEffect(() => {
+    if (members !== null) alEquipo.current?.(members);
+  }, [members]);
 
   /** Manda la lista COMPLETA; muestra lo que Rust devuelve. Devuelve true si guardó. */
   const guardar = async (lista: MemberInput[]): Promise<boolean> => {
@@ -205,7 +220,11 @@ function TeamRail({
                 {esDev && (
                   <span className={`live ${est?.tipo ?? ""}`}>
                     <span className="lv-estado" role="status">
-                      {est === null ? "" : TEXTO_ESTADO[est.tipo]}
+                      {est === null
+                        ? ""
+                        : m.kind === "audita" && est.tipo === "trabajando"
+                          ? "Auditando…"
+                          : TEXTO_ESTADO[est.tipo]}
                     </span>
                     {est?.accion != null && <span className="lv-accion">{est.accion}</span>}
                   </span>

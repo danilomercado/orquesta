@@ -174,3 +174,117 @@ describe("useTasks: rechazo de arranque", () => {
     expect(r.result.current.task?.prompt).toBe("B");
   });
 });
+
+const H = { estado: "ok" as const, observaciones: [], descartadas: 0 };
+const dos = () => {
+  const r = renderHook(() => useTasks());
+  let k1 = 0;
+  let k2 = 0;
+  act(() => {
+    k1 = r.result.current.arrancar("uno", "a", "#FF8A3D");
+    k2 = r.result.current.arrancar("dos", "b", "#FF8A3D");
+  });
+  return { ...r, k1, k2 };
+};
+
+describe("auditoría por tarea", () => {
+  it("auditar crea la auditoría solo en su tarea y cuenta como viva", () => {
+    const { result, k1 } = dos();
+    act(() => result.current.cambiar(k1, { estado: "terminada" }));
+    act(() => result.current.cambiar(result.current.tasks[1].key, { estado: "terminada" }));
+    expect(result.current.algunaViva).toBe(false);
+    act(() => result.current.auditar(k1, "x"));
+    const [a, b] = result.current.tasks;
+    expect(a.auditoria).toMatchObject({ n: 1, auditId: "x", estado: "corriendo", taskId: null });
+    expect(b.auditoria).toBeNull();
+    expect(result.current.algunaViva).toBe(true);
+    expect(result.current.cantidadVivas).toBe(0);
+  });
+
+  it("no se vuelve a auditar con una corriendo; al terminar, la nueva reemplaza todo", () => {
+    const { result, k1 } = dos();
+    act(() => result.current.auditar(k1, "x"));
+    act(() => result.current.cambiarAuditoria(k1, 1, { taskId: "a-1" }));
+    act(() => result.current.recibirHallazgos("a-1", H));
+    act(() => result.current.auditar(k1, "y"));
+    expect(result.current.tasks[0].auditoria).toMatchObject({ n: 1, auditId: "x" });
+    act(() => result.current.cambiarAuditoria(k1, 1, { estado: "terminada" }));
+    act(() => result.current.auditar(k1, "y"));
+    expect(result.current.tasks[0].auditoria).toEqual({
+      n: 2,
+      auditId: "y",
+      taskId: null,
+      ptyId: null,
+      aviso: null,
+      estado: "corriendo",
+      hallazgos: null,
+      error: null,
+    });
+  });
+
+  it("lo que llega de una auditoría vieja o de otra tarea se descarta", () => {
+    const { result, k1 } = dos();
+    act(() => result.current.auditar(k1, "x"));
+    act(() => result.current.cambiarAuditoria(k1, 1, { estado: "terminada" }));
+    act(() => result.current.auditar(k1, "x"));
+    const antes = result.current.tasks;
+    act(() => result.current.cambiarAuditoria(k1, 1, { estado: "error" }));
+    act(() => result.current.cambiarAuditoria(999, 2, { estado: "error" }));
+    expect(result.current.tasks[0].auditoria?.estado).toBe("corriendo");
+    expect(result.current.tasks).toEqual(antes);
+  });
+
+  it("recibirHallazgos solo toca la tarea con ese taskId; uno desconocido se ignora", () => {
+    const { result, k1, k2 } = dos();
+    act(() => result.current.auditar(k1, "x"));
+    act(() => result.current.auditar(k2, "y"));
+    act(() => result.current.cambiarAuditoria(k1, 1, { taskId: "a-1" }));
+    act(() => result.current.cambiarAuditoria(k2, 1, { taskId: "a-2" }));
+    const antes = result.current.tasks;
+    act(() => result.current.recibirHallazgos("a-9", H));
+    expect(result.current.tasks).toBe(antes);
+    act(() => result.current.recibirHallazgos("a-2", H));
+    expect(result.current.tasks.map((t) => t.auditoria?.hallazgos)).toEqual([null, H]);
+  });
+});
+
+describe("un informe inválido no pisa uno válido", () => {
+  const INV = { estado: "invalido" as const, observaciones: [], descartadas: 0 };
+  const H2 = { ...H, descartadas: 3 };
+  const lista = () => {
+    const { result, k1 } = dos();
+    act(() => result.current.auditar(k1, "x"));
+    act(() => result.current.cambiarAuditoria(k1, 1, { taskId: "a-1" }));
+    return result;
+  };
+
+  it("ok y después inválido: se conservan las observaciones y hay aviso", () => {
+    const r = lista();
+    act(() => r.current.recibirHallazgos("a-1", H));
+    act(() => r.current.recibirHallazgos("a-1", INV));
+    expect(r.current.tasks[0].auditoria?.hallazgos).toBe(H);
+    expect(r.current.tasks[0].auditoria?.aviso).toBe(
+      "La última respuesta del auditor no trae un informe; ver en la terminal.",
+    );
+  });
+
+  it("un ok nuevo reemplaza al anterior y limpia el aviso", () => {
+    const r = lista();
+    act(() => r.current.recibirHallazgos("a-1", H));
+    act(() => r.current.recibirHallazgos("a-1", INV));
+    act(() => r.current.recibirHallazgos("a-1", H2));
+    expect(r.current.tasks[0].auditoria?.hallazgos).toBe(H2);
+    expect(r.current.tasks[0].auditoria?.aviso).toBeNull();
+  });
+
+  it("inválido sin ok previo se guarda sin aviso; re-auditar empieza de cero", () => {
+    const r = lista();
+    act(() => r.current.recibirHallazgos("a-1", INV));
+    expect(r.current.tasks[0].auditoria).toMatchObject({ hallazgos: INV, aviso: null });
+    act(() => r.current.recibirHallazgos("a-1", H));
+    act(() => r.current.recibirHallazgos("a-1", INV));
+    act(() => r.current.cambiarAuditoria(r.current.tasks[0].key, 1, { estado: "terminada" }));
+    act(() => r.current.auditar(r.current.tasks[0].key, "x"));
+    expect(r.current.tasks[0].auditoria).toMatchObject({ n: 2, hallazgos: null, aviso: null });
+  });
+});

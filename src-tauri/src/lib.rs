@@ -20,9 +20,15 @@ fn start_hooks(app: &tauri::AppHandle) -> hooks::HooksState {
         hooks::settings::clean_stale(&dir);
     }
     let handle = app.clone();
-    let server = hooks::Hooks::start(move |payload| {
-        let _ = handle.emit("hook-event", payload);
-    });
+    let findings = app.clone();
+    let server = hooks::Hooks::start_with_findings(
+        move |payload| {
+            let _ = handle.emit("hook-event", payload);
+        },
+        move |f| {
+            let _ = findings.emit("audit-findings", f);
+        },
+    );
     hooks::HooksState(server.ok().map(std::sync::Arc::new))
 }
 
@@ -55,6 +61,7 @@ pub fn run() {
             app_name,
             agents::task_start,
             agents::task_preview,
+            agents::audit_run::audit_start,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,

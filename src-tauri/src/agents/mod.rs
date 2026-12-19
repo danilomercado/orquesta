@@ -1,8 +1,11 @@
 //! Agentes: armar y lanzar el comando `claude` por rol.
 //! Nada del prompt ni del rol se loguea ni se devuelve en los errores.
 
+pub(crate) mod audit;
+pub mod audit_run;
 pub mod command;
 mod exclude;
+pub mod findings;
 
 use crate::hooks::{Hooks, HooksState, ReserveError, server::Token, settings};
 use crate::projects::{self, ProjectError, team};
@@ -151,7 +154,10 @@ impl From<CommandError> for TaskError {
                 reason: PromptReason::Hidden,
             },
             CommandError::InvalidSlug => TaskError::Slug,
-            CommandError::InvalidRole => TaskError::Member,
+            CommandError::InvalidRole
+            | CommandError::NotDeveloper
+            | CommandError::NotAuditor
+            | CommandError::InvalidDiffDir => TaskError::Member,
             CommandError::ClaudeNotFound => TaskError::ClaudeMissing,
         }
     }

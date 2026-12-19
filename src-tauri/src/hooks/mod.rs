@@ -4,6 +4,7 @@
 pub mod server;
 pub mod settings;
 
+use crate::agents::findings::{AuditFindingsEvent, parse_findings};
 use crate::projects::team::is_invisible;
 use serde::Serialize;
 use server::{HookEvent, HookKind, HookServer, Token};
@@ -29,13 +30,21 @@ pub struct HookPayload {
 /// 16 terminales (PTY) que admite la app.
 pub const MAX_LIVE_TASKS: usize = 3;
 
-/// Una tarea viva. `worktree` se conoce recién cuando `task_start` elige el slug.
-/// `dev_id` es el miembro "desarrolla"; el registro admite cualquier id de miembro
-/// (T5.1 lo usará también para el que audita).
+/// Qué hace la entrada viva: desarrolla (cuenta para el tope) o audita (no cuenta).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Dev,
+    Audit,
+}
+
+/// Una tarea viva. `worktree` se conoce recién cuando `task_start` elige el slug
+/// (el auditor lo trae desde el principio). `dev_id` es el id del miembro, sea el
+/// que desarrolla o el que audita.
 struct LiveTask {
     worktree: Option<PathBuf>,
     root: PathBuf,
     dev_id: String,
+    role: Role,
 }
 
 type Live = Arc<Mutex<HashMap<String, LiveTask>>>;
@@ -45,6 +54,17 @@ type Live = Arc<Mutex<HashMap<String, LiveTask>>>;
 pub enum ReserveError {
     MemberBusy,
     TooManyTasks,
+}
+
+/// Por qué no se pudo reservar una auditoría.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditReserveError {
+    /// El desarrollo de ese worktree sigue vivo.
+    NotFinished,
+    /// Ya hay una auditoría viva sobre ese worktree.
+    AuditBusy,
+    /// Ese auditor ya está en una tarea viva.
+    MemberBusy,
 }
 
 /// Servidor + registro de tareas vivas (`task_id` a worktree, proyecto y agente).
@@ -57,15 +77,31 @@ pub struct Hooks {
 
 impl Hooks {
     /// `emit` recibe el evento ya saneado (en producción: `app.emit`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start(emit: impl Fn(HookPayload) + Send + Sync + 'static) -> std::io::Result<Self> {
+        Self::start_with_findings(emit, |_| {})
+    }
+
+    /// Como `start`, y ademas `emit_findings` recibe las observaciones de cada `Stop`
+    /// de una auditoria (en produccion: evento `audit-findings`).
+    pub fn start_with_findings(
+        emit: impl Fn(HookPayload) + Send + Sync + 'static,
+        emit_findings: impl Fn(AuditFindingsEvent) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let live = Live::default();
         let wt = live.clone();
-        let server = HookServer::start(move |ev| {
-            let dir = wt
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&ev.task)
-                .and_then(|t| t.worktree.clone());
+        let server = HookServer::start(move |mut ev| {
+            // Sin locks tomados al emitir; el texto crudo se consume aca y no sale.
+            let (dir, role) = {
+                let map = wt.lock().unwrap_or_else(|e| e.into_inner());
+                let t = map.get(&ev.task);
+                (t.and_then(|t| t.worktree.clone()), t.map(|t| t.role))
+            };
+            let text = ev.message.take();
+            if ev.kind == HookKind::Stop && role == Some(Role::Audit) {
+                let f = parse_findings(text.as_deref().unwrap_or(""));
+                emit_findings(AuditFindingsEvent::new(ev.task.clone(), f));
+            }
             emit(sanitize(ev, dir.as_deref()));
         })?;
         let mut raw = [0u8; 8];
@@ -88,6 +124,11 @@ impl Hooks {
 
     pub fn begin_task(&self, task_id: &str) -> std::io::Result<Token> {
         self.server.register(task_id.to_string())
+    }
+
+    /// Token de una auditoria: su `Stop` trae el texto final para sacar las observaciones.
+    pub fn begin_audit(&self, task_id: &str) -> std::io::Result<Token> {
+        self.server.register_audit(task_id.to_string())
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, LiveTask>> {
@@ -113,7 +154,7 @@ impl Hooks {
         {
             return Err(ReserveError::MemberBusy);
         }
-        if map.len() >= MAX_LIVE_TASKS {
+        if map.values().filter(|t| t.role == Role::Dev).count() >= MAX_LIVE_TASKS {
             return Err(ReserveError::TooManyTasks);
         }
         map.insert(
@@ -122,6 +163,48 @@ impl Hooks {
                 worktree: None,
                 root: root.to_path_buf(),
                 dev_id: dev_id.to_string(),
+                role: Role::Dev,
+            },
+        );
+        Ok(())
+    }
+
+    /// Reserva una auditoría sobre `worktree` (ya canónico). Chequeo y alta bajo el
+    /// mismo lock: o pasa una sola, o ninguna. No cuenta para el tope de tareas, pero
+    /// desde el alta `worktree_busy` da verdadero (aplicar, descartar y rechazar
+    /// esperan). Solo memoria: sin I/O con el lock tomado.
+    pub fn reserve_audit(
+        &self,
+        task_id: &str,
+        root: &Path,
+        worktree: &Path,
+        audit_id: &str,
+    ) -> Result<(), AuditReserveError> {
+        let mut map = self.live();
+        let same_wt = |t: &LiveTask| {
+            t.worktree
+                .as_deref()
+                .is_some_and(|d| crate::projects::same_path(d, worktree))
+        };
+        if map.values().any(|t| t.role == Role::Dev && same_wt(t)) {
+            return Err(AuditReserveError::NotFinished);
+        }
+        if map.values().any(|t| t.role == Role::Audit && same_wt(t)) {
+            return Err(AuditReserveError::AuditBusy);
+        }
+        if map
+            .values()
+            .any(|t| t.dev_id == audit_id && crate::projects::same_path(&t.root, root))
+        {
+            return Err(AuditReserveError::MemberBusy);
+        }
+        map.insert(
+            task_id.to_string(),
+            LiveTask {
+                worktree: Some(worktree.to_path_buf()),
+                root: root.to_path_buf(),
+                dev_id: audit_id.to_string(),
+                role: Role::Audit,
             },
         );
         Ok(())
@@ -132,7 +215,7 @@ impl Hooks {
         self.live().remove(task_id);
     }
 
-    /// ¿Ese miembro de ese proyecto tiene una tarea viva? (Lo consume T5.1.)
+    /// ¿Ese miembro de ese proyecto tiene una tarea viva (desarrolla o audita)?
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn member_busy(&self, root: &Path, dev_id: &str) -> bool {
         self.live()
@@ -140,10 +223,10 @@ impl Hooks {
             .any(|t| t.dev_id == dev_id && crate::projects::same_path(&t.root, root))
     }
 
-    /// Tareas vivas en toda la app. (Lo consume T5.1.)
+    /// Tareas de desarrollo vivas en toda la app (las auditorías no cuentan).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn live_count(&self) -> usize {
-        self.live().len()
+        self.live().values().filter(|t| t.role == Role::Dev).count()
     }
 
     /// Anota el worktree de una tarea ya reservada (si no existe, no hace nada).
@@ -153,8 +236,9 @@ impl Hooks {
         }
     }
 
-    /// ¿Hay una tarea viva (su `claude` sigue abierto) en este worktree? El registro se
-    /// llena en `task_start` y se vacía cuando termina la sesión del PTY.
+    /// ¿Hay una tarea viva (su `claude` sigue abierto) en este worktree, de desarrollo
+    /// o de auditoría? El registro se llena en `task_start`/`audit_start` y se vacía
+    /// cuando termina la sesión del PTY.
     pub fn worktree_busy(&self, dir: &Path) -> bool {
         self.live().values().any(|t| {
             t.worktree
@@ -240,6 +324,7 @@ fn relative_in(worktree: &Path, file: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::findings::State;
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::mpsc::channel;
@@ -254,6 +339,7 @@ mod tests {
             tool: tool.map(Into::into),
             file: file.map(Into::into),
             session_id: Some("s".into()),
+            message: None,
         }
     }
 
@@ -446,6 +532,86 @@ mod tests {
             MAX_LIVE_TASKS
         );
         assert_eq!(h.live_count(), MAX_LIVE_TASKS);
+        h.shutdown();
+    }
+
+    fn stop_body(msg: &str) -> String {
+        serde_json::json!({"hook_event_name":"Stop","last_assistant_message":msg}).to_string()
+    }
+
+    #[test]
+    fn el_stop_de_una_auditoria_emite_observaciones_y_el_de_desarrollo_no() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let (ptx, prx) = channel();
+        let ptx = Mutex::new(ptx);
+        let h = Hooks::start_with_findings(
+            move |p| {
+                let _ = ptx.lock().unwrap().send(p);
+            },
+            move |f| {
+                let _ = tx.lock().unwrap().send(f);
+            },
+        )
+        .unwrap();
+        let dev = h.begin_task("t-1").unwrap();
+        h.reserve_task("t-1", Path::new(ROOT), "a1").unwrap();
+        let aud = h.begin_audit("a-1").unwrap();
+        h.reserve_audit("a-1", Path::new(ROOT), Path::new(WT), "a2")
+            .unwrap();
+        let bueno = "```json\n{\"observaciones\":[{\"archivo\":\"a.rs\",\"linea\":2,\"severidad\":\"alta\",\"texto\":\"x\"}]}\n```";
+        // Desarrollo: ni evento de observaciones ni texto.
+        assert_eq!(post(h.port(), &dev, &stop_body(bueno)), 200);
+        assert_eq!(
+            prx.recv_timeout(Duration::from_secs(5)).unwrap().task_id,
+            "t-1"
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        // Auditoria: cada Stop emite el suyo; el segundo reemplaza al primero.
+        assert_eq!(post(h.port(), &aud, &stop_body(bueno)), 200);
+        let f = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((f.task_id.as_str(), f.estado), ("a-1", State::Ok));
+        assert_eq!(f.observaciones.len(), 1);
+        assert_eq!(post(h.port(), &aud, &stop_body("sin bloque")), 200);
+        let f = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(f.estado, State::Invalido);
+        assert!(f.observaciones.is_empty());
+        // Sin texto: invalido. El payload de `hook-event` sigue siendo el de siempre.
+        assert_eq!(post(h.port(), &aud, r#"{"hook_event_name":"Stop"}"#), 200);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().estado,
+            State::Invalido
+        );
+        let p = prx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((p.task_id.as_str(), p.kind), ("a-1", HookKind::Stop));
+        h.shutdown();
+    }
+
+    #[test]
+    fn token_de_auditoria_sin_registro_no_emite_observaciones() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let (ptx, prx) = channel();
+        let ptx = Mutex::new(ptx);
+        let h = Hooks::start_with_findings(
+            move |p| {
+                let _ = ptx.lock().unwrap().send(p);
+            },
+            move |f| {
+                let _ = tx.lock().unwrap().send(f);
+            },
+        )
+        .unwrap();
+        // Token de auditoría sin `reserve_audit`: el registro no tiene la entrada.
+        let aud = h.begin_audit("a-9").unwrap();
+        let bueno = "MARCA-SECRETA-77\n```json\n{\"observaciones\":[]}\n```";
+        assert_eq!(post(h.port(), &aud, &stop_body(bueno)), 200);
+        let p = prx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((p.task_id.as_str(), p.kind), ("a-9", HookKind::Stop));
+        // Nada de observaciones, y el texto se descartó: no sale en nada de lo que se emite.
+        let emitido = serde_json::to_string(&p).unwrap();
+        assert!(!emitido.contains("MARCA-SECRETA-77"), "{emitido}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         h.shutdown();
     }
 

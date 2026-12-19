@@ -255,7 +255,7 @@ fn count_untracked(worktree: &Path, rel: &str) -> (Option<u32>, bool) {
 }
 
 /// Proyecto, slug y worktree ya verificados, y la base de la tarea.
-pub(super) struct Located {
+pub(crate) struct Located {
     /// Ruta canónica del worktree.
     pub worktree: PathBuf,
     pub base: String,
@@ -265,8 +265,14 @@ pub(super) struct Located {
 
 /// Re-valida proyecto, slug y worktree, y calcula la base. Lo comparten
 /// `changes_list` y `changes_file`: las mismas validaciones para los dos.
-pub(super) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
+pub(crate) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
     let (mut loc, wt_head) = locate_dir(path, slug)?;
+    // Un worktree vivo tiene `<wt>\.git` como ARCHIVO. Sin él (una limpieza que falló a
+    // mitad) git, parado en esa carpeta, sube hasta el repo principal y operaría sobre
+    // la raíz del cliente: esa carpeta ya no es una tarea y solo queda Descartar.
+    if !std::fs::symlink_metadata(loc.worktree.join(".git")).is_ok_and(|m| m.is_file()) {
+        return Err(ChangesError::NoWorktree);
+    }
     // Antes de cualquier git sobre el árbol de trabajo (diff, status, restore, add):
     // los filtros y programas de la config local se ejecutarían. `locate_dir` (descartar)
     // no frena: Danilo siempre puede descartar.

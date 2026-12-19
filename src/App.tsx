@@ -6,12 +6,17 @@ import { DecisionBar } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
+import type { TeamMember } from "./features/team/teamApi";
+import { auditErrorMessage, auditStart, type Observacion } from "./features/audit/auditApi";
+import { FindingsPanel } from "./features/audit/FindingsPanel";
+import { useAuditFindings } from "./features/audit/useAuditFindings";
+import type { IrA } from "./features/diff/DiffView";
 import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
 import { TaskTabs } from "./features/tasks/TaskTabs";
-import { useTasks, type Task } from "./features/tasks/useTasks";
+import { useTasks, type Auditoria, type Task } from "./features/tasks/useTasks";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import {
   mismaRuta,
@@ -26,6 +31,21 @@ const DiffView = lazy(() =>
 );
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
+
+/**
+ * Índice de la etapa activa en `STEPS`. La auditoría es opcional: con el desarrollo terminado
+ * y sin auditor corriendo ya toca "Tu revisión".
+ */
+export function etapaActual(t: {
+  estado: "corriendo" | "error" | "terminada";
+  decision: unknown;
+  auditoria: { estado: string } | null;
+}): number {
+  if (t.decision != null) return 2;
+  if (t.auditoria?.estado === "corriendo") return 1;
+  if (t.estado === "terminada") return 2;
+  return 0;
+}
 
 function Mark() {
   return (
@@ -74,12 +94,18 @@ function App() {
     seleccionar,
     arrancar,
     cambiar,
+    auditar,
+    cambiarAuditoria,
+    recibirHallazgos,
     cerrar,
     cerrarTodas,
     algunaViva,
     cantidadVivas,
     ocupados,
   } = useTasks();
+  // Equipo del proyecto abierto (lo lee `TeamPanel`): de ahí salen los que auditan.
+  const [equipo, setEquipo] = useState<TeamMember[]>([]);
+  const auditores = equipo.filter((m) => m.kind === "audita");
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
@@ -120,6 +146,7 @@ function App() {
       if (otro) {
         cerrarTodas();
         setRechazo(null);
+        setEquipo([]);
       }
       setProject(p);
       projectRecent().then(setRecientes, () => {});
@@ -192,6 +219,27 @@ function App() {
     };
   };
 
+  // Lo mismo para el auditor de la tarea: `auditoria.n` identifica CUÁL auditoría es, así lo
+  // que llegue tarde de una anterior (o de una tarea ya cerrada) se descarta.
+  const lanzadorAuditor = (t: Task, a: Auditoria, path: string): Launch => {
+    const { key, slug } = t;
+    return async (rows, cols, canal) => {
+      try {
+        if (slug === null) throw { kind: "slug" };
+        const r = await auditStart(path, slug, a.auditId, rows, cols, canal);
+        cambiarAuditoria(key, a.n, { taskId: r.task_id, ptyId: r.pty_id });
+        return r.pty_id;
+      } catch (e) {
+        const error = auditErrorMessage(e);
+        cambiarAuditoria(key, a.n, { estado: "error", error });
+        throw new LaunchError(error);
+      }
+    };
+  };
+
+  // Salto del diff a la línea de una observación: va con la tarea y el archivo para valer solo ahí.
+  const [salto, setSalto] = useState<{ key: number; archivo: string; irA: IrA } | null>(null);
+
   // Con una acción en curso no se cambia de pestaña: la barra y su resultado son de esa tarea.
   const elegirPestana = (key: number) => {
     if (!accionRef.current) seleccionar(key);
@@ -200,13 +248,24 @@ function App() {
   // Cerrar una pestaña (solo de tareas no vivas, y nunca con una acción en curso).
   const cerrarPestana = (key: number) => {
     if (accionRef.current) return;
-    if (tasks.find((t) => t.key === key)?.estado === "corriendo") return;
+    const t = tasks.find((x) => x.key === key);
+    if (t?.estado === "corriendo" || t?.auditoria?.estado === "corriendo") return;
     cerrar(key);
   };
 
   const viva = task?.estado === "corriendo";
+  // Informes de auditoría: solo de los `a-N` que alguna tarea abierta tiene.
+  useAuditFindings(
+    tasks.flatMap((t) => (t.auditoria?.taskId ? [t.auditoria.taskId] : [])),
+    recibirHallazgos,
+  );
+  // Los `hook-event` del auditor (`a-N`) se escuchan como los de la tarea; los de un id que
+  // ninguna tarea abierta tiene se ignoran solos (el hook solo atiende a los ids que recibe).
   const { estadoDe, alEscribir } = useAgentEvents(
-    tasks.map((t) => ({ taskId: t.taskId, terminada: t.estado === "terminada" })),
+    tasks.flatMap((t) => [
+      { taskId: t.taskId, terminada: t.estado === "terminada" },
+      { taskId: t.auditoria?.taskId ?? null, terminada: t.auditoria?.estado !== "corriendo" },
+    ]),
   );
   // Estado en vivo por agente (para el riel) y por pestaña. Si un agente tiene varias tareas
   // gana la última (las nuevas van al final de la lista); las que fallaron no cuentan.
@@ -218,12 +277,32 @@ function App() {
     vivos[t.devId] = est;
     if (est !== null) porPestana[t.key] = est.tipo;
   }
+  // Quien audita aparece "en vivo" en el riel mientras su terminal corre.
+  for (const t of tasks) {
+    const a = t.auditoria;
+    if (a?.estado !== "corriendo") continue;
+    const est = estadoDe(a.taskId);
+    vivos[a.auditId] = est;
+    // La pestaña también refleja al auditor. Con `a-N` ya conocido, `estadoDe` da "esperando"
+    // hasta el primer evento; sin `a-N` todavía (`audit_start` no respondió) es `null` y se
+    // muestra "trabajando".
+    porPestana[t.key] = est?.tipo ?? "trabajando";
+  }
   const cambios = useChanges(
     project?.path ?? null,
     task?.slug ?? null,
     task?.taskId ?? null,
     task?.estado === "terminada",
   );
+  // Clic en una observación: `archivo` ya se comprobó contra la lista de cambios (el panel solo
+  // enlaza los que están); se elige ese archivo y, si hay línea, el diff va a ella.
+  const irAObservacion = (o: Observacion) => {
+    if (task === null) return;
+    cambios.elegir(o.archivo);
+    setSalto(
+      o.linea === null ? null : { key: task.key, archivo: o.archivo, irA: { linea: o.linea } },
+    );
+  };
   // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
   const borrador =
     task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
@@ -260,6 +339,7 @@ function App() {
           vivos={vivos}
           rechazo={rechazo}
           onRechazoVisto={() => setRechazo(null)}
+          onEquipo={setEquipo}
           onArrancar={(p, d, c) => {
             if (!accionRef.current) arrancar(p, d, c);
           }}
@@ -315,12 +395,19 @@ function App() {
                   )}
                 </div>
                 <div className="steps" aria-label="Progreso">
-                  {STEPS.map((step, i) => (
-                    <div className={i === 0 && conTarea ? "step on" : "step"} key={step}>
-                      <div className="bar" />
-                      <span>{step}</span>
-                    </div>
-                  ))}
+                  {STEPS.map((step, i) => {
+                    const etapa = conTarea ? etapaActual(task) : -1;
+                    return (
+                      <div
+                        className={i === etapa ? "step on" : i < etapa ? "step done" : "step"}
+                        aria-current={i === etapa ? "step" : undefined}
+                        key={step}
+                      >
+                        <div className="bar" />
+                        <span>{step}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             </div>
@@ -341,7 +428,10 @@ function App() {
                     truncated={cambios.truncated}
                     error={cambios.error}
                     cargando={cambios.cargando}
-                    onElegir={cambios.elegir}
+                    onElegir={(f) => {
+                      setSalto(null); // el salto vale una vez: elegir desde la lista no lo repite
+                      cambios.elegir(f);
+                    }}
                     refrescarApagado={accion}
                     onRefrescar={() => {
                       if (task !== null) cambiar(task.key, { manual: task.manual + 1 });
@@ -370,6 +460,11 @@ function App() {
                           path={cambios.seleccionado}
                           base={cambios.versiones.base}
                           current={cambios.versiones.current}
+                          irA={
+                            salto?.key === task?.key && salto?.archivo === cambios.seleccionado
+                              ? salto?.irA
+                              : undefined
+                          }
                         />
                       </Suspense>
                     </DiffBoundary>
@@ -392,7 +487,28 @@ function App() {
                 ))}
               </div>
               <div className="pane">
-                <Terminal key={project.path} launch={null} />
+                {tasks.length === 0 && <Terminal key={project.path} launch={null} />}
+                {/* Una por tarea y todas montadas, como las de desarrollo: cada auditoría
+                    (`n`) es una terminal nueva; cerrar la tarea o el proyecto la cierra. */}
+                {tasks.map((t) => {
+                  const a = t.auditoria;
+                  return (
+                    <div
+                      className="task-term"
+                      key={`${project.path}:${t.key}:${a?.n ?? 0}:audit`}
+                      hidden={t !== task}
+                    >
+                      <Terminal
+                        launch={a === null ? null : lanzadorAuditor(t, a, project.path)}
+                        cerrada={a?.cerrada === true}
+                        onInput={() => alEscribir(a?.taskId ?? null)}
+                        onExit={() =>
+                          a !== null && cambiarAuditoria(t.key, a.n, { estado: "terminada" })
+                        }
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </main>
@@ -401,9 +517,11 @@ function App() {
         <aside className="audit" aria-label="Auditoría">
           <h2>Auditoría</h2>
           <div className="finds">
-            <div className="empty">
-              <b>Sin observaciones.</b>Lo que encuentre quien audita aparece acá.
-            </div>
+            <FindingsPanel
+              auditoria={task?.auditoria ?? null}
+              archivos={task?.decision == null ? (cambios.files?.map((f) => f.path) ?? null) : null}
+              onIr={irAObservacion}
+            />
           </div>
           <DecisionBar
             key={`${project?.path ?? ""}\n${task?.slug ?? ""}`}
@@ -413,6 +531,18 @@ function App() {
             rama={cambios.rootBranch}
             cargando={cambios.cargando}
             tareaViva={viva}
+            terminada={task?.estado === "terminada"}
+            auditores={auditores}
+            auditando={task?.auditoria?.estado === "corriendo"}
+            auditoriaPty={task?.auditoria?.ptyId ?? null}
+            conInforme={task?.auditoria?.hallazgos?.estado === "ok"}
+            onAuditoriaTerminada={() => {
+              const a = task?.auditoria;
+              if (task !== null && a != null)
+                cambiarAuditoria(task.key, a.n, { estado: "terminada", cerrada: true });
+            }}
+            auditada={task?.auditoria != null}
+            onAuditar={(id) => task !== null && auditar(task.key, id)}
             refrescoManual={task?.manual ?? 0}
             decision={task?.decision ?? null}
             inicial={{ sinLimpiar: task?.sinLimpiar ?? false, raizEn: task?.raizEn ?? null }}

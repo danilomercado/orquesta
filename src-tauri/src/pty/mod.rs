@@ -7,7 +7,7 @@
 compile_error!("Orquesta solo compila en Windows");
 
 #[cfg(windows)]
-mod job;
+pub(crate) mod job;
 mod utf8;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};

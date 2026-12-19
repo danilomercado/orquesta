@@ -15,6 +15,7 @@ const T = (key: number, parche: Partial<Task> = {}): Task => ({
   sinLimpiar: false,
   manual: 0,
   raizEn: null,
+  auditoria: null,
   ...parche,
 });
 

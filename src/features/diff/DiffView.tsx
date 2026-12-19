@@ -4,10 +4,17 @@ import type { Version } from "../changes/changesApi";
 import { languageFor } from "./languages";
 import { setupMonaco, THEME } from "./monaco";
 
+/** Pedido de llevar el diff a una línea del lado modificado. Cada clic crea un objeto nuevo. */
+export interface IrA {
+  linea: number;
+}
+
 interface Props {
   path: string;
   base: Version;
   current: Version;
+  /** Si llega, el lado modificado se centra en esa línea (con el texto ya cargado). */
+  irA?: IrA;
 }
 
 const OPTIONS = {
@@ -31,8 +38,32 @@ const OPTIONS = {
 const textOf = (v: Version) => (v.kind === "text" ? v.text : "");
 
 /** Diff de solo lectura de un archivo. Los textos van como modelos de Monaco, nunca como HTML. */
-export function DiffView({ path, base, current }: Props) {
+export function DiffView({ path, base, current, irA }: Props) {
   const editor = useRef<Parameters<DiffOnMount>[0] | null>(null);
+  // Salto pendiente: se cumple cuando el editor existe y el modelo ya tiene el texto actual
+  // (la librería crea el editor y carga los textos después del primer render).
+  const pendiente = useRef<IrA | null>(null);
+  const textoActual = textOf(current);
+  // Monaco elige el fin de línea del modelo (el mayoritario: un archivo CRLF queda en "\r\n"),
+  // así que se le pide el texto con "\n" (`getValue(1)`, EndOfLinePreference.LF) y se compara
+  // contra el texto del archivo llevado a "\n".
+  const normalizado = textoActual.replace(/\r\n?/g, "\n");
+  const revelar = () => {
+    const p = pendiente.current;
+    const lado = editor.current?.getModifiedEditor();
+    const modelo = lado?.getModel();
+    if (p === null || !lado || !modelo || modelo.getValue(1) !== normalizado) return;
+    const linea = Math.max(1, Math.min(p.linea, modelo.getLineCount()));
+    lado.revealLineInCenter(linea);
+    lado.setPosition({ lineNumber: linea, column: 1 });
+    pendiente.current = null;
+  };
+  useEffect(() => {
+    pendiente.current = irA ?? null;
+    revelar();
+    // `revelar` solo lee refs y `textoActual`: se reintenta cuando cambian el pedido o el texto.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [irA, textoActual]);
   // Al desmontar, `DiffEditor` (4.7) dispone los modelos ANTES de que el widget suelte los
   // suyos y Monaco tira "TextModel got disposed before DiffEditorWidget model got reset".
   // React corre el cleanup del padre antes que el del hijo, así que este corre primero:
@@ -74,6 +105,7 @@ export function DiffView({ path, base, current }: Props) {
       options={OPTIONS}
       onMount={(ed) => {
         editor.current = ed;
+        revelar();
       }}
     />
   );

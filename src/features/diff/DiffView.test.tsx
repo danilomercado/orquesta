@@ -35,8 +35,25 @@ const modelos = {
   original: { dispose: vi.fn(() => h.log.push("modelo original dispuesto")) },
   modified: { dispose: vi.fn(() => h.log.push("modelo modificado dispuesto")) },
 };
+const lado = {
+  texto: "uno\ndos\ntres",
+  getModel: () => ({
+    // Como Monaco: el modelo usa el fin de línea mayoritario ("\r\n" si los CR son más de la
+    // mitad de los saltos) y `getValue()` lo devuelve así; con 1 (LF) lo lleva todo a "\n".
+    getValue: (pref?: number) => {
+      const partes = lado.texto.split(/\r\n|\r|\n/);
+      const saltos = partes.length - 1;
+      const cr = (lado.texto.match(/\r/g) ?? []).length;
+      return partes.join(pref === 1 ? "\n" : cr > saltos / 2 ? "\r\n" : "\n");
+    },
+    getLineCount: () => lado.texto.replace(/\r\n?/g, "\n").split("\n").length,
+  }),
+  revealLineInCenter: vi.fn(),
+  setPosition: vi.fn(),
+};
 const fakeEditor = {
   current: modelos as typeof modelos | null,
+  getModifiedEditor: () => lado,
   getModel() {
     return this.current;
   },
@@ -54,6 +71,7 @@ afterEach(() => {
   vi.clearAllMocks();
   h.log.length = 0;
   fakeEditor.current = modelos;
+  lado.texto = "uno\ndos\ntres";
 });
 
 describe("DiffView", () => {
@@ -144,5 +162,82 @@ describe("DiffView", () => {
       throw new Error("editor disposed");
     });
     expect(() => unmount()).not.toThrow();
+  });
+
+  describe("irA", () => {
+    const base = { kind: "text", text: "" } as const;
+    const actual = { kind: "text", text: "uno\ndos\ntres" } as const;
+
+    it("centra el lado modificado en la línea pedida", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 2 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(2);
+      expect(lado.setPosition).toHaveBeenCalledWith({ lineNumber: 2, column: 1 });
+    });
+
+    it("sin irA no mueve nada", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} />);
+      expect(lado.revealLineInCenter).not.toHaveBeenCalled();
+    });
+
+    it("una línea pasada del final se acota; 0 sube a 1", () => {
+      const r = render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 99 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenLastCalledWith(3);
+      r.rerender(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 0 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenLastCalledWith(1);
+    });
+
+    it("espera a que el modelo tenga el texto actual y recién ahí salta", () => {
+      lado.texto = "";
+      const ir = { linea: 3 };
+      const r = render(<DiffView path="a.ts" base={base} current={actual} irA={ir} />);
+      expect(lado.revealLineInCenter).not.toHaveBeenCalled();
+      // Llega el texto nuevo: el modelo se actualiza y el salto pendiente se cumple una vez.
+      const nuevo = { kind: "text", text: "uno\ndos\ntres\ncuatro" } as const;
+      lado.texto = nuevo.text;
+      r.rerender(<DiffView path="a.ts" base={base} current={nuevo} irA={ir} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(3);
+      r.rerender(<DiffView path="a.ts" base={base} current={nuevo} irA={ir} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+    });
+
+    it("con fin de línea mezclado igual salta (se compara normalizado)", () => {
+      const mezcla = { kind: "text", text: "uno\r\ndos\rtres\ncuatro" } as const;
+      lado.texto = mezcla.text;
+      render(<DiffView path="a.ts" base={base} current={mezcla} irA={{ linea: 4 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(4);
+    });
+
+    it("archivo CRLF puro: salta aunque el modelo guarde \r\n", () => {
+      const crlf = { kind: "text", text: "uno\r\ndos\r\ntres" } as const;
+      lado.texto = crlf.text;
+      expect(lado.getModel().getValue()).toBe(crlf.text);
+      render(<DiffView path="a.ts" base={base} current={crlf} irA={{ linea: 3 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(3);
+    });
+
+    it("mezcla con predominio CRLF: salta", () => {
+      const mezcla = { kind: "text", text: "a\r\nb\r\nc\r\nd\ne" } as const;
+      lado.texto = mezcla.text;
+      expect(lado.getModel().getValue()).toContain("\r\n");
+      render(<DiffView path="a.ts" base={base} current={mezcla} irA={{ linea: 5 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(5);
+    });
+
+    it("LF puro sigue saltando; texto distinto no salta", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 2 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+      cleanup();
+      lado.revealLineInCenter.mockClear();
+      lado.texto = "otro\r\ntexto";
+      render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 2 }} />);
+      expect(lado.revealLineInCenter).not.toHaveBeenCalled();
+    });
+
+    it("un clic nuevo (otro objeto irA) vuelve a saltar", () => {
+      const r = render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 1 }} />);
+      r.rerender(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 1 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(2);
+    });
   });
 });

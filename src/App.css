@@ -382,6 +382,20 @@ kbd {
   border-left: 1px solid var(--line);
   justify-content: flex-end;
 }
+/* Angosto (celular): las observaciones a todo el ancho y las decisiones debajo. */
+@media (max-width: 640px) {
+  .app.portrait .audit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(120px, 1fr) auto;
+    overflow-y: auto;
+  }
+  .app.portrait .decide {
+    grid-column: 1;
+    grid-row: 3;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
 .xterm-host {
   height: 100%;
   overflow: hidden;
@@ -406,6 +420,9 @@ kbd {
 
 .step.on .bar {
   background: var(--ink-x);
+}
+.step.done .bar {
+  background: var(--faint);
 }
 .task h1 {
   overflow: hidden;
@@ -950,4 +967,94 @@ button.crumb {
 }
 .tab-x:disabled {
   opacity: 0.4;
+}
+.audit-pick {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.audit-pick > .btn {
+  width: 100%;
+}
+.audit-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.obs-lista {
+  padding: 4px 0 8px;
+}
+.obs-lista ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.obs-sev {
+  margin: 0;
+  padding: 10px 16px 4px;
+  font: 600 11.5px var(--ui);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.obs-sev span {
+  color: var(--faint);
+  font-weight: 500;
+}
+.obs-sev.alta {
+  color: var(--bad);
+}
+.obs-sev.media {
+  color: var(--agent-yellow);
+}
+.obs {
+  border-left: 2px solid var(--line);
+  margin: 2px 0;
+}
+.obs.alta {
+  border-left-color: var(--bad);
+}
+.obs.media {
+  border-left-color: var(--agent-yellow);
+}
+.obs-link,
+.obs-plana {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 16px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: 0;
+}
+.obs-link {
+  cursor: pointer;
+}
+.obs-link:hover,
+.obs-link:focus-visible {
+  background: var(--raised);
+}
+.obs-donde {
+  font: 12px var(--mono);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.obs-link .obs-donde {
+  color: var(--ink-x);
+}
+.obs-texto {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.obs-aviso {
+  margin: 8px 16px;
 }

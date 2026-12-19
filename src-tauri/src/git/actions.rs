@@ -57,30 +57,37 @@ impl Drop for ProjectGuard {
     }
 }
 
-/// Corre `action` con el proyecto tomado. Se toma DESPUÉS de validar (`projects::validate`
+/// Toma el proyecto de `path` sin esperar. Se toma DESPUÉS de validar (`projects::validate`
 /// y `git_common_dir` solo leen) y ANTES de cualquier lectura o git de la acción: el estado
 /// que la acción lee (HEAD, rama, índice) no puede cambiar bajo sus pies.
 /// La clave es el `.git` común canónico: dos carpetas de trabajo pueden compartirlo y lo que
-/// se pisa son sus refs y `packed-refs`.
-/// El guard vive hasta que `action` termina. Si está tomado devuelve `ProjectBusy` sin tocar
+/// se pisa son sus refs y `packed-refs`. Si está tomado devuelve `ProjectBusy` sin tocar
 /// nada. No se espera: la pantalla permite una acción a la vez, así que esperar solo
-/// escondería un bloqueo.
+/// escondería un bloqueo. El guard suelta la clave al salir de alcance.
+pub(crate) fn lock_project(
+    locks: &Arc<ProjectLocks>,
+    path: &str,
+) -> Result<ProjectGuard, ChangesError> {
+    let project = projects::validate(path)?;
+    let common = projects::git_common_dir(Path::new(&project.path))?;
+    let key = common.to_str().ok_or(ChangesError::GitError)?;
+    locks.try_acquire(key).ok_or(ChangesError::ProjectBusy)
+}
+
+/// Corre `action` con el proyecto tomado (ver `lock_project`) hasta que `action` termina.
 fn with_project<T>(
     locks: &Arc<ProjectLocks>,
     path: &str,
     action: impl FnOnce() -> Result<T, ChangesError>,
 ) -> Result<T, ChangesError> {
-    let project = projects::validate(path)?;
-    let common = projects::git_common_dir(Path::new(&project.path))?;
-    let key = common.to_str().ok_or(ChangesError::GitError)?;
-    let _guard = locks.try_acquire(key).ok_or(ChangesError::ProjectBusy)?;
+    let _guard = lock_project(locks, path)?;
     action()
 }
 
 /// Carpeta vacía y absoluta para `core.hooksPath`: un repo puede tener hooks que
 /// serían código ajeno. Se crea si falta y tiene que estar vacía (mismo patrón que
 /// `project_init`).
-fn check_empty_hooks(dir: &Path) -> Result<(), ChangesError> {
+pub(crate) fn check_empty_hooks(dir: &Path) -> Result<(), ChangesError> {
     if !dir.is_absolute() || std::fs::create_dir_all(dir).is_err() {
         return Err(ChangesError::GitError);
     }
@@ -448,14 +455,36 @@ fn inspect(
     })
 }
 
+/// Quita el `.git` del worktree sin seguir enlaces: archivo (lo normal) o enlace/junction
+/// se quitan como entrada; una carpeta se borra entera (`remove_dir_all` no sigue enlaces
+/// de adentro). Ausente no es error.
+fn quitar_dot_git(dot_git: &Path) -> Result<(), ChangesError> {
+    let meta = match std::fs::symlink_metadata(dot_git) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(ChangesError::GitError),
+    };
+    let r = if meta.file_type().is_symlink() {
+        // Enlace a archivo: `remove_file`; en Windows un enlace o junction a carpeta
+        // se quita con `remove_dir` (solo el enlace, no el destino).
+        std::fs::remove_file(dot_git).or_else(|_| std::fs::remove_dir(dot_git))
+    } else if meta.is_dir() {
+        std::fs::remove_dir_all(dot_git)
+    } else {
+        std::fs::remove_file(dot_git)
+    };
+    r.map_err(|_| ChangesError::GitError)
+}
+
 /// Quita el worktree de la tarea y su rama. `rama`: `-D` (descartar: los cambios se
 /// pierden, la UI ya pidió confirmación) o `-d` (después de un merge: solo borra si la
 /// rama está mergeada). Orden:
-/// 1. `worktree unlock` solo si está bloqueado (`claude` lo deja así);
-/// 2. la carpeta se borra con `remove_dir_all` y NO con `git worktree remove`: git 2.48
-///    en Windows sigue las junctions de adentro del worktree y vacía lo que hay afuera
+/// 1. primero se borra su `.git` y después la carpeta, con `remove_dir_all` y NO con
+///    `git worktree remove`: git 2.48 en Windows sigue las junctions de adentro del worktree y vacía lo que hay afuera
 ///    (por ejemplo `node_modules` enlazados), mientras que `remove_dir_all` de Rust
 ///    borra por handle y una junction se quita como enlace, sin tocar el destino;
+/// 2. `worktree unlock` solo si está bloqueado (`claude` lo deja así), ya con la carpeta
+///    ausente;
 /// 3. `git worktree remove` SIN `--force`, ya con la carpeta ausente: solo borra la
 ///    entrada administrativa de esta tarea (no `prune`, que limpiaría las de todos los
 ///    worktrees con la carpeta ausente), y se verifica que ya no esté;
@@ -466,13 +495,19 @@ fn inspect(
 fn teardown(task: &Task, hooks: &Path, rama: &str) -> Result<(), ChangesError> {
     let root = &task.root;
     let dir = task.esperado.to_str().ok_or(ChangesError::GitError)?;
-    if task.mine.is_some_and(|i| task.entries[i].locked) {
-        write_git(root, hooks, &["worktree", "unlock", dir])?;
-    }
     if let Some(l) = &task.loc {
+        // Primero el `.git`: si `remove_dir_all` falla a mitad, la carpeta que queda ya no
+        // es un worktree. `locate` (y con él `audit_start`) se apoya en eso para no operar
+        // sobre una tarea con la limpieza a medias.
+        quitar_dot_git(&l.worktree.join(".git"))?;
         std::fs::remove_dir_all(&l.worktree).map_err(|_| ChangesError::GitError)?;
     }
     if task.mine.is_some() {
+        // El desbloqueo va DESPUÉS de borrar la carpeta: si el borrado falla a mitad, la
+        // entrada sigue bloqueada y un `prune` no se la lleva.
+        if task.mine.is_some_and(|i| task.entries[i].locked) {
+            write_git(root, hooks, &["worktree", "unlock", dir])?;
+        }
         write_git(root, hooks, &["worktree", "remove", dir])?;
         if listed(&worktree_entries(root)?, &task.esperado) {
             return Err(ChangesError::GitError);
@@ -1117,16 +1152,8 @@ mod tests {
         // `restore`: `a[1].txt` como comodín también restauraría `a1.txt`.
         put(&wt, "a[1].txt", b"cambiado corchetes\n");
         rej(&t, &r, "a[1].txt").unwrap();
-        assert_eq!(
-            leer(&wt.join("a[1].txt")),
-            "base corchetes
-"
-        );
-        assert_eq!(
-            leer(&wt.join("a1.txt")),
-            "cambiado
-"
-        ); // en disco
+        assert_eq!(leer(&wt.join("a[1].txt")), "base corchetes\n");
+        assert_eq!(leer(&wt.join("a1.txt")), "cambiado\n"); // en disco
         assert_eq!(indice("a1.txt"), antes); // y en el índice
     }
 
@@ -1254,11 +1281,7 @@ mod tests {
         put(&wt, "dir", b"ahora soy un archivo\n");
         assert!(listados(&r).contains(&"dir/x.txt".to_string()));
         assert_eq!(rej(&t, &r, "dir/x.txt"), Err(ChangesError::File));
-        assert_eq!(
-            leer(&wt.join("dir")),
-            "ahora soy un archivo
-"
-        );
+        assert_eq!(leer(&wt.join("dir")), "ahora soy un archivo\n");
     }
 
     #[test]
@@ -1352,6 +1375,34 @@ mod tests {
         assert_eq!(lista.matches("worktree ").count(), 1);
         // Descartada: ya no existe.
         assert_eq!(desc(&t, &r, "tarea"), Err(ChangesError::NoWorktree));
+    }
+
+    #[test]
+    fn mientras_audita_aplicar_descartar_y_rechazar_son_busy() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(&wt, "mod.txt", b"cambio\n");
+        let hooks = t.path().join("h");
+        let h = crate::hooks::Hooks::start(|_| {}).unwrap();
+        let root = Path::new(r.to_str().unwrap());
+        h.reserve_audit("a-1", root, &wt, "a2").unwrap();
+        let busy = |d: &Path| h.worktree_busy(d);
+        let p = r.to_str().unwrap();
+        assert_eq!(
+            reject_file(&busy, &hooks, p, "tarea", "mod.txt"),
+            Err(ChangesError::Busy)
+        );
+        assert_eq!(
+            discard_worktree(&busy, &siempre, &hooks, p, "tarea"),
+            Err(ChangesError::Busy)
+        );
+        assert_eq!(
+            apply_task(&busy, &hooks, p, "tarea", "master"),
+            Err(ChangesError::Busy)
+        );
+        assert!(wt.exists());
+        h.release_task("a-1");
+        assert!(!busy(&wt));
     }
 
     #[test]
@@ -1496,6 +1547,79 @@ mod tests {
         assert!(salida(&r, &["worktree", "list", "--porcelain"]).contains("locked"));
         desc(&t, &r, "tarea").unwrap();
         assert!(!wt.exists());
+        assert!(!ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Con el `.git` borrado el worktree sigue en `worktree list`, pero git parado ahí subiría al
+    /// repo principal: ni listar, ni aplicar, ni rechazar tocan nada; Descartar lo limpia.
+    #[test]
+    fn sin_su_git_el_worktree_no_es_tarea_y_solo_queda_descartar() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        let antes = salida(&r, &["status", "--porcelain"]);
+        let rama = salida(&r, &["rev-parse", "HEAD"]);
+        let p = r.to_str().unwrap();
+        assert!(matches!(locate(p, "tarea"), Err(ChangesError::NoWorktree)));
+        assert_eq!(rej(&t, &r, "mod.txt"), Err(ChangesError::NoWorktree));
+        assert_eq!(ap(&t, &r), Err(ChangesError::NoWorktree));
+        assert_eq!(salida(&r, &["status", "--porcelain"]), antes);
+        assert_eq!(salida(&r, &["rev-parse", "HEAD"]), rama);
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Un `.git` que es carpeta (no archivo) tampoco es un worktree, y Descartar avanza.
+    #[test]
+    fn descartar_con_el_git_reemplazado_por_una_carpeta() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        put(&wt, ".git/dentro.txt", b"x\n");
+        assert!(matches!(
+            locate(r.to_str().unwrap(), "tarea"),
+            Err(ChangesError::NoWorktree)
+        ));
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// El `.git` como junction se quita como enlace: el destino queda intacto.
+    #[test]
+    fn descartar_con_el_git_como_junction_no_toca_el_destino() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let fuera = t.path().join("fuera-git");
+        put(&fuera, "intacto.txt", b"i\n");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        if !junction(&wt.join(".git"), &fuera) {
+            return;
+        }
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists());
+        assert_eq!(leer(&fuera.join("intacto.txt")), "i\n");
+    }
+
+    /// `worktree unlock` se hace con la carpeta ya ausente: tiene que funcionar igual.
+    #[test]
+    fn descartar_bloqueado_con_la_carpeta_ya_ausente() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(
+            &r,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "claude",
+                wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&wt).unwrap();
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!salida(&r, &["worktree", "list", "--porcelain"]).contains("tarea"));
         assert!(!ramas(&r).contains("worktree-tarea"));
     }
 
@@ -1931,36 +2055,12 @@ mod tests {
         let t = TempDir::new();
         let (r, wt) = setup(&t);
         identidad(&r);
-        put(
-            &wt,
-            "mod.txt",
-            b"1
-2
-3
-4
-",
-        );
-        put(
-            &wt,
-            "dir/nuevo.txt",
-            b"n
-",
-        ); // sin seguimiento
+        put(&wt, "mod.txt", b"1\n2\n3\n4\n");
+        put(&wt, "dir/nuevo.txt", b"n\n"); // sin seguimiento
         std::fs::remove_file(wt.join("borrar.txt")).unwrap();
         assert_eq!(ap(&t, &r), Ok(Applied { cleaned: true }));
-        assert_eq!(
-            leer(&r.join("mod.txt")),
-            "1
-2
-3
-4
-"
-        );
-        assert_eq!(
-            leer(&r.join("dir/nuevo.txt")),
-            "n
-"
-        );
+        assert_eq!(leer(&r.join("mod.txt")), "1\n2\n3\n4\n");
+        assert_eq!(leer(&r.join("dir/nuevo.txt")), "n\n");
         assert!(!r.join("borrar.txt").exists());
         let log = salida(&r, &["log", "--format=%s"]);
         assert!(log.contains("Cambios de la tarea tarea (Orquesta)"));
@@ -1983,12 +2083,7 @@ mod tests {
     fn aplicar_sin_identidad_no_commitea_en_el_worktree() {
         let t = TempDir::new();
         let (r, wt) = con_trabajo(&t);
-        put(
-            &wt,
-            "extra.txt",
-            b"e
-",
-        );
+        put(&wt, "extra.txt", b"e\n");
         g(&r, &["config", "user.name", ""]);
         let head = wt_head(&wt);
         assert_eq!(ap(&t, &r), Err(ChangesError::GitIdentity));
@@ -2000,59 +2095,29 @@ mod tests {
     fn aplicar_si_la_raiz_esta_sucia_no_commitea_en_el_worktree() {
         let t = TempDir::new();
         let (r, wt) = con_trabajo(&t);
-        put(
-            &wt,
-            "extra.txt",
-            b"e
-",
-        );
-        put(
-            &r,
-            "mod.txt",
-            b"sucio en la raiz
-",
-        );
+        put(&wt, "extra.txt", b"e\n");
+        put(&r, "mod.txt", b"sucio en la raiz\n");
         let head = wt_head(&wt);
         assert_eq!(ap(&t, &r), Err(ChangesError::Dirty));
         wt_sin_commitear(&wt, &head);
         assert!(wt.join("extra.txt").exists());
-        assert_eq!(
-            leer(&r.join("mod.txt")),
-            "sucio en la raiz
-"
-        );
+        assert_eq!(leer(&r.join("mod.txt")), "sucio en la raiz\n");
     }
 
     #[test]
     fn aplicar_si_la_firma_falla_el_indice_del_worktree_queda_igual() {
         let t = TempDir::new();
         let (r, wt) = con_trabajo(&t);
-        put(
-            &wt, "mod.txt", b"cambio
-",
-        );
-        put(
-            &wt,
-            "extra.txt",
-            b"e
-",
-        );
+        put(&wt, "mod.txt", b"cambio\n");
+        put(&wt, "extra.txt", b"e\n");
         g(&r, &["config", "commit.gpgsign", "true"]);
         g(&r, &["config", "gpg.format", "ssh"]); // firma por ssh con una clave que no existe
         g(&r, &["config", "user.signingkey", "no-existe-xyz.pub"]);
         let head = wt_head(&wt);
         assert_eq!(ap(&t, &r), Err(ChangesError::GitError));
         wt_sin_commitear(&wt, &head);
-        assert_eq!(
-            leer(&wt.join("mod.txt")),
-            "cambio
-"
-        );
-        assert_eq!(
-            leer(&wt.join("extra.txt")),
-            "e
-"
-        );
+        assert_eq!(leer(&wt.join("mod.txt")), "cambio\n");
+        assert_eq!(leer(&wt.join("extra.txt")), "e\n");
         assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
     }
 
@@ -2062,37 +2127,19 @@ mod tests {
         let (r, wt) = con_trabajo(&t);
         let fuera = t.path().join("fuera");
         std::fs::create_dir_all(&fuera).unwrap();
-        std::fs::write(
-            fuera.join("dato.txt"),
-            "afuera
-",
-        )
-        .unwrap();
+        std::fs::write(fuera.join("dato.txt"), "afuera\n").unwrap();
         if !junction(&wt.join("enlace"), &fuera) {
             eprintln!("no se pudo crear la junction: test omitido");
             return;
         }
-        put(
-            &wt,
-            "extra.txt",
-            b"e
-",
-        );
+        put(&wt, "extra.txt", b"e\n");
         let head = wt_head(&wt);
         let antes = raiz(&r);
         assert_eq!(ap(&t, &r), Err(ChangesError::Links));
         wt_sin_commitear(&wt, &head);
         assert_eq!(antes, raiz(&r));
-        assert_eq!(
-            leer(&wt.join("extra.txt")),
-            "e
-"
-        );
-        assert_eq!(
-            leer(&fuera.join("dato.txt")),
-            "afuera
-"
-        );
+        assert_eq!(leer(&wt.join("extra.txt")), "e\n");
+        assert_eq!(leer(&fuera.join("dato.txt")), "afuera\n");
         assert_eq!(fuera.read_dir().unwrap().count(), 1);
     }
 
@@ -2101,32 +2148,16 @@ mod tests {
         let t = TempDir::new();
         let (r, wt) = con_trabajo(&t);
         g(&wt, &["init", "-q", "herramienta"]);
-        put(
-            &wt,
-            "herramienta/dato.txt",
-            b"d
-",
-        );
-        put(
-            &wt, "mod.txt", b"cambio
-",
-        );
+        put(&wt, "herramienta/dato.txt", b"d\n");
+        put(&wt, "mod.txt", b"cambio\n");
         let head = wt_head(&wt);
         let antes = raiz(&r);
         assert_eq!(ap(&t, &r), Err(ChangesError::Uncommitted));
         wt_sin_commitear(&wt, &head);
         assert_eq!(antes, raiz(&r));
         assert!(wt.join("herramienta/.git").exists());
-        assert_eq!(
-            leer(&wt.join("herramienta/dato.txt")),
-            "d
-"
-        );
-        assert_eq!(
-            leer(&wt.join("mod.txt")),
-            "cambio
-"
-        );
+        assert_eq!(leer(&wt.join("herramienta/dato.txt")), "d\n");
+        assert_eq!(leer(&wt.join("mod.txt")), "cambio\n");
         assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
     }
 
@@ -2135,20 +2166,12 @@ mod tests {
         // El índice tiene algo que no está en la lista: no se commitea.
         let t = TempDir::new();
         let (_, wt) = con_trabajo(&t);
-        put(
-            &wt,
-            "extra.txt",
-            b"e
-",
-        );
+        put(&wt, "extra.txt", b"e\n");
         let head = wt_head(&wt);
         let hooks = t.path().join("hooks-vacios");
         std::fs::create_dir_all(&hooks).unwrap();
         g(&wt, &["add", "mod.txt"]); // ya en el índice, fuera de la lista
-        put(
-            &wt, "mod.txt", b"otro
-",
-        );
+        put(&wt, "mod.txt", b"otro\n");
         g(&wt, &["add", "mod.txt"]);
         let lista = vec!["extra.txt".to_string()];
         assert_eq!(
@@ -2439,6 +2462,53 @@ mod tests {
         drop(abierto);
         desc(&t, &r, "tarea").unwrap(); // después se puede descartar
         assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Tarea ya aplicada cuya limpieza falló: la carpeta queda a medias, SIN su `.git`
+    /// (el worktree deja de ser uno). `audit_start` se apoya en eso para no auditarla.
+    #[cfg(windows)]
+    #[test]
+    fn aplicar_con_limpieza_fallida_deja_el_worktree_sin_su_git() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        put(&wt, "sub/abierto.txt", b"a\n");
+        commit_all(&wt, "trabajo");
+        let abierto = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(wt.join("sub/abierto.txt"))
+            .unwrap();
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: false }));
+        assert!(wt.exists() && !wt.join(".git").exists());
+        drop(abierto);
+    }
+
+    /// El archivo trabado está en `.aaa/` (ordena antes que `.git`, como `.claude/`, en el orden en que
+    /// `remove_dir_all` recorre; `.claude/` no sirve: aplicar lo rechaza): igual falta el `.git`.
+    #[cfg(windows)]
+    #[test]
+    fn aplicar_con_archivo_trabado_antes_de_git_tambien_deja_el_worktree_sin_su_git() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        put(&wt, ".aaa/abierto.txt", b"a\n");
+        commit_all(&wt, "trabajo");
+        let abierto = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(wt.join(".aaa/abierto.txt"))
+            .unwrap();
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: false }));
+        assert!(wt.exists());
+        assert!(!wt.join(".git").is_file(), "audit_start daría task_gone");
+        drop(abierto);
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists());
     }
 
     /// Repo con una rama de la tarea que agrega `nuevo.txt` (un commit en el worktree).

@@ -21,6 +21,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TOOL: usize = 64;
 const MAX_FILE: usize = 1024;
 const MAX_SESSION: usize = 128;
+/// Tope del texto final de una auditoría (`last_assistant_message`); si se pasa, no se guarda.
+const MAX_MESSAGE: usize = 256 * 1024;
 
 pub type Token = String;
 
@@ -37,19 +39,44 @@ pub enum HookKind {
 }
 
 /// Lo único que sale del servidor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct HookEvent {
     pub task: String,
     pub kind: HookKind,
     pub tool: Option<String>,
     pub file: Option<String>,
     pub session_id: Option<String>,
+    /// Texto final del turno: solo en un `Stop` de una tarea de auditoría (token
+    /// registrado con `register_audit`), y solo si entra en `MAX_MESSAGE`. Nunca se
+    /// serializa ni se imprime (el `Debug` lo oculta).
+    #[serde(skip)]
+    pub message: Option<String>,
+}
+
+impl std::fmt::Debug for HookEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookEvent")
+            .field("task", &self.task)
+            .field("kind", &self.kind)
+            .field("tool", &self.tool)
+            .field("file", &self.file)
+            .field("session_id", &self.session_id)
+            .field("message", &self.message.as_ref().map(|_| "<oculto>"))
+            .finish()
+    }
 }
 
 type OnEvent = dyn Fn(HookEvent) + Send + Sync;
 
+/// A qué tarea pertenece un token y si es de auditoría (única que guarda el texto final).
+#[derive(Clone)]
+struct Entry {
+    task: String,
+    audit: bool,
+}
+
 struct Inner {
-    tokens: Mutex<HashMap<Token, String>>,
+    tokens: Mutex<HashMap<Token, Entry>>,
     on_event: Box<OnEvent>,
     active: AtomicUsize,
     stop: AtomicBool,
@@ -107,6 +134,15 @@ impl HookServer {
 
     /// Genera un token de 32 bytes (64 hex) para la tarea.
     pub fn register(&self, task: String) -> std::io::Result<Token> {
+        self.register_as(task, false)
+    }
+
+    /// Igual que `register`, pero el `Stop` de esta tarea trae el texto final.
+    pub fn register_audit(&self, task: String) -> std::io::Result<Token> {
+        self.register_as(task, true)
+    }
+
+    fn register_as(&self, task: String, audit: bool) -> std::io::Result<Token> {
         if self.inner.stop.load(Ordering::SeqCst) {
             return Err(std::io::Error::other("servidor apagado"));
         }
@@ -117,7 +153,7 @@ impl HookServer {
             .tokens
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(token.clone(), task);
+            .insert(token.clone(), Entry { task, audit });
         Ok(token)
     }
 
@@ -262,7 +298,7 @@ fn read_request(
     let deadline = Instant::now() + inner.timeout;
     let mut buf = vec![0u8; MAX_HEADERS_BYTES];
     let mut len = 0;
-    let (head_len, content_length, task) = loop {
+    let (head_len, content_length, entry) = loop {
         let n = read_some(stream, &mut buf[len..], deadline).ok_or(400u16)?;
         len += n;
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
@@ -294,7 +330,7 @@ fn read_request(
                         .find(|h| h.name.eq_ignore_ascii_case(name))
                         .map(|h| h.value)
                 };
-                let task = find("X-Token")
+                let entry = find("X-Token")
                     .and_then(|v| lookup(inner, v))
                     .ok_or(401u16)?;
                 if find("Transfer-Encoding").is_some() {
@@ -308,15 +344,16 @@ fn read_request(
                     .ok_or(400u16)?;
                 if cl > MAX_BODY {
                     *extra = Some(HookEvent {
-                        task,
+                        task: entry.task,
                         kind: HookKind::Activity,
                         tool: None,
                         file: None,
                         session_id: None,
+                        message: None,
                     });
                     return Err(413);
                 }
-                break (head_len, cl, task);
+                break (head_len, cl, entry);
             }
             Ok(httparse::Status::Partial) if len >= MAX_HEADERS_BYTES => return Err(431),
             Ok(httparse::Status::Partial) => {}
@@ -336,17 +373,17 @@ fn read_request(
         body.extend_from_slice(&chunk[..n]);
     }
     let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| 400u16)?;
-    Ok(extract(task, &json))
+    Ok(extract(entry, &json))
 }
 
 /// Busca la tarea del token recorriendo TODOS los registrados con `ct_eq` y sin
 /// cortar antes, para no filtrar por tiempo cuál estuvo cerca.
-fn lookup(inner: &Inner, presented: &[u8]) -> Option<String> {
+fn lookup(inner: &Inner, presented: &[u8]) -> Option<Entry> {
     let map = inner.tokens.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = None;
-    for (token, task) in map.iter() {
+    for (token, entry) in map.iter() {
         if ct_eq(token.as_bytes(), presented) {
-            found = Some(task.clone());
+            found = Some(entry.clone());
         }
     }
     found
@@ -358,7 +395,13 @@ fn short_str(v: Option<&serde_json::Value>, max: usize) -> Option<String> {
         .map(str::to_string)
 }
 
-fn extract(task: String, json: &serde_json::Value) -> Option<HookEvent> {
+fn short_bytes(v: Option<&serde_json::Value>, max: usize) -> Option<String> {
+    v.and_then(|v| v.as_str())
+        .filter(|s| s.len() <= max)
+        .map(str::to_string)
+}
+
+fn extract(entry: Entry, json: &serde_json::Value) -> Option<HookEvent> {
     let kind = match json.get("hook_event_name")?.as_str()? {
         "PostToolUse" => HookKind::PostTool,
         "PreToolUse" => HookKind::PreTool,
@@ -371,12 +414,17 @@ fn extract(task: String, json: &serde_json::Value) -> Option<HookEvent> {
     let file = short_str(input.and_then(|i| i.get("file_path")), MAX_FILE)
         .or_else(|| short_str(input.and_then(|i| i.get("path")), MAX_FILE))
         .or_else(|| short_str(input.and_then(|i| i.get("notebook_path")), MAX_FILE));
+    // Solo una auditoría guarda el texto; una tarea de desarrollo lo descarta acá.
+    let message = (entry.audit && kind == HookKind::Stop)
+        .then(|| short_bytes(json.get("last_assistant_message"), MAX_MESSAGE))
+        .flatten();
     Some(HookEvent {
-        task,
+        task: entry.task,
         kind,
         tool: short_str(json.get("tool_name"), MAX_TOOL),
         file,
         session_id: short_str(json.get("session_id"), MAX_SESSION),
+        message,
     })
 }
 
@@ -447,6 +495,7 @@ mod tests {
                 tool: Some("Edit".into()),
                 file: Some("a/b.rs".into()),
                 session_id: Some("s1".into()),
+                message: None,
             }
         );
     }
@@ -716,12 +765,59 @@ mod tests {
             tool: None,
             file: None,
             session_id: None,
+            message: Some("secreto".into()),
         };
+        assert!(!format!("{e:?}").contains("secreto"));
         let v = serde_json::to_value(&e).unwrap();
         let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["file", "kind", "session_id", "task", "tool"]);
         assert_eq!(v["kind"], "permission");
+    }
+
+    fn stop_con(msg: &str) -> String {
+        serde_json::json!({"hook_event_name":"Stop","last_assistant_message":msg}).to_string()
+    }
+
+    #[test]
+    fn stop_de_auditoria_trae_el_texto_y_el_de_desarrollo_no() {
+        let (s, rx) = std_server();
+        let audit = s.register_audit("a-1".into()).unwrap();
+        let dev = s.register("t-1".into()).unwrap();
+        assert_eq!(post(s.port(), Some(&audit), &stop_con("hola")), 200);
+        let e = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(e.message.as_deref(), Some("hola"));
+        assert_eq!(post(s.port(), Some(&dev), &stop_con("hola")), 200);
+        let e = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!((e.kind, e.message), (HookKind::Stop, None));
+        // Solo el Stop: otro evento de la auditoria no guarda texto.
+        let post_tool = r#"{"hook_event_name":"PostToolUse","last_assistant_message":"x"}"#;
+        assert_eq!(post(s.port(), Some(&audit), post_tool), 200);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap().message,
+            None
+        );
+    }
+
+    #[test]
+    fn texto_ausente_no_string_o_enorme_no_se_guarda() {
+        let (s, rx) = std_server();
+        let audit = s.register_audit("a-1".into()).unwrap();
+        let enorme = stop_con(&"x".repeat(MAX_MESSAGE + 1));
+        let justo = stop_con(&"x".repeat(MAX_MESSAGE));
+        let nada = r#"{"hook_event_name":"Stop"}"#;
+        let num = r#"{"hook_event_name":"Stop","last_assistant_message":5}"#;
+        for (body, hay) in [
+            (enorme, false),
+            (justo, true),
+            (nada.into(), false),
+            (num.into(), false),
+        ] {
+            assert_eq!(post(s.port(), Some(&audit), &body), 200);
+            let e = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(e.kind, HookKind::Stop);
+            assert_eq!(e.message.is_some(), hay);
+        }
     }
 
     #[test]

@@ -512,6 +512,31 @@ describe("estado en vivo", () => {
     ]);
   });
 
+  it("el auditor trabajando dice Auditando…; los demás estados no cambian", async () => {
+    api.teamGet.mockResolvedValue([
+      miembro(1, { name: "Dev" }),
+      miembro(2, { name: "Aud", kind: "audita" }),
+      miembro(3, { name: "Aud2", kind: "audita" }),
+    ]);
+    render(
+      <TeamPanel
+        project={PA}
+        vivos={{
+          [miembro(1).id]: { tipo: "trabajando", accion: null, herramienta: null },
+          [miembro(2).id]: { tipo: "trabajando", accion: null, herramienta: null },
+          [miembro(3).id]: { tipo: "permiso", accion: null, herramienta: null },
+        }}
+        onArrancar={() => {}}
+      />,
+    );
+    await screen.findByText("Aud2");
+    expect(screen.getAllByRole("status").map((x) => x.textContent)).toEqual([
+      "Trabajando",
+      "Auditando…",
+      "Pide permiso en la terminal",
+    ]);
+  });
+
   it("la última acción se muestra como texto, no como HTML", async () => {
     const { container } = render(
       <TeamPanel
@@ -553,5 +578,20 @@ describe("región de estado", () => {
     );
     await screen.findByText("Sonnet");
     expect(screen.getByRole("status").textContent).toBe("Trabajando");
+  });
+});
+
+describe("TeamPanel: equipo hacia arriba", () => {
+  it("avisa el equipo leído y no avisa nada si la lectura falla", async () => {
+    const onEquipo = vi.fn();
+    render(<TeamPanel project={PA} onArrancar={() => {}} onEquipo={onEquipo} />);
+    await screen.findByText("Sonnet");
+    expect(onEquipo).toHaveBeenLastCalledWith(DEFAULT);
+    cleanup();
+    onEquipo.mockClear();
+    api.teamGet.mockRejectedValue({ kind: "io" });
+    render(<TeamPanel project={PB} onArrancar={() => {}} onEquipo={onEquipo} />);
+    await screen.findByRole("alert");
+    expect(onEquipo).not.toHaveBeenCalled();
   });
 });

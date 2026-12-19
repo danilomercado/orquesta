@@ -6,6 +6,7 @@ const HEX = /^#[0-9A-Fa-f]{6}$/;
 
 /** Estado de la pestaña para el punto: el en vivo si hay, si no el de la tarea. */
 export function tipoDePestana(t: Task, vivo: TipoEstado | undefined): TipoEstado {
+  if (t.auditoria?.estado === "corriendo") return vivo ?? "trabajando";
   if (t.estado === "terminada") return "terminada";
   if (t.estado === "error") return "atencion";
   return vivo ?? "esperando";
@@ -67,7 +68,8 @@ export function TaskTabs({
         // El color llega de datos guardados: solo se pinta si tiene la forma esperada.
         const estilo = (HEX.test(t.color) ? { "--c": t.color } : undefined) as
           CSSProperties | undefined;
-        const cerrable = onCerrar !== undefined && t.estado !== "corriendo";
+        const cerrable =
+          onCerrar !== undefined && t.estado !== "corriendo" && t.auditoria?.estado !== "corriendo";
         return (
           <div className="tab-wrap" key={t.key}>
             <button
