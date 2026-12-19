@@ -2845,6 +2845,7 @@ mod tests {
     fn worktree_con_rutas_relativas_se_rechaza_y_se_aplica() {
         let t = TempDir::new();
         let (r, wt) = setup(&t);
+        identidad(&r);
         g(&r, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
         g(&r, &["branch", "-D", "worktree-tarea"]);
         let out = git_command(&r)
