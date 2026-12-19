@@ -170,6 +170,12 @@
   overflow: auto;
   min-width: 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.diffbody {
+  flex: 1;
+  min-height: 0;
 }
 .file {
   display: flex;
@@ -1057,4 +1063,104 @@ button.crumb {
 }
 .obs-aviso {
   margin: 8px 16px;
+}
+
+/* Bloques (hunks) del archivo elegido */
+.bloques {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.bloques-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  font: 12px var(--mono);
+  color: var(--faint);
+}
+.bloques-aviso {
+  margin: 0 0 0 auto;
+  font: 12px var(--ui);
+  color: var(--dim);
+}
+.bloques-aviso:empty {
+  display: none;
+}
+.bloques-aviso.ok {
+  color: var(--ok);
+}
+.bloques-aviso.error {
+  color: var(--bad);
+}
+.bloques-lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.hunk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  font: 12px var(--mono);
+  color: var(--faint);
+}
+.hunk .hh-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hunk .hh-txt b {
+  color: var(--text);
+  font-weight: 600;
+}
+.hunk .acts {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.btn.sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.btn.sm[aria-pressed="true"] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--ink-x);
+  outline-offset: 2px;
+}
+.chip {
+  font: 500 11.5px var(--ui);
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--faint);
+}
+.chip.ok {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+/* Decoraciones de Monaco sobre el lado modificado (clases globales). */
+.bloque-ok {
+  background: color-mix(in srgb, var(--ok) 6%, transparent);
+}
+.bloque-gut-ok {
+  border-left: 3px solid var(--ok);
+  margin-left: 3px;
+}
+.bloque-gut-pend {
+  border-left: 3px solid var(--line);
+  margin-left: 3px;
 }

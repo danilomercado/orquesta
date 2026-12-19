@@ -79,11 +79,18 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), apply: vi.fn(), montajes: 0 }));
+const cambios = vi.hoisted(() => ({
+  list: vi.fn(),
+  file: vi.fn(),
+  hunks: vi.fn(),
+  apply: vi.fn(),
+  montajes: 0,
+}));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
   changesList: cambios.list,
   changesFile: cambios.file,
+  changesHunks: cambios.hunks,
   changesApply: cambios.apply,
 }));
 vi.mock("./features/diff/DiffView", async () => {
@@ -120,6 +127,7 @@ beforeEach(() => {
   cambios.montajes = 0;
   cambios.list.mockRejectedValue({ kind: "no_worktree" });
   cambios.file.mockRejectedValue({ kind: "file" });
+  cambios.hunks.mockResolvedValue({ whole: true, hunks: [] });
 });
 afterEach(cleanup);
 

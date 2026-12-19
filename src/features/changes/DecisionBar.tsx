@@ -148,6 +148,11 @@ interface Props {
   inicial?: { sinLimpiar: boolean; raizEn: number | null };
   /** Avisa lo que la barra tiene que recordar si se desmonta (cambio de pestaña). */
   onRecordar?: (r: { sinLimpiar?: boolean; raizEn?: number | null }) => void;
+  /**
+   * Contador de pedidos de "Rechazar archivo" desde otro lado de la pantalla (la tarjeta de
+   * un archivo de un solo bloque): cada vez que sube, se abre el mismo diálogo.
+   */
+  solicitudRechazo?: number;
   /** Se llama al terminar cada acción (bien o mal): la lista se vuelve a leer. */
   onHecho: () => void;
   /** Sube a `App` si hay una acción corriendo: mientras dure no se cambia de proyecto ni de tarea. */
@@ -178,6 +183,7 @@ export function DecisionBar({
   auditada = false,
   onAuditar,
   decision = null,
+  solicitudRechazo = 0,
   inicial,
   onRecordar,
   onHecho,
@@ -322,6 +328,14 @@ export function DecisionBar({
   const abrir = (p: Pedido) => {
     if (!corriendo.current) setPedido(p);
   };
+
+  // Un pedido nuevo de rechazo (la cuenta subió) abre el diálogo si la barra lo permite.
+  const solicitudVista = useRef(solicitudRechazo);
+  useEffect(() => {
+    if (solicitudRechazo === solicitudVista.current) return;
+    solicitudVista.current = solicitudRechazo;
+    if (archivo !== null && !soloDescartar) abrir({ accion: "rechazar", archivo });
+  });
 
   return (
     <div className="decide" ref={zona} tabIndex={-1}>

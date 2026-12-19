@@ -107,11 +107,12 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn() }));
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), hunks: vi.fn() }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
   changesList: cambios.list,
   changesFile: cambios.file,
+  changesHunks: cambios.hunks,
 }));
 vi.mock("./features/diff/DiffView", () => ({
   DiffView: (p: { path: string; irA?: { linea: number } }) => (
@@ -182,6 +183,7 @@ beforeEach(() => {
   ev.hs.length = 0;
   api.projectRecent.mockResolvedValue([]);
   cambios.list.mockResolvedValue(LISTA);
+  cambios.hunks.mockResolvedValue({ whole: true, hunks: [] });
   cambios.file.mockResolvedValue({
     base: { kind: "missing" },
     current: { kind: "text", text: "" },

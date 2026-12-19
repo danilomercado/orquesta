@@ -9,12 +9,23 @@ export interface IrA {
   linea: number;
 }
 
+type ModifiedEditor = ReturnType<Parameters<DiffOnMount>[0]["getModifiedEditor"]>;
+
+/** Líneas del lado modificado que ocupa un bloque, y si Danilo ya lo aceptó. */
+export interface Marca {
+  desde: number;
+  hasta: number;
+  aceptado: boolean;
+}
+
 interface Props {
   path: string;
   base: Version;
   current: Version;
   /** Si llega, el lado modificado se centra en esa línea (con el texto ya cargado). */
   irA?: IrA;
+  /** Decoraciones de los bloques (aceptado / sin decidir) sobre el lado modificado. */
+  marcas?: readonly Marca[];
 }
 
 const OPTIONS = {
@@ -38,8 +49,11 @@ const OPTIONS = {
 const textOf = (v: Version) => (v.kind === "text" ? v.text : "");
 
 /** Diff de solo lectura de un archivo. Los textos van como modelos de Monaco, nunca como HTML. */
-export function DiffView({ path, base, current, irA }: Props) {
+export function DiffView({ path, base, current, irA, marcas }: Props) {
   const editor = useRef<Parameters<DiffOnMount>[0] | null>(null);
+  const colecciones = useRef<ReturnType<ModifiedEditor["createDecorationsCollection"]> | null>(
+    null,
+  );
   // Salto pendiente: se cumple cuando el editor existe y el modelo ya tiene el texto actual
   // (la librería crea el editor y carga los textos después del primer render).
   const pendiente = useRef<IrA | null>(null);
@@ -58,6 +72,39 @@ export function DiffView({ path, base, current, irA }: Props) {
     lado.setPosition({ lineNumber: linea, column: 1 });
     pendiente.current = null;
   };
+  // Decoraciones por línea completa: clases globales de `App.css` (`bloque-*`). Se vuelven a
+  // poner cuando cambian las marcas o el texto (el modelo de Monaco se actualiza después).
+  const pintar = () => {
+    const lado = editor.current?.getModifiedEditor();
+    const modelo = lado?.getModel();
+    if (!lado || !modelo || typeof lado.createDecorationsCollection !== "function") return;
+    const ultima = modelo.getLineCount();
+    const decos = (marcas ?? [])
+      .filter((m) => m.desde <= ultima)
+      .map((m) => {
+        const sufijo = m.aceptado ? "ok" : "pend";
+        return {
+          range: {
+            startLineNumber: Math.max(1, m.desde),
+            startColumn: 1,
+            endLineNumber: Math.min(ultima, Math.max(m.desde, m.hasta)),
+            endColumn: 1,
+          },
+          options: {
+            isWholeLine: true,
+            className: `bloque-${sufijo}`,
+            linesDecorationsClassName: `bloque-gut-${sufijo}`,
+          },
+        };
+      });
+    if (colecciones.current) colecciones.current.set(decos);
+    else colecciones.current = lado.createDecorationsCollection(decos);
+  };
+  useEffect(() => {
+    pintar();
+    // `pintar` solo lee refs y `marcas`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marcas, textoActual]);
   useEffect(() => {
     pendiente.current = irA ?? null;
     revelar();
@@ -74,6 +121,7 @@ export function DiffView({ path, base, current, irA }: Props) {
     () => () => {
       const ed = editor.current;
       editor.current = null;
+      colecciones.current = null;
       if (ed === null) return;
       try {
         const m = ed.getModel();
@@ -105,7 +153,9 @@ export function DiffView({ path, base, current, irA }: Props) {
       options={OPTIONS}
       onMount={(ed) => {
         editor.current = ed;
+        colecciones.current = null;
         revelar();
+        pintar();
       }}
     />
   );

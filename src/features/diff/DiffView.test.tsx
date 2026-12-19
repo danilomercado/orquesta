@@ -50,6 +50,13 @@ const lado = {
   }),
   revealLineInCenter: vi.fn(),
   setPosition: vi.fn(),
+  // Decoraciones: cada colección guarda lo último que se le puso.
+  colecciones: [] as { set: ReturnType<typeof vi.fn> }[],
+  createDecorationsCollection: vi.fn(function (this: { colecciones: unknown[] }, d: unknown) {
+    const c = { set: vi.fn(), inicial: d };
+    this.colecciones.push(c);
+    return c;
+  }),
 };
 const fakeEditor = {
   current: modelos as typeof modelos | null,
@@ -72,6 +79,7 @@ afterEach(() => {
   h.log.length = 0;
   fakeEditor.current = modelos;
   lado.texto = "uno\ndos\ntres";
+  lado.colecciones.length = 0;
 });
 
 describe("DiffView", () => {
@@ -162,6 +170,59 @@ describe("DiffView", () => {
       throw new Error("editor disposed");
     });
     expect(() => unmount()).not.toThrow();
+  });
+
+  describe("marcas", () => {
+    const base = { kind: "text", text: "" } as const;
+    const actual = { kind: "text", text: "uno\ndos\ntres" } as const;
+    const marcas = [
+      { desde: 1, hasta: 2, aceptado: true },
+      { desde: 3, hasta: 9, aceptado: false },
+      { desde: 8, hasta: 9, aceptado: false },
+    ];
+    type Deco = {
+      range: { startLineNumber: number; endLineNumber: number };
+      options: { className: string; linesDecorationsClassName: string; isWholeLine: boolean };
+    };
+
+    it("decora las líneas de cada bloque (aceptado / sin decidir) y recorta al modelo", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} marcas={marcas} />);
+      expect(lado.colecciones).toHaveLength(1);
+      const decos = (lado.colecciones[0] as unknown as { inicial: Deco[] }).inicial;
+      // El bloque 3 empieza después de la última línea del modelo (3): no se decora.
+      expect(decos).toHaveLength(2);
+      expect(decos[0].range).toMatchObject({ startLineNumber: 1, endLineNumber: 2 });
+      expect(decos[0].options).toMatchObject({
+        isWholeLine: true,
+        className: "bloque-ok",
+        linesDecorationsClassName: "bloque-gut-ok",
+      });
+      expect(decos[1].range).toMatchObject({ startLineNumber: 3, endLineNumber: 3 });
+      expect(decos[1].options.className).toBe("bloque-pend");
+    });
+
+    it("al cambiar las marcas actualiza la misma colección, sin crear otra", () => {
+      const { rerender } = render(
+        <DiffView path="a.ts" base={base} current={actual} marcas={marcas} />,
+      );
+      rerender(
+        <DiffView
+          path="a.ts"
+          base={base}
+          current={actual}
+          marcas={[{ desde: 1, hasta: 1, aceptado: false }]}
+        />,
+      );
+      expect(lado.colecciones).toHaveLength(1);
+      const llamadas = lado.colecciones[0].set.mock.calls;
+      expect(llamadas[llamadas.length - 1][0]).toHaveLength(1);
+    });
+
+    it("sin marcas no decora nada", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} />);
+      const decos = (lado.colecciones[0] as unknown as { inicial: Deco[] } | undefined)?.inicial;
+      expect(decos ?? []).toEqual([]);
+    });
   });
 
   describe("irA", () => {
