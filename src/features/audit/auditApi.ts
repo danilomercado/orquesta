@@ -96,11 +96,21 @@ const MAX_OBS = 200;
 const MAX_ARCHIVO = 512;
 const MAX_TEXTO = 2000;
 
+/** Largo en code points (como `chars().count()` de Rust), no en unidades UTF-16 de `.length`. */
+function largo(s: string): number {
+  let n = 0;
+  for (const _c of s) {
+    void _c;
+    n++;
+  }
+  return n;
+}
+
 function observacion(x: unknown): Observacion | null {
   if (typeof x !== "object" || x === null) return null;
   const { archivo, linea, severidad, texto } = x as Record<string, unknown>;
-  if (typeof archivo !== "string" || archivo === "" || archivo.length > MAX_ARCHIVO) return null;
-  if (typeof texto !== "string" || texto.length > MAX_TEXTO) return null;
+  if (typeof archivo !== "string" || archivo === "" || largo(archivo) > MAX_ARCHIVO) return null;
+  if (typeof texto !== "string" || largo(texto) > MAX_TEXTO) return null;
   if (!SEVERIDADES.includes(severidad as Severidad)) return null;
   if (linea !== null && linea !== undefined) {
     if (typeof linea !== "number" || !Number.isInteger(linea) || linea < 1) return null;

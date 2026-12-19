@@ -22,7 +22,12 @@ interface Inst {
   onExit?: (c: number) => void;
   desmontada: boolean;
 }
-const term = vi.hoisted(() => ({ insts: [] as Inst[], launches: [] as Promise<unknown>[] }));
+const term = vi.hoisted(() => ({
+  insts: [] as Inst[],
+  launches: [] as Promise<unknown>[],
+  /** ids de PTY que llegaron cuando la terminal ya estaba desmontada (el hook real los cierra). */
+  cierres: [] as string[],
+}));
 vi.mock("./features/terminal/Terminal", async () => {
   const { useEffect, useState } = await import("react");
   type P = {
@@ -36,7 +41,14 @@ vi.mock("./features/terminal/Terminal", async () => {
       useEffect(() => {
         if (!launch) return;
         term.insts.push(inst);
-        term.launches.push(launch(24, 80, "canal").catch(() => "error"));
+        term.launches.push(
+          launch(24, 80, "canal")
+            .then((id) => {
+              if (inst.desmontada) term.cierres.push(id); // como `usePty`: pty_close tardío
+              return id;
+            })
+            .catch(() => "error"),
+        );
         return () => {
           inst.desmontada = true;
         };
@@ -140,6 +152,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   term.insts.length = 0;
   term.launches.length = 0;
+  term.cierres.length = 0;
   ev.hs.length = 0;
   api.projectRecent.mockResolvedValue([]);
   cambios.list.mockResolvedValue(LISTA);
@@ -360,5 +373,103 @@ describe("observaciones en la app", () => {
     await auditar();
     expect(screen.getByRole("alert").textContent).toContain("ya está auditando otra tarea");
     expect(document.body.textContent).not.toContain("secreto");
+  });
+});
+
+const cerrables = () => screen.queryAllByRole("button", { name: /^Cerrar la pestaña/ });
+const punto = () => document.querySelector(".tab .dot")?.className;
+
+describe("cerrar la pestaña y el punto con el auditor", () => {
+  it("con la auditoría corriendo no hay ✕ y la terminal sigue; al terminar aparece", async () => {
+    await terminada();
+    expect(cerrables()).toHaveLength(1);
+    await auditar();
+    expect(cerrables()).toHaveLength(0);
+    expect(term.insts[1].desmontada).toBe(false);
+    act(() => term.insts[1].onExit?.(0));
+    expect(cerrables()).toHaveLength(1);
+  });
+
+  it("el punto de la pestaña refleja al auditor mientras audita", async () => {
+    await terminada();
+    expect(punto()).toBe("dot terminada");
+    await auditar();
+    expect(punto()).toBe("dot esperando"); // arrancando: ya no figura como terminada
+    await act(async () => {
+      ev.emitir({ task_id: "a-1", kind: "post_tool", tool: "Read", file: "a.ts" });
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await waitFor(() => expect(punto()).toBe("dot trabajando"));
+    act(() => term.insts[1].onExit?.(0));
+    expect(punto()).toBe("dot terminada");
+  });
+});
+
+describe("carreras de audit_start", () => {
+  const diferida = () => {
+    let ok!: (r: { pty_id: string; task_id: string }) => void;
+    const p = new Promise<{ pty_id: string; task_id: string }>((r) => (ok = r));
+    fx.auditStart.mockReturnValueOnce(p);
+    return ok;
+  };
+
+  it("si responde después de cambiar de proyecto no revive nada y la PTY se cierra", async () => {
+    await terminada();
+    const responder = diferida();
+    fireEvent.click(boton("Auditar"));
+    api.projectPick.mockResolvedValue(B.path);
+    api.projectOpen.mockImplementation((p: string) => Promise.resolve(p === B.path ? B : P));
+    fireEvent.click(boton("demo"));
+    fireEvent.click(boton("Abrir carpeta…"));
+    await screen.findByRole("dialog");
+    fireEvent.click(boton("Cerrar y cambiar"));
+    await screen.findByRole("button", { name: "otro" });
+    expect(term.insts.every((i) => i.desmontada)).toBe(true);
+    await act(async () => {
+      responder({ pty_id: "p-tarde", task_id: "a-7" });
+      await Promise.all(term.launches);
+    });
+    expect(term.cierres).toEqual(["p-tarde"]);
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    expect(screen.queryByText("Auditando…")).toBeNull();
+  });
+
+  it("cambiar de pestaña durante audit_start deja la auditoría en su tarea", async () => {
+    await terminada();
+    const responder = diferida();
+    fireEvent.click(boton("Auditar"));
+    fx.taskStart.mockResolvedValue({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    // `arrancar` espera a todos los launches, y el del auditor sigue pendiente: se hace a mano.
+    fireEvent.click(nueva());
+    fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "dos" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+    });
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    await act(async () => {
+      responder({ pty_id: "p9", task_id: "a-1" });
+      await Promise.all(term.launches);
+    });
+    expect(term.cierres).toEqual([]);
+    expect(term.insts.every((i) => !i.desmontada)).toBe(true);
+    await recibir(informe("a-1"));
+    expect(screen.queryByText("Falta validar la entrada")).toBeNull();
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(screen.getByText("Falta validar la entrada")).toBeTruthy();
+  });
+});
+
+describe("el salto se consume una vez", () => {
+  it("al volver a elegir el archivo desde la lista no vuelve a saltar", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1"));
+    fireEvent.click(screen.getByRole("button", { name: /b.ts:7/ }));
+    await waitFor(() => expect(screen.getByTestId("diff").getAttribute("data-linea")).toBe("7"));
+    fireEvent.click(screen.getByRole("option", { name: /a.ts/ }));
+    await waitFor(() => expect(screen.getByTestId("diff").getAttribute("data-path")).toBe("a.ts"));
+    fireEvent.click(screen.getByRole("option", { name: /b.ts/ }));
+    await waitFor(() => expect(screen.getByTestId("diff").getAttribute("data-path")).toBe("b.ts"));
+    expect(screen.getByTestId("diff").getAttribute("data-linea")).toBe("");
   });
 });

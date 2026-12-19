@@ -44,11 +44,13 @@ export function DiffView({ path, base, current, irA }: Props) {
   // (la librería crea el editor y carga los textos después del primer render).
   const pendiente = useRef<IrA | null>(null);
   const textoActual = textOf(current);
+  // Monaco guarda el texto con "\n" aunque el archivo traiga "\r\n" o mezcla: se compara así.
+  const normalizado = textoActual.replace(/\r\n?/g, "\n");
   const revelar = () => {
     const p = pendiente.current;
     const lado = editor.current?.getModifiedEditor();
     const modelo = lado?.getModel();
-    if (p === null || !lado || !modelo || modelo.getValue() !== textoActual) return;
+    if (p === null || !lado || !modelo || modelo.getValue() !== normalizado) return;
     const linea = Math.max(1, Math.min(p.linea, modelo.getLineCount()));
     lado.revealLineInCenter(linea);
     lado.setPosition({ lineNumber: linea, column: 1 });

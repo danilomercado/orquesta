@@ -53,6 +53,15 @@ const ob = { archivo: "src/a.ts", linea: 3, severidad: "alta", texto: "Falta val
 const ok = { task_id: "a-1", estado: "ok", observaciones: [ob], descartadas: 0 };
 
 describe("validarHallazgos", () => {
+  it("los topes cuentan code points como Rust, no unidades UTF-16", () => {
+    const con = (campo: string, n: number) =>
+      validarHallazgos({ ...ok, observaciones: [{ ...ob, [campo]: "😀".repeat(n) }] });
+    expect(con("texto", 2000)?.hallazgos.observaciones).toHaveLength(1);
+    expect(con("texto", 2001)).toBeNull();
+    expect(con("archivo", 512)?.hallazgos.observaciones).toHaveLength(1);
+    expect(con("archivo", 513)).toBeNull();
+  });
+
   it("acepta un payload válido", () => {
     expect(validarHallazgos(ok)).toEqual({
       taskId: "a-1",

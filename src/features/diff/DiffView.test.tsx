@@ -38,8 +38,8 @@ const modelos = {
 const lado = {
   texto: "uno\ndos\ntres",
   getModel: () => ({
-    getValue: () => lado.texto,
-    getLineCount: () => lado.texto.split("\n").length,
+    getValue: () => lado.texto.replace(/\r\n?/g, "\n"), // Monaco normaliza el fin de línea
+    getLineCount: () => lado.texto.replace(/\r\n?/g, "\n").split("\n").length,
   }),
   revealLineInCenter: vi.fn(),
   setPosition: vi.fn(),
@@ -192,6 +192,13 @@ describe("DiffView", () => {
       expect(lado.revealLineInCenter).toHaveBeenCalledWith(3);
       r.rerender(<DiffView path="a.ts" base={base} current={nuevo} irA={ir} />);
       expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+    });
+
+    it("con fin de línea mezclado igual salta (se compara normalizado)", () => {
+      const mezcla = { kind: "text", text: "uno\r\ndos\rtres\ncuatro" } as const;
+      lado.texto = mezcla.text;
+      render(<DiffView path="a.ts" base={base} current={mezcla} irA={{ linea: 4 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(4);
     });
 
     it("un clic nuevo (otro objeto irA) vuelve a saltar", () => {

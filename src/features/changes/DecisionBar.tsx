@@ -316,7 +316,8 @@ export function DecisionBar({
       {tareaViva && <p className="note">La tarea sigue corriendo. Esperá a que termine.</p>}
       {auditando && (
         <p className="note">
-          Hay una auditoría en curso. Aplicar y descartar esperan a que termine.
+          Hay una auditoría en curso. Aplicar y descartar esperan a que termine. Para terminarla,
+          salí del auditor en su terminal (/exit).
         </p>
       )}
       {terminada && !cerrada && !tareaViva && auditores.length === 0 && (

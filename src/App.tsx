@@ -233,7 +233,8 @@ function App() {
   // Cerrar una pestaña (solo de tareas no vivas, y nunca con una acción en curso).
   const cerrarPestana = (key: number) => {
     if (accionRef.current) return;
-    if (tasks.find((t) => t.key === key)?.estado === "corriendo") return;
+    const t = tasks.find((x) => x.key === key);
+    if (t?.estado === "corriendo" || t?.auditoria?.estado === "corriendo") return;
     cerrar(key);
   };
 
@@ -264,7 +265,11 @@ function App() {
   // Quien audita aparece "en vivo" en el riel mientras su terminal corre.
   for (const t of tasks) {
     const a = t.auditoria;
-    if (a?.estado === "corriendo") vivos[a.auditId] = estadoDe(a.taskId);
+    if (a?.estado !== "corriendo") continue;
+    const est = estadoDe(a.taskId);
+    vivos[a.auditId] = est;
+    // La pestaña también refleja al auditor: su estado en vivo o "trabajando" hasta que hable.
+    porPestana[t.key] = est?.tipo ?? "trabajando";
   }
   const cambios = useChanges(
     project?.path ?? null,
@@ -399,7 +404,10 @@ function App() {
                     truncated={cambios.truncated}
                     error={cambios.error}
                     cargando={cambios.cargando}
-                    onElegir={cambios.elegir}
+                    onElegir={(f) => {
+                      setSalto(null); // el salto vale una vez: elegir desde la lista no lo repite
+                      cambios.elegir(f);
+                    }}
                     refrescarApagado={accion}
                     onRefrescar={() => {
                       if (task !== null) cambiar(task.key, { manual: task.manual + 1 });
