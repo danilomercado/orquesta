@@ -267,6 +267,12 @@ pub(crate) struct Located {
 /// `changes_list` y `changes_file`: las mismas validaciones para los dos.
 pub(crate) fn locate(path: &str, slug: &str) -> Result<Located, ChangesError> {
     let (mut loc, wt_head) = locate_dir(path, slug)?;
+    // Un worktree vivo tiene `<wt>\.git` como ARCHIVO. Sin él (una limpieza que falló a
+    // mitad) git, parado en esa carpeta, sube hasta el repo principal y operaría sobre
+    // la raíz del cliente: esa carpeta ya no es una tarea y solo queda Descartar.
+    if !std::fs::symlink_metadata(loc.worktree.join(".git")).is_ok_and(|m| m.is_file()) {
+        return Err(ChangesError::NoWorktree);
+    }
     // Antes de cualquier git sobre el árbol de trabajo (diff, status, restore, add):
     // los filtros y programas de la config local se ejecutarían. `locate_dir` (descartar)
     // no frena: Danilo siempre puede descartar.

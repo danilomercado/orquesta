@@ -455,14 +455,36 @@ fn inspect(
     })
 }
 
+/// Quita el `.git` del worktree sin seguir enlaces: archivo (lo normal) o enlace/junction
+/// se quitan como entrada; una carpeta se borra entera (`remove_dir_all` no sigue enlaces
+/// de adentro). Ausente no es error.
+fn quitar_dot_git(dot_git: &Path) -> Result<(), ChangesError> {
+    let meta = match std::fs::symlink_metadata(dot_git) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(ChangesError::GitError),
+    };
+    let r = if meta.file_type().is_symlink() {
+        // Enlace a archivo: `remove_file`; en Windows un enlace o junction a carpeta
+        // se quita con `remove_dir` (solo el enlace, no el destino).
+        std::fs::remove_file(dot_git).or_else(|_| std::fs::remove_dir(dot_git))
+    } else if meta.is_dir() {
+        std::fs::remove_dir_all(dot_git)
+    } else {
+        std::fs::remove_file(dot_git)
+    };
+    r.map_err(|_| ChangesError::GitError)
+}
+
 /// Quita el worktree de la tarea y su rama. `rama`: `-D` (descartar: los cambios se
 /// pierden, la UI ya pidió confirmación) o `-d` (después de un merge: solo borra si la
 /// rama está mergeada). Orden:
-/// 1. `worktree unlock` solo si está bloqueado (`claude` lo deja así);
-/// 2. primero se borra su `.git` (archivo) y después la carpeta, con `remove_dir_all` y NO con `git worktree remove`: git 2.48
-///    en Windows sigue las junctions de adentro del worktree y vacía lo que hay afuera
+/// 1. primero se borra su `.git` y después la carpeta, con `remove_dir_all` y NO con
+///    `git worktree remove`: git 2.48 en Windows sigue las junctions de adentro del worktree y vacía lo que hay afuera
 ///    (por ejemplo `node_modules` enlazados), mientras que `remove_dir_all` de Rust
 ///    borra por handle y una junction se quita como enlace, sin tocar el destino;
+/// 2. `worktree unlock` solo si está bloqueado (`claude` lo deja así), ya con la carpeta
+///    ausente;
 /// 3. `git worktree remove` SIN `--force`, ya con la carpeta ausente: solo borra la
 ///    entrada administrativa de esta tarea (no `prune`, que limpiaría las de todos los
 ///    worktrees con la carpeta ausente), y se verifica que ya no esté;
@@ -473,21 +495,19 @@ fn inspect(
 fn teardown(task: &Task, hooks: &Path, rama: &str) -> Result<(), ChangesError> {
     let root = &task.root;
     let dir = task.esperado.to_str().ok_or(ChangesError::GitError)?;
-    if task.mine.is_some_and(|i| task.entries[i].locked) {
-        write_git(root, hooks, &["worktree", "unlock", dir])?;
-    }
     if let Some(l) = &task.loc {
-        // Primero el `.git` (archivo): si `remove_dir_all` falla a mitad, la carpeta que
-        // queda ya no es un worktree. `audit_start` se apoya en eso para no auditar una
-        // tarea aplicada con la limpieza a medias.
-        match std::fs::remove_file(l.worktree.join(".git")) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(ChangesError::GitError),
-        }
+        // Primero el `.git`: si `remove_dir_all` falla a mitad, la carpeta que queda ya no
+        // es un worktree. `locate` (y con él `audit_start`) se apoya en eso para no operar
+        // sobre una tarea con la limpieza a medias.
+        quitar_dot_git(&l.worktree.join(".git"))?;
         std::fs::remove_dir_all(&l.worktree).map_err(|_| ChangesError::GitError)?;
     }
     if task.mine.is_some() {
+        // El desbloqueo va DESPUÉS de borrar la carpeta: si el borrado falla a mitad, la
+        // entrada sigue bloqueada y un `prune` no se la lleva.
+        if task.mine.is_some_and(|i| task.entries[i].locked) {
+            write_git(root, hooks, &["worktree", "unlock", dir])?;
+        }
         write_git(root, hooks, &["worktree", "remove", dir])?;
         if listed(&worktree_entries(root)?, &task.esperado) {
             return Err(ChangesError::GitError);
@@ -1527,6 +1547,79 @@ mod tests {
         assert!(salida(&r, &["worktree", "list", "--porcelain"]).contains("locked"));
         desc(&t, &r, "tarea").unwrap();
         assert!(!wt.exists());
+        assert!(!ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Con el `.git` borrado el worktree sigue en `worktree list`, pero git parado ahí subiría al
+    /// repo principal: ni listar, ni aplicar, ni rechazar tocan nada; Descartar lo limpia.
+    #[test]
+    fn sin_su_git_el_worktree_no_es_tarea_y_solo_queda_descartar() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "nuevo.txt", b"n\n");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        let antes = salida(&r, &["status", "--porcelain"]);
+        let rama = salida(&r, &["rev-parse", "HEAD"]);
+        let p = r.to_str().unwrap();
+        assert!(matches!(locate(p, "tarea"), Err(ChangesError::NoWorktree)));
+        assert_eq!(rej(&t, &r, "mod.txt"), Err(ChangesError::NoWorktree));
+        assert_eq!(ap(&t, &r), Err(ChangesError::NoWorktree));
+        assert_eq!(salida(&r, &["status", "--porcelain"]), antes);
+        assert_eq!(salida(&r, &["rev-parse", "HEAD"]), rama);
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Un `.git` que es carpeta (no archivo) tampoco es un worktree, y Descartar avanza.
+    #[test]
+    fn descartar_con_el_git_reemplazado_por_una_carpeta() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        put(&wt, ".git/dentro.txt", b"x\n");
+        assert!(matches!(
+            locate(r.to_str().unwrap(), "tarea"),
+            Err(ChangesError::NoWorktree)
+        ));
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// El `.git` como junction se quita como enlace: el destino queda intacto.
+    #[test]
+    fn descartar_con_el_git_como_junction_no_toca_el_destino() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let fuera = t.path().join("fuera-git");
+        put(&fuera, "intacto.txt", b"i\n");
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        if !junction(&wt.join(".git"), &fuera) {
+            return;
+        }
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists());
+        assert_eq!(leer(&fuera.join("intacto.txt")), "i\n");
+    }
+
+    /// `worktree unlock` se hace con la carpeta ya ausente: tiene que funcionar igual.
+    #[test]
+    fn descartar_bloqueado_con_la_carpeta_ya_ausente() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(
+            &r,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "claude",
+                wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&wt).unwrap();
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!salida(&r, &["worktree", "list", "--porcelain"]).contains("tarea"));
         assert!(!ramas(&r).contains("worktree-tarea"));
     }
 
