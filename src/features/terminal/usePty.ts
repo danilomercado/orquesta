@@ -153,9 +153,10 @@ export function usePty(
       if (msg.kind === "data") {
         term.write(msg.data);
       } else if (msg.kind === "exit") {
+        // Ya cerrada desde afuera: el aviso de fin ya salió, no se repite.
+        if (!terminado) avisar(`El programa terminó (código ${msg.code})`);
         terminado = true;
         pendiente = [];
-        avisar(`El programa terminó (código ${msg.code})`);
         exitRef.current?.(msg.code);
       }
     };

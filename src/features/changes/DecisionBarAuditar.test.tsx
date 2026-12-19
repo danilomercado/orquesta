@@ -203,6 +203,9 @@ describe("Terminar auditoría", () => {
     const { p } = montar({ auditando: true, auditoriaPty: "pty-aud", conInforme: true });
     fireEvent.click(boton("Terminar auditoría"));
     await waitFor(() => expect(p.onAuditoriaTerminada).toHaveBeenCalledTimes(1));
+    expect((await screen.findAllByRole("status")).map((e) => e.textContent).join(" ")).toContain(
+      "No se pudo cerrar el auditor; puede seguir ocupado",
+    );
   });
 
   it("la nota de auditoría en curso menciona el botón", () => {

@@ -382,6 +382,20 @@ kbd {
   border-left: 1px solid var(--line);
   justify-content: flex-end;
 }
+/* Angosto (celular): las observaciones a todo el ancho y las decisiones debajo. */
+@media (max-width: 640px) {
+  .app.portrait .audit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(120px, 1fr) auto;
+    overflow-y: auto;
+  }
+  .app.portrait .decide {
+    grid-column: 1;
+    grid-row: 3;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
 .xterm-host {
   height: 100%;
   overflow: hidden;
@@ -406,6 +420,9 @@ kbd {
 
 .step.on .bar {
   background: var(--ink-x);
+}
+.step.done .bar {
+  background: var(--faint);
 }
 .task h1 {
   overflow: hidden;

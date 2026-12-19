@@ -394,6 +394,18 @@ describe("terminal", () => {
     expect(fin()).toHaveLength(1);
   });
 
+  it("un exit real tras cerrarla desde afuera no repite el aviso, pero avisa al padre", async () => {
+    const onExit = vi.fn();
+    const { rerender } = render(<Terminal launch={launch} onExit={onExit} />);
+    abrir("s1");
+    await tick();
+    rerender(<Terminal launch={launch} onExit={onExit} cerrada />);
+    canal().onmessage({ kind: "exit", code: 0 });
+    const fines = term().write.mock.calls.filter((c: string[]) => c[0].includes("terminó"));
+    expect(fines).toHaveLength(1);
+    expect(onExit).toHaveBeenCalledWith(0);
+  });
+
   it("sin cerrar, la terminal no muestra el fin", async () => {
     await montarConId();
     expect(term().write.mock.calls.some((c: string[]) => c[0].includes("terminó"))).toBe(false);

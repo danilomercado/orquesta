@@ -238,7 +238,13 @@ export function DecisionBar({
     if (!puedeTerminar) return;
     // Recién cuando `pty_close` responde Rust ya liberó al auditor (no llega un `Exit` después).
     auditStop(auditoriaPty)
-      .catch(() => {})
+      .catch(() => {
+        setAviso({
+          tipo: "error",
+          texto:
+            "No se pudo cerrar el auditor; puede seguir ocupado. Probá cerrar su terminal con /exit.",
+        });
+      })
       .finally(() => onAuditoriaTerminada?.());
   };
   const etiquetaAuditar = auditada ? "Auditar de nuevo" : "Auditar";

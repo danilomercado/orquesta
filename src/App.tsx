@@ -32,6 +32,21 @@ const DiffView = lazy(() =>
 
 const STEPS = ["Desarrollo", "Auditoría", "Tu revisión"];
 
+/**
+ * Índice de la etapa activa en `STEPS`. La auditoría es opcional: con el desarrollo terminado
+ * y sin auditor corriendo ya toca "Tu revisión".
+ */
+export function etapaActual(t: {
+  estado: "corriendo" | "error" | "terminada";
+  decision: unknown;
+  auditoria: { estado: string } | null;
+}): number {
+  if (t.decision != null) return 2;
+  if (t.auditoria?.estado === "corriendo") return 1;
+  if (t.estado === "terminada") return 2;
+  return 0;
+}
+
 function Mark() {
   return (
     <svg viewBox="0 0 64 64" aria-hidden="true">
@@ -380,12 +395,19 @@ function App() {
                   )}
                 </div>
                 <div className="steps" aria-label="Progreso">
-                  {STEPS.map((step, i) => (
-                    <div className={i === 0 && conTarea ? "step on" : "step"} key={step}>
-                      <div className="bar" />
-                      <span>{step}</span>
-                    </div>
-                  ))}
+                  {STEPS.map((step, i) => {
+                    const etapa = conTarea ? etapaActual(task) : -1;
+                    return (
+                      <div
+                        className={i === etapa ? "step on" : i < etapa ? "step done" : "step"}
+                        aria-current={i === etapa ? "step" : undefined}
+                        key={step}
+                      >
+                        <div className="bar" />
+                        <span>{step}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             </div>
