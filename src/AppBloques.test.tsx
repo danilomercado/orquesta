@@ -61,6 +61,7 @@ const cambios = vi.hoisted(() => ({
   file: vi.fn(),
   hunks: vi.fn(),
   rechazar: vi.fn(),
+  apply: vi.fn(),
 }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
@@ -68,6 +69,7 @@ vi.mock("./features/changes/changesApi", async (orig) => ({
   changesFile: cambios.file,
   changesHunks: cambios.hunks,
   changesRejectHunk: cambios.rechazar,
+  changesApply: cambios.apply,
 }));
 const diff = vi.hoisted(() => ({ marcas: [] as unknown[], irA: [] as unknown[] }));
 vi.mock("./features/diff/DiffView", () => ({
@@ -122,17 +124,20 @@ async function montarConTareaTerminada(terminar = true) {
   render(<App />);
   await screen.findByRole("button", { name: "demo" });
   await screen.findByText("Sonnet");
+  await arrancarTarea();
+  if (terminar) act(() => term.onExit?.(0));
+}
+async function arrancarTarea(texto = "algo") {
   const nueva = screen.getByRole("button", { name: "Nueva tarea" }) as HTMLButtonElement;
   await waitFor(() => expect(nueva.disabled).toBe(false));
   fireEvent.click(nueva);
-  fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: "algo" } });
+  fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: texto } });
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
   });
   await act(async () => {
     await Promise.all(term.launches);
   });
-  if (terminar) act(() => term.onExit?.(0));
 }
 const boton = (n: string | RegExp) => screen.getByRole("button", { name: n }) as HTMLButtonElement;
 const apagado = (n: string | RegExp) => boton(n).disabled;
@@ -157,6 +162,7 @@ beforeEach(() => {
     Promise.resolve(f === "a.ts" ? TRES : ENTERO),
   );
   cambios.rechazar.mockResolvedValue(undefined);
+  cambios.apply.mockResolvedValue({ cleaned: true });
   fx.taskStart.mockResolvedValue({ pty_id: "p1", slug: "uno", task_id: "t1" });
 });
 afterEach(cleanup);
@@ -289,5 +295,70 @@ describe("decisiones por bloque en la app", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Aceptar el archivo" }));
     await waitFor(() => expect(resumen()).toMatch(/1 por decidir/));
     expect(apagado(APLICAR)).toBe(true);
+  });
+
+  describe("después de un Aplicar a medias las tarjetas esperan (como la barra)", () => {
+    const aplicar = async () => {
+      listaDe({ ...LISTA, files: [archivo("a.ts")] });
+      await montarConTareaTerminada();
+      fireEvent.click(await screen.findByRole("button", { name: "Aceptar todo el archivo" }));
+      await waitFor(() => expect(apagado(APLICAR)).toBe(false));
+      fireEvent.click(boton(APLICAR));
+      const dlg = await screen.findByRole("dialog");
+      await act(async () => {
+        fireEvent.click(within(dlg).getByRole("button", { name: "Aplicar" }));
+      });
+    };
+    const tarjetas = ["Aceptar el bloque 1", "Rechazar el bloque 1"];
+
+    it("merge hecho sin limpiar (cleaned: false)", async () => {
+      cambios.apply.mockResolvedValue({ cleaned: false });
+      await aplicar();
+      await waitFor(() =>
+        expect(screen.getAllByText(/El merge se hizo/).length).toBeGreaterThan(0),
+      );
+      for (const n of tarjetas) await waitFor(() => expect(apagado(n), n).toBe(true));
+      fireEvent.click(boton("Rechazar el bloque 1"));
+      expect(cambios.rechazar).not.toHaveBeenCalled();
+    });
+
+    it("raíz dudosa tras un error: esperan hasta el próximo Actualizar manual", async () => {
+      cambios.apply.mockRejectedValue({ kind: "root_dirty_after_error" });
+      await aplicar();
+      for (const n of tarjetas) await waitFor(() => expect(apagado(n), n).toBe(true));
+      fireEvent.click(boton("Actualizar"));
+      for (const n of tarjetas) await waitFor(() => expect(apagado(n), n).toBe(false));
+    });
+  });
+
+  it("un archivo aceptado y sin abrir vuelve a sin abrir si la lista lo trae distinto", async () => {
+    await montarConTareaTerminada();
+    fireEvent.click(await screen.findByRole("button", { name: "Aceptar todo el archivo" }));
+    fireEvent.click(opcion(/b\.ts/));
+    fireEvent.click(await screen.findByRole("button", { name: "Aceptar el archivo" }));
+    await waitFor(() => expect(apagado(APLICAR)).toBe(false));
+    // El agente (o Danilo) cambió a.ts: la lista lo trae con otros números.
+    listaDe({ ...LISTA, files: [{ ...archivo("a.ts"), additions: 9 }, archivo("b.ts")] });
+    fireEvent.click(boton("Actualizar"));
+    await waitFor(() => expect(resumen()).toMatch(/1 por decidir/));
+    expect(resumen()).toMatch(/1 archivo sin abrir/);
+    expect(apagado(APLICAR)).toBe(true);
+    const marca = within(opcion(/a\.ts/)).getByRole("img").getAttribute("aria-label");
+    expect(marca).toBe("sin abrir");
+  });
+
+  it("el aviso de un rechazo no se ve en otra tarea", async () => {
+    fx.taskStart
+      .mockResolvedValueOnce({ pty_id: "p1", slug: "uno", task_id: "t1" })
+      .mockResolvedValueOnce({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    listaDe({ ...LISTA, files: [archivo("a.ts")] });
+    await montarConTareaTerminada();
+    fireEvent.click(await screen.findByRole("button", { name: "Rechazar el bloque 1" }));
+    await waitFor(() => expect(screen.getByText(/Bloque 1 rechazado/)).toBeTruthy());
+    await arrancarTarea("segunda");
+    await screen.findByRole("button", { name: "Aceptar el bloque 1" });
+    expect(screen.queryByText(/Bloque 1 rechazado/)).toBeNull();
+    // Y las decisiones de la segunda tarea empiezan vacías.
+    expect(boton("Aceptar el bloque 1").getAttribute("aria-pressed")).toBe("false");
   });
 });

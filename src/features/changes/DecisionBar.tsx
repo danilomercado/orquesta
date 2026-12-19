@@ -107,6 +107,13 @@ function textos(p: Pedido): { titulo: string; texto: string; etiqueta: string; p
   }
 }
 
+/**
+ * Tras un merge sin limpiar, o con la raíz dudosa tras un error (hasta el próximo "Actualizar"
+ * manual), solo queda Descartar. Lo usan la barra y las tarjetas de bloque: una sola regla.
+ */
+export const soloDescartarTarea = (sinLimpiar: boolean, raizEn: number | null, manual: number) =>
+  sinLimpiar || (raizEn !== null && raizEn === manual);
+
 /** Cómo terminó la tarea para la pantalla: la lista deja de leerse porque el worktree ya no está. */
 export type Decision = "aplicada" | "descartada";
 
@@ -226,7 +233,6 @@ export function DecisionBar({
     }
   }, [pedido]);
 
-  const raizSucia = raizEn !== null && raizEn === refrescoManual;
   const cerrada = decision !== null || fin === "aplicada" || fin === "descartada";
   const bloqueado =
     path === null || slug === null || ocupado || otraAccion || tareaViva || cerrada || auditando;
@@ -262,7 +268,9 @@ export function DecisionBar({
   };
   const etiquetaAuditar = auditada ? "Auditar de nuevo" : "Auditar";
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
-  const soloDescartar = bloqueado || fin === "sin_limpiar" || raizSucia;
+  const raizSucia = soloDescartarTarea(false, raizEn, refrescoManual);
+  const soloDescartar =
+    bloqueado || soloDescartarTarea(fin === "sin_limpiar", raizEn, refrescoManual);
   const sinRama = typeof rama !== "string";
   // Rust rechaza siempre un nombre de más de 255 bytes (`branch_changed`): se avisa antes.
   const ramaLarga = typeof rama === "string" && new TextEncoder().encode(rama).length > 255;

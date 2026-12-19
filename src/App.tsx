@@ -3,7 +3,7 @@ import "./App.css";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
 import { BloquesDiff } from "./features/changes/BloquesDiff";
-import { DecisionBar } from "./features/changes/DecisionBar";
+import { DecisionBar, soloDescartarTarea } from "./features/changes/DecisionBar";
 import { puedeAplicarCon, ResumenDecision } from "./features/changes/ResumenDecision";
 import { marcaArchivo, marcasDe, useDecisiones } from "./features/changes/decisiones";
 import { useChanges } from "./features/changes/useChanges";
@@ -300,13 +300,13 @@ function App() {
     task?.estado === "terminada",
   );
   // Decisiones por bloque de esta tarea (en memoria). Aceptados = los del archivo elegido.
-  const rutas = useMemo(() => cambios.files?.map((f) => f.path) ?? null, [cambios.files]);
   const decisiones = useDecisiones(
     task?.slug != null ? String(task.key) : null,
-    rutas,
+    cambios.files,
     cambios.seleccionado,
     cambios.hunks,
     cambios.truncated,
+    tasks.map((t) => String(t.key)),
   );
   const aceptadosAqui =
     (cambios.seleccionado !== null ? decisiones.dec[cambios.seleccionado]?.aceptados : undefined) ??
@@ -467,13 +467,19 @@ function App() {
               <div className="diffwrap">
                 {task?.slug != null && task.decision === null && cambios.seleccionado !== null && (
                   <BloquesDiff
+                    key={task.key}
                     path={project?.path ?? null}
                     slug={task.slug}
                     archivo={cambios.seleccionado}
                     hunks={cambios.hunks}
                     error={cambios.errorHunks}
                     aceptados={aceptadosAqui}
-                    deshabilitado={viva || task.auditoria?.estado === "corriendo" || accion}
+                    deshabilitado={
+                      viva ||
+                      task.auditoria?.estado === "corriendo" ||
+                      accion ||
+                      soloDescartarTarea(task.sinLimpiar, task.raizEn, task.manual)
+                    }
                     onAlternar={decisiones.alternar}
                     onAceptarTodo={decisiones.aceptarTodo}
                     onRechazarArchivo={() => setPideRechazo((n) => n + 1)}

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import type { FileHunks } from "./changesApi";
+import type { ChangedFile, FileHunks } from "./changesApi";
 import type { Marca } from "../diff/DiffView";
 
 /** Id del único "bloque" de un archivo que se decide entero (nuevo, borrado, binario, grande). */
@@ -9,7 +9,23 @@ export const ENTERO = "@archivo";
 export interface DecArchivo {
   ids: readonly string[];
   aceptados: readonly string[];
+  /** Huella del archivo en la lista cuando se decidió (ver `huellaDe`). */
+  huella: string;
 }
+
+/** Un archivo de la lista con su huella. */
+export interface ArchivoLista {
+  path: string;
+  huella: string;
+}
+
+/**
+ * Lo único que la lista dice del contenido: estado y conteos. Si cambia, el archivo cambió.
+ * No es una prueba total: una edición que deje los mismos conteos pasa; los bloques de un
+ * archivo abierto sí llevan un id por contenido.
+ */
+export const huellaDe = (f: ChangedFile) =>
+  `${f.status}|${f.additions ?? "-"}|${f.deletions ?? "-"}|${f.binary}`;
 
 /** Decisiones de una tarea, por archivo. Solo en memoria: al cerrar la app se pierden. */
 export type DecTarea = Readonly<Record<string, DecArchivo>>;
@@ -26,20 +42,47 @@ const igual = (a: readonly string[], b: readonly string[]) =>
 
 /**
  * Pone los bloques actuales de `file`. Un aceptado se conserva solo si su id sigue presente;
- * el resto vuelve a "sin decidir". Si nada cambia, devuelve el mismo objeto.
+ * el resto vuelve a "sin decidir". El "archivo entero" (`ENTERO`) no tiene id por contenido:
+ * su aceptación vale solo con la misma huella. Si nada cambia, devuelve el mismo objeto.
  */
-export function conciliar(d: DecTarea, file: string, ids: readonly string[]): DecTarea {
+export function conciliar(
+  d: DecTarea,
+  file: string,
+  ids: readonly string[],
+  huella: string,
+): DecTarea {
   const previo = d[file];
-  const aceptados = (previo?.aceptados ?? []).filter((id) => ids.includes(id));
-  if (previo && igual(previo.ids, ids) && igual(previo.aceptados, aceptados)) return d;
-  return { ...d, [file]: { ids, aceptados } };
+  const entero = ids.includes(ENTERO);
+  const aceptados = (previo?.aceptados ?? []).filter(
+    (id) => ids.includes(id) && (!entero || previo?.huella === huella),
+  );
+  if (
+    previo &&
+    igual(previo.ids, ids) &&
+    igual(previo.aceptados, aceptados) &&
+    previo.huella === huella
+  )
+    return d;
+  return { ...d, [file]: { ids, aceptados, huella } };
 }
 
-/** Quita lo de archivos que ya no están en la lista (rechazados enteros o revertidos). */
-export function podar(d: DecTarea, archivos: readonly string[]): DecTarea {
-  const sobran = Object.keys(d).filter((f) => !archivos.includes(f));
+/**
+ * Quita lo de archivos que ya no están en la lista (rechazados enteros o revertidos) y lo de
+ * los que cambiaron desde que se decidieron (otra huella): vuelven a "sin abrir". El archivo
+ * `abierto` se salva: sus bloques se acaban de leer y se concilian por id.
+ */
+export function podar(
+  d: DecTarea,
+  archivos: readonly ArchivoLista[],
+  abierto: string | null = null,
+): DecTarea {
+  const vigente = (f: string, a: DecArchivo) => {
+    const en = archivos.find((x) => x.path === f);
+    return en !== undefined && (f === abierto || en.huella === a.huella);
+  };
+  const sobran = Object.entries(d).filter(([f, a]) => !vigente(f, a));
   if (sobran.length === 0) return d;
-  return Object.fromEntries(Object.entries(d).filter(([f]) => archivos.includes(f)));
+  return Object.fromEntries(Object.entries(d).filter(([f, a]) => vigente(f, a)));
 }
 
 /** Acepta el bloque, o lo deja sin decidir si ya estaba aceptado. Un id desconocido no hace nada. */
@@ -114,12 +157,19 @@ export function marcaArchivo(d: DecTarea, file: string): MarcaArchivo {
  */
 export function useDecisiones(
   clave: string | null,
-  archivos: readonly string[] | null,
+  files: readonly ChangedFile[] | null,
   seleccionado: string | null,
   hunks: FileHunks | null,
   truncado: boolean,
+  /** Claves de las tareas abiertas: las decisiones de las demás se sueltan. */
+  abiertas: readonly string[] = [],
 ) {
   const [todas, setTodas] = useState<Readonly<Record<string, DecTarea>>>({});
+  const archivos = useMemo<readonly ArchivoLista[] | null>(
+    () => files?.map((f) => ({ path: f.path, huella: huellaDe(f) })) ?? null,
+    [files],
+  );
+  const claves = abiertas.join("\n");
   const dec = (clave !== null ? todas[clave] : undefined) ?? VACIO;
 
   const actualizar = useCallback(
@@ -139,26 +189,39 @@ export function useDecisiones(
   // decisiones viejas (patrón "ajustar el estado durante el render" de React).
   const [visto, setVisto] = useState<{
     clave: string | null;
-    archivos: readonly string[] | null;
+    archivos: readonly ArchivoLista[] | null;
     seleccionado: string | null;
     hunks: FileHunks | null;
-  }>({ clave: null, archivos: null, seleccionado: null, hunks: null });
+    claves: string;
+  }>({ clave: null, archivos: null, seleccionado: null, hunks: null, claves: "" });
   if (
     visto.clave !== clave ||
     visto.archivos !== archivos ||
     visto.seleccionado !== seleccionado ||
-    visto.hunks !== hunks
+    visto.hunks !== hunks ||
+    visto.claves !== claves
   ) {
-    setVisto({ clave, archivos, seleccionado, hunks });
+    setVisto({ clave, archivos, seleccionado, hunks, claves });
+    // Las decisiones de tareas que ya se cerraron no se guardan para siempre.
+    const vivas = claves.split("\n");
+    setTodas((t) =>
+      Object.keys(t).every((k) => vivas.includes(k))
+        ? t
+        : Object.fromEntries(Object.entries(t).filter(([k]) => vivas.includes(k))),
+    );
     actualizar((d) => {
-      const sinSobrantes = archivos !== null ? podar(d, archivos) : d;
+      const sinSobrantes = archivos !== null ? podar(d, archivos, seleccionado) : d;
+      const en = archivos?.find((a) => a.path === seleccionado);
       const abierto =
-        seleccionado !== null && hunks !== null && (archivos?.includes(seleccionado) ?? true);
-      return abierto ? conciliar(sinSobrantes, seleccionado, idsDe(hunks)) : sinSobrantes;
+        seleccionado !== null && hunks !== null && (archivos === null || en !== undefined);
+      return abierto
+        ? conciliar(sinSobrantes, seleccionado, idsDe(hunks), en?.huella ?? "")
+        : sinSobrantes;
     });
   }
 
-  const resumido = useMemo(() => resumen(dec, archivos ?? [], truncado), [dec, archivos, truncado]);
+  const rutas = useMemo(() => archivos?.map((a) => a.path) ?? [], [archivos]);
+  const resumido = useMemo(() => resumen(dec, rutas, truncado), [dec, rutas, truncado]);
   return {
     dec,
     resumen: resumido,
