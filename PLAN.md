@@ -727,8 +727,10 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - T6.3c (pantalla): clientes `changesHunks`/`changesRejectHunk`, validador, mensaje del kind `hunk`, `useChanges` relee los hunks con la lista. Estado: hecho
   - T6.3d (pantalla): tarjetas por bloque con Aceptar/Rechazar e "Ir al bloque", decoraciones en Monaco, decisiones en memoria por tarea. Estado: hecho
   - T6.3e (pantalla): "Aplicar" habilitado solo con todo decidido, resumen "N por decidir", marcas por archivo en la lista; el resumen en un componente aparte (DecisionBar ya tiene 456 líneas). Estado: hecho
+    - Auditoría de T6.3c-e (2e4af33, 1f6ed0f, 59ab641; arreglos f81473b; aprobado con anotaciones). Anotables: (1) Baja: si el archivo abierto cambia de huella y la lectura nueva de sus bloques falla, puede seguir contando como "todo aceptado"; arreglo: que los bloques lleven el número de lectura de la lista y conciliar solo si coincide. (2) La huella (`status|additions|deletions|binary`) no detecta una edición que deje los mismos conteos. (3) Baja: las marcas de Monaco pueden verse corridas un instante entre la lectura de versiones y la de bloques. (4) Baja: un archivo cuyos bloques fallan (error que no es `too_large`) bloquea "Aplicar" hasta rechazarlo o recargar; falla a salvo. (5) Desvío de la regla de tamaño: T6.3d tocó 6 archivos y ~660 líneas; debió partirse (decisiones puras; decoraciones; tarjetas + cableado + CSS).
+    - Decisiones de Danilo (lo recomendado): para aplicar hay que abrir cada archivo (también nuevos y borrados); sin contador de rechazados por ahora; atajos `A`/`R` por bloque para después de T6.4.
 - Anotado: tras rechazar bloques, el informe de auditoría (T5.2) cita líneas del diff anterior; mostrar "la auditoría es anterior a tus cambios" queda para después.
-- Estado: en curso
+- Estado: hecho
 
 ### T6.4 Avatares, logo y animaciones
 - Detalle: foto o iniciales por agente, logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
