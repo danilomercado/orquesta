@@ -661,10 +661,13 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: extraer el último bloque ```json del texto, validar (lista de hasta N observaciones; `severidad` en lista cerrada; `archivo` relativo, sin `..`, dentro del worktree; `linea` entero positivo; `texto` con tope) y emitir un evento `audit-findings` con `{task_id, estado: "ok" | "invalido", observaciones}`. El texto crudo nunca va al front ni a logs.
 - Tests: JSON válido, inválido, vacío, sin bloque, varios bloques (gana el último), severidad desconocida, ruta absoluta o con `..`, campos de más, topes; JSON exacto del evento.
 - Estado: hecha (pendiente de auditoría). Validación de `archivo` solo sintáctica (el auditor puede comentar archivos borrados por la tarea); T5.2b debe canonicalizar dentro del worktree al abrir el diff. Más de 200 observaciones = inválido; `linea` null o ausente = sin línea.
+- Anotaciones de la auditoría de 433d641 (aprobada; para la limpieza del cierre): `clean_path` acepta nombres reservados (`CON`, `nul.txt`) y componentes que terminan en punto o espacio (reusar `is_reserved`); un ````json` abierto sin cerrar después del último cerrado debería dar `invalido`; falta test de token de auditoría con registro vacío; Archivos reales: `findings.rs`, `hooks/server.rs`, `hooks/mod.rs`, `lib.rs` y retoques en `agents/mod.rs`, `audit_run.rs`.
 
 ### T5.2b Botón Auditar, terminal y panel de observaciones (pantalla)
 - Archivos: `src/features/audit/auditApi.ts`, `src/features/audit/FindingsPanel.tsx`, `DecisionBar.tsx`/`App.tsx` (botón y segunda terminal). Si no entra, se parte en b1/b2.
 - Detalle: botón "Auditar" (menú si hay varios auditores), la segunda terminal de la tarea muestra al auditor, panel con observaciones por severidad; clic abre el diff en archivo y línea; "Ver en la terminal" si es inválido; aplicar/descartar/rechazar deshabilitados mientras audita.
+- Ruta de una observación (de la auditoría de T5.2a): `archivo` se usa SOLO como clave contra la lista de cambios del worktree (`changes_list`) y para abrir el diff por el comando Rust existente de `git/versions.rs` (que ya valida con `is_reserved`, `canonical` y `same_path`). Prohibido armar rutas en TS o sumar un comando que lea con esa ruta sin esa validación. Si el archivo no está en la lista de cambios, la observación se muestra sin enlace.
+- Si la auditoría termina sin evento `audit-findings` (p. ej. el `Stop` llegó cuando ya se había cerrado), el panel muestra "Ver en la terminal".
 - Estado: pendiente
 
 ## Fase 6: voz y pulido
