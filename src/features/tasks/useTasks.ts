@@ -18,7 +18,18 @@ export interface Auditoria {
   estado: "corriendo" | "terminada" | "error";
   /** Observaciones del último `audit-findings`; `null` si no llegó ninguno. */
   hallazgos: Hallazgos | null;
+  /** Aviso fijo cuando llegó una respuesta sin informe después de uno válido (se conserva el válido). */
+  aviso: string | null;
   error: string | null;
+}
+
+export const AVISO_SIN_INFORME =
+  "La última respuesta del auditor no trae un informe; ver en la terminal.";
+
+function conservar(a: Auditoria, nuevo: Hallazgos): Pick<Auditoria, "hallazgos" | "aviso"> {
+  if (a.hallazgos?.estado === "ok" && nuevo.estado === "invalido")
+    return { hallazgos: a.hallazgos, aviso: AVISO_SIN_INFORME };
+  return { hallazgos: nuevo, aviso: null };
 }
 
 /** Tarea de la sesión. `slug` y `taskId` llegan cuando `task_start` responde. */
@@ -119,6 +130,7 @@ export function useTasks() {
                   ptyId: null,
                   estado: "corriendo",
                   hallazgos: null,
+                  aviso: null,
                   error: null,
                 },
               },
@@ -142,13 +154,15 @@ export function useTasks() {
   );
 
   // Observaciones de la auditoría con ese `taskId`; si ninguna tarea abierta lo tiene, se ignoran.
+  // Un informe `invalido` que llega cuando ya hay uno `ok` no lo pisa: se conserva y se avisa.
+  // Un `ok` nuevo reemplaza al anterior y limpia el aviso.
   const recibirHallazgos = useCallback(
     (taskId: string, hallazgos: Hallazgos) =>
       setTasks((ts) =>
         ts.some((t) => t.auditoria?.taskId === taskId)
           ? ts.map((t) =>
               t.auditoria?.taskId === taskId
-                ? { ...t, auditoria: { ...t.auditoria, hallazgos } }
+                ? { ...t, auditoria: { ...t.auditoria, ...conservar(t.auditoria, hallazgos) } }
                 : t,
             )
           : ts,

@@ -109,8 +109,18 @@ export function FindingsPanel({
     return (
       <Vacio titulo="Ver en la terminal." texto="El informe de la auditoría no se pudo leer." />
     );
+  const aviso = auditoria.aviso !== null && (
+    <p className="note obs-aviso" role="status">
+      {auditoria.aviso}
+    </p>
+  );
   if (h.observaciones.length === 0 && h.descartadas === 0)
-    return <Vacio titulo="Sin observaciones." texto="Quien audita no encontró nada para marcar." />;
+    return (
+      <>
+        <Vacio titulo="Sin observaciones." texto="Quien audita no encontró nada para marcar." />
+        {aviso}
+      </>
+    );
   return (
     <div className="obs-lista">
       {SEVERIDADES.map((sev) => {
@@ -134,6 +144,7 @@ export function FindingsPanel({
           {descartadas(h.descartadas)}
         </p>
       )}
+      {aviso}
     </div>
   );
 }

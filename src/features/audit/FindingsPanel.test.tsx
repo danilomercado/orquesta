@@ -20,6 +20,7 @@ const aud = (p: Partial<Auditoria> = {}): Auditoria => ({
   taskId: "a-1",
   estado: "terminada",
   hallazgos: null,
+  aviso: null,
   error: null,
   ...p,
 });
@@ -149,5 +150,22 @@ describe("FindingsPanel", () => {
     montar(aud({ hallazgos: ok([ob({ texto: "<img src=x onerror=alert(1)>" })]) }));
     expect(document.querySelector("img")).toBeNull();
     expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeTruthy();
+  });
+});
+
+describe("aviso de respuesta sin informe", () => {
+  it("se muestra junto a las observaciones conservadas", () => {
+    render(
+      <FindingsPanel
+        auditoria={aud({
+          hallazgos: { estado: "ok", observaciones: [ob()], descartadas: 0 },
+          aviso: "La última respuesta del auditor no trae un informe; ver en la terminal.",
+        })}
+        archivos={[]}
+        onIr={() => {}}
+      />,
+    );
+    expect(screen.getByText("Algo")).toBeTruthy();
+    expect(screen.getByText(/La última respuesta del auditor no trae un informe/)).toBeTruthy();
   });
 });
