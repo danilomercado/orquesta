@@ -6,12 +6,14 @@ import { DecisionBar } from "./features/changes/DecisionBar";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
+import type { TeamMember } from "./features/team/teamApi";
+import { auditErrorMessage, auditStart } from "./features/audit/auditApi";
 import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
 import { taskErrorMessage, taskStart } from "./features/tasks/tasksApi";
 import { TaskTabs } from "./features/tasks/TaskTabs";
-import { useTasks, type Task } from "./features/tasks/useTasks";
+import { useTasks, type Auditoria, type Task } from "./features/tasks/useTasks";
 import { OpenProject, OpenStatus, ProjectMenu, useOpenFlow } from "./features/projects/OpenProject";
 import {
   mismaRuta,
@@ -74,12 +76,17 @@ function App() {
     seleccionar,
     arrancar,
     cambiar,
+    auditar,
+    cambiarAuditoria,
     cerrar,
     cerrarTodas,
     algunaViva,
     cantidadVivas,
     ocupados,
   } = useTasks();
+  // Equipo del proyecto abierto (lo lee `TeamPanel`): de ahí salen los que auditan.
+  const [equipo, setEquipo] = useState<TeamMember[]>([]);
+  const auditores = equipo.filter((m) => m.kind === "audita");
   // Confirmación pendiente de cambio de proyecto: `decidir(true)` sigue, `decidir(false)` cancela.
   const [cambio, setCambio] = useState<{ decidir: (seguir: boolean) => void } | null>(null);
   // Hay una acción de la barra de decisión (aplicar, descartar, rechazar) corriendo en Rust.
@@ -120,6 +127,7 @@ function App() {
       if (otro) {
         cerrarTodas();
         setRechazo(null);
+        setEquipo([]);
       }
       setProject(p);
       projectRecent().then(setRecientes, () => {});
@@ -192,6 +200,24 @@ function App() {
     };
   };
 
+  // Lo mismo para el auditor de la tarea: `auditoria.n` identifica CUÁL auditoría es, así lo
+  // que llegue tarde de una anterior (o de una tarea ya cerrada) se descarta.
+  const lanzadorAuditor = (t: Task, a: Auditoria, path: string): Launch => {
+    const { key, slug } = t;
+    return async (rows, cols, canal) => {
+      try {
+        if (slug === null) throw { kind: "slug" };
+        const r = await auditStart(path, slug, a.auditId, rows, cols, canal);
+        cambiarAuditoria(key, a.n, { taskId: r.task_id });
+        return r.pty_id;
+      } catch (e) {
+        const error = auditErrorMessage(e);
+        cambiarAuditoria(key, a.n, { estado: "error", error });
+        throw new LaunchError(error);
+      }
+    };
+  };
+
   // Con una acción en curso no se cambia de pestaña: la barra y su resultado son de esa tarea.
   const elegirPestana = (key: number) => {
     if (!accionRef.current) seleccionar(key);
@@ -205,8 +231,13 @@ function App() {
   };
 
   const viva = task?.estado === "corriendo";
+  // Los `hook-event` del auditor (`a-N`) se escuchan como los de la tarea; los de un id que
+  // ninguna tarea abierta tiene se ignoran solos (el hook solo atiende a los ids que recibe).
   const { estadoDe, alEscribir } = useAgentEvents(
-    tasks.map((t) => ({ taskId: t.taskId, terminada: t.estado === "terminada" })),
+    tasks.flatMap((t) => [
+      { taskId: t.taskId, terminada: t.estado === "terminada" },
+      { taskId: t.auditoria?.taskId ?? null, terminada: t.auditoria?.estado !== "corriendo" },
+    ]),
   );
   // Estado en vivo por agente (para el riel) y por pestaña. Si un agente tiene varias tareas
   // gana la última (las nuevas van al final de la lista); las que fallaron no cuentan.
@@ -217,6 +248,11 @@ function App() {
     const est = estadoDe(t.taskId);
     vivos[t.devId] = est;
     if (est !== null) porPestana[t.key] = est.tipo;
+  }
+  // Quien audita aparece "en vivo" en el riel mientras su terminal corre.
+  for (const t of tasks) {
+    const a = t.auditoria;
+    if (a?.estado === "corriendo") vivos[a.auditId] = estadoDe(a.taskId);
   }
   const cambios = useChanges(
     project?.path ?? null,
@@ -260,6 +296,7 @@ function App() {
           vivos={vivos}
           rechazo={rechazo}
           onRechazoVisto={() => setRechazo(null)}
+          onEquipo={setEquipo}
           onArrancar={(p, d, c) => {
             if (!accionRef.current) arrancar(p, d, c);
           }}
@@ -392,7 +429,27 @@ function App() {
                 ))}
               </div>
               <div className="pane">
-                <Terminal key={project.path} launch={null} />
+                {tasks.length === 0 && <Terminal key={project.path} launch={null} />}
+                {/* Una por tarea y todas montadas, como las de desarrollo: cada auditoría
+                    (`n`) es una terminal nueva; cerrar la tarea o el proyecto la cierra. */}
+                {tasks.map((t) => {
+                  const a = t.auditoria;
+                  return (
+                    <div
+                      className="task-term"
+                      key={`${project.path}:${t.key}:${a?.n ?? 0}:audit`}
+                      hidden={t !== task}
+                    >
+                      <Terminal
+                        launch={a === null ? null : lanzadorAuditor(t, a, project.path)}
+                        onInput={() => alEscribir(a?.taskId ?? null)}
+                        onExit={() =>
+                          a !== null && cambiarAuditoria(t.key, a.n, { estado: "terminada" })
+                        }
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </main>
@@ -413,6 +470,11 @@ function App() {
             rama={cambios.rootBranch}
             cargando={cambios.cargando}
             tareaViva={viva}
+            terminada={task?.estado === "terminada"}
+            auditores={auditores}
+            auditando={task?.auditoria?.estado === "corriendo"}
+            auditada={task?.auditoria != null}
+            onAuditar={(id) => task !== null && auditar(task.key, id)}
             refrescoManual={task?.manual ?? 0}
             decision={task?.decision ?? null}
             inicial={{ sinLimpiar: task?.sinLimpiar ?? false, raizEn: task?.raizEn ?? null }}

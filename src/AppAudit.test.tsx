@@ -1,0 +1,248 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import App from "./App";
+
+const api = vi.hoisted(() => ({
+  projectPick: vi.fn(),
+  projectOpen: vi.fn(),
+  projectInit: vi.fn(),
+  projectRecent: vi.fn(),
+}));
+vi.mock("./features/projects/projectsApi", async (orig) => ({
+  ...(await orig<typeof import("./features/projects/projectsApi")>()),
+  ...api,
+}));
+vi.mock("./features/team/teamApi", async (orig) => ({
+  ...(await orig<typeof import("./features/team/teamApi")>()),
+  teamGet: vi.fn(),
+}));
+
+// Cada terminal montada con `launch` queda registrada (en orden de montaje).
+interface Inst {
+  onExit?: (c: number) => void;
+  desmontada: boolean;
+}
+const term = vi.hoisted(() => ({ insts: [] as Inst[], launches: [] as Promise<unknown>[] }));
+vi.mock("./features/terminal/Terminal", async () => {
+  const { useEffect, useState } = await import("react");
+  type P = {
+    launch: ((r: number, c: number, ch: unknown) => Promise<string>) | null;
+    onExit?: (c: number) => void;
+  };
+  return {
+    Terminal: ({ launch, onExit }: P) => {
+      const [inst] = useState<Inst>(() => ({ desmontada: false }));
+      inst.onExit = onExit;
+      useEffect(() => {
+        if (!launch) return;
+        term.insts.push(inst);
+        term.launches.push(launch(24, 80, "canal").catch(() => "error"));
+        return () => {
+          inst.desmontada = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      return <div data-testid={launch ? "terminal-activa" : "terminal-vacia"} />;
+    },
+  };
+});
+
+const fx = vi.hoisted(() => ({ taskStart: vi.fn(), auditStart: vi.fn() }));
+vi.mock("./features/tasks/tasksApi", async (orig) => ({
+  ...(await orig<typeof import("./features/tasks/tasksApi")>()),
+  taskStart: fx.taskStart,
+}));
+vi.mock("./features/audit/auditApi", async (orig) => ({
+  ...(await orig<typeof import("./features/audit/auditApi")>()),
+  auditStart: fx.auditStart,
+}));
+
+const ev = vi.hoisted(() => ({
+  hs: [] as ((x: { payload: unknown }) => void)[],
+  emitir(payload: unknown) {
+    for (const h of this.hs) h({ payload });
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (_n: string, h: (x: { payload: unknown }) => void) => {
+    ev.hs.push(h);
+    return Promise.resolve(() => {});
+  },
+}));
+
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn() }));
+vi.mock("./features/changes/changesApi", async (orig) => ({
+  ...(await orig<typeof import("./features/changes/changesApi")>()),
+  changesList: cambios.list,
+  changesFile: cambios.file,
+}));
+vi.mock("./features/diff/DiffView", () => ({ DiffView: () => <div data-testid="diff" /> }));
+
+const P = { path: String.raw`C:\proy\demo`, name: "demo" };
+const B = { path: String.raw`C:\proy\otro`, name: "otro" };
+const DEV = {
+  id: "d1",
+  name: "Sonnet",
+  model: "sonnet",
+  kind: "desarrolla",
+  role: "",
+  color: "#FF8A3D",
+};
+const AUD1 = { id: "u1", name: "Vera", model: "opus", kind: "audita", role: "", color: "#5B7CFF" };
+const AUD2 = { id: "u2", name: "Ona", model: "haiku", kind: "audita", role: "", color: "#F5C84B" };
+const LISTA = {
+  base: "b",
+  truncated: false,
+  root_branch: "main",
+  files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+};
+
+async function montar(equipo: unknown[] = [DEV, AUD1]) {
+  const teamApi = await import("./features/team/teamApi");
+  vi.mocked(teamApi.teamGet).mockResolvedValue(equipo as never);
+  api.projectRecent.mockResolvedValue([P]);
+  api.projectOpen.mockResolvedValue(P);
+  render(<App />);
+  await screen.findByRole("button", { name: "demo" });
+  await screen.findByText("Sonnet");
+}
+const nueva = () => screen.getByRole("button", { name: "Nueva tarea" }) as HTMLButtonElement;
+async function arrancar(texto: string) {
+  await waitFor(() => expect(nueva().disabled).toBe(false));
+  fireEvent.click(nueva());
+  fireEvent.change(screen.getByLabelText("Qué tiene que hacer"), { target: { value: texto } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Arrancar" }));
+  });
+  await act(async () => {
+    await Promise.all(term.launches);
+  });
+}
+const boton = (n: string | RegExp) => screen.getByRole("button", { name: n }) as HTMLButtonElement;
+const apagado = (n: string | RegExp) => boton(n).disabled;
+const auditar = async (nombre?: string) => {
+  fireEvent.click(boton("Auditar"));
+  if (nombre !== undefined) fireEvent.click(screen.getByRole("menuitem", { name: nombre }));
+  await act(async () => {
+    await Promise.all(term.launches);
+  });
+};
+const TODOS = ["Rechazar archivo", "Descartar worktree", "Aplicar a la rama actual"];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  term.insts.length = 0;
+  term.launches.length = 0;
+  ev.hs.length = 0;
+  api.projectRecent.mockResolvedValue([]);
+  cambios.list.mockResolvedValue(LISTA);
+  cambios.file.mockResolvedValue({
+    base: { kind: "missing" },
+    current: { kind: "text", text: "" },
+  });
+  fx.taskStart.mockResolvedValue({ pty_id: "p1", slug: "uno", task_id: "t1" });
+  fx.auditStart.mockResolvedValue({ pty_id: "p9", task_id: "a-1" });
+});
+afterEach(cleanup);
+
+/** Tarea "uno" con el desarrollo ya terminado. */
+async function terminada(equipo?: unknown[]) {
+  await montar(equipo);
+  await arrancar("uno");
+  act(() => term.insts[0].onExit?.(0));
+  await waitFor(() => expect(cambios.list).toHaveBeenCalled());
+}
+
+describe("Auditar en la app", () => {
+  it("apagado con el desarrollo vivo; al terminar se habilita y lanza al auditor", async () => {
+    await montar();
+    await arrancar("uno");
+    expect(apagado("Auditar")).toBe(true);
+    act(() => term.insts[0].onExit?.(0));
+    expect(apagado("Auditar")).toBe(false);
+    await auditar();
+    expect(fx.auditStart).toHaveBeenCalledWith(P.path, "uno", "u1", 24, 80, "canal");
+    expect(term.insts).toHaveLength(2);
+  });
+
+  it("con varios auditores abre un menú y manda el elegido", async () => {
+    await terminada([DEV, AUD1, AUD2]);
+    await auditar("Ona");
+    expect(fx.auditStart).toHaveBeenCalledWith(P.path, "uno", "u2", 24, 80, "canal");
+  });
+
+  it("sin nadie que audite avisa y el botón queda apagado", async () => {
+    await terminada([DEV]);
+    expect(apagado("Auditar")).toBe(true);
+    expect(screen.getByText("El equipo no tiene a nadie que audite.")).toBeTruthy();
+  });
+
+  it("mientras audita: Auditar, aplicar, descartar y rechazar apagados; al terminar vuelven", async () => {
+    await terminada();
+    await auditar();
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(true));
+    for (const n of [...TODOS, "Auditar de nuevo"]) expect(apagado(n), n).toBe(true);
+    act(() => term.insts[1].onExit?.(0));
+    for (const n of TODOS) expect(apagado(n), n).toBe(false);
+    expect(apagado("Auditar de nuevo")).toBe(false);
+  });
+
+  it("re-auditar monta una terminal nueva para el auditor", async () => {
+    await terminada();
+    await auditar();
+    act(() => term.insts[1].onExit?.(0));
+    fx.auditStart.mockResolvedValue({ pty_id: "p10", task_id: "a-2" });
+    fireEvent.click(boton("Auditar de nuevo"));
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(fx.auditStart).toHaveBeenCalledTimes(2);
+    expect(term.insts).toHaveLength(3);
+    expect(term.insts[1].desmontada).toBe(true);
+  });
+
+  it("un error de Rust (not_finished) no deja la auditoría colgada: se puede reintentar", async () => {
+    await terminada();
+    fx.auditStart.mockRejectedValueOnce({ kind: "not_finished" });
+    await auditar();
+    await waitFor(() => expect(apagado("Auditar de nuevo")).toBe(false));
+    expect(TODOS.every((n) => !apagado(n))).toBe(true);
+  });
+
+  it("cambiar de pestaña no desmonta la terminal del auditor", async () => {
+    await terminada();
+    await auditar();
+    fx.taskStart.mockResolvedValue({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    await arrancar("dos");
+    const [, auditor] = term.insts;
+    expect(auditor.desmontada).toBe(false);
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(auditor.desmontada).toBe(false);
+    expect(term.insts.every((i) => !i.desmontada)).toBe(true);
+  });
+
+  it("cambiar de proyecto con una auditoría corriendo pide confirmar y la cierra", async () => {
+    await terminada();
+    await auditar();
+    api.projectPick.mockResolvedValue(B.path);
+    api.projectOpen.mockImplementation((p: string) => Promise.resolve(p === B.path ? B : P));
+    fireEvent.click(boton("demo"));
+    fireEvent.click(boton("Abrir carpeta…"));
+    await screen.findByRole("dialog");
+    fireEvent.click(boton("Cerrar y cambiar"));
+    await screen.findByRole("button", { name: "otro" });
+    expect(term.insts.every((i) => i.desmontada)).toBe(true);
+  });
+
+  it("el riel muestra al auditor en vivo con los eventos de su a-N; los ajenos se ignoran", async () => {
+    await terminada();
+    await auditar();
+    await act(async () => {
+      ev.emitir({ task_id: "a-9", kind: "permission", tool: "Read", file: null });
+      ev.emitir({ task_id: "a-1", kind: "post_tool", tool: "Read", file: "a.ts" });
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await waitFor(() => expect(screen.getByText("Read · a.ts")).toBeTruthy());
+    expect(screen.queryByText("Pide permiso en la terminal")).toBeNull();
+  });
+});
