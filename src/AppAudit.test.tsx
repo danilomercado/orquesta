@@ -44,7 +44,7 @@ vi.mock("./features/terminal/Terminal", async () => {
         term.launches.push(
           launch(24, 80, "canal")
             .then((id) => {
-              if (inst.desmontada) term.cierres.push(id); // como `usePty`: pty_close tardío
+              if (inst.desmontada) term.cierres.push(id); // imita a `usePty`; esto prueba el mock, no el `pty_close` real (lo cubre Terminal.test)
               return id;
             })
             .catch(() => "error"),
@@ -76,6 +76,20 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
+
+// Deja a mano el \`onCerrar\` real de las pestañas para llamarlo sin pasar por el ✕ (que no se
+// muestra con una auditoría corriendo): así se prueba el guardia de \`cerrarPestana\` en sí.
+const pest = vi.hoisted(() => ({ onCerrar: undefined as ((key: number) => void) | undefined }));
+vi.mock("./features/tasks/TaskTabs", async (orig) => {
+  const m = await orig<typeof import("./features/tasks/TaskTabs")>();
+  return {
+    ...m,
+    TaskTabs: (p: Parameters<typeof m.TaskTabs>[0]) => {
+      pest.onCerrar = p.onCerrar;
+      return m.TaskTabs(p);
+    },
+  };
+});
 
 const ev = vi.hoisted(() => ({
   hs: [] as ((x: { payload: unknown }) => void)[],
@@ -397,6 +411,19 @@ describe("cerrar la pestaña y el punto con el auditor", () => {
     expect(term.insts[1].desmontada).toBe(false);
     act(() => term.insts[1].onExit?.(0));
     expect(cerrables()).toHaveLength(1);
+  });
+
+  it("el guardia de cerrarPestana: con la auditoría corriendo la pestaña sigue aunque se pida cerrar", async () => {
+    await terminada();
+    await auditar();
+    expect(pest.onCerrar).toBeDefined();
+    const antes = screen.getAllByRole("tab").length;
+    act(() => pest.onCerrar?.(1));
+    expect(screen.getAllByRole("tab")).toHaveLength(antes);
+    expect(term.insts[1].desmontada).toBe(false);
+    act(() => term.insts[1].onExit?.(0));
+    act(() => pest.onCerrar?.(1));
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 
   it("el punto de la pestaña refleja al auditor mientras audita", async () => {

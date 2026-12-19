@@ -268,7 +268,9 @@ function App() {
     if (a?.estado !== "corriendo") continue;
     const est = estadoDe(a.taskId);
     vivos[a.auditId] = est;
-    // La pestaña también refleja al auditor: su estado en vivo o "trabajando" hasta que hable.
+    // La pestaña también refleja al auditor. Con `a-N` ya conocido, `estadoDe` da "esperando"
+    // hasta el primer evento; sin `a-N` todavía (`audit_start` no respondió) es `null` y se
+    // muestra "trabajando".
     porPestana[t.key] = est?.tipo ?? "trabajando";
   }
   const cambios = useChanges(

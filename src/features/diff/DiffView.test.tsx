@@ -38,7 +38,14 @@ const modelos = {
 const lado = {
   texto: "uno\ndos\ntres",
   getModel: () => ({
-    getValue: () => lado.texto.replace(/\r\n?/g, "\n"), // Monaco normaliza el fin de línea
+    // Como Monaco: el modelo usa el fin de línea mayoritario ("\r\n" si los CR son más de la
+    // mitad de los saltos) y `getValue()` lo devuelve así; con 1 (LF) lo lleva todo a "\n".
+    getValue: (pref?: number) => {
+      const partes = lado.texto.split(/\r\n|\r|\n/);
+      const saltos = partes.length - 1;
+      const cr = (lado.texto.match(/\r/g) ?? []).length;
+      return partes.join(pref === 1 ? "\n" : cr > saltos / 2 ? "\r\n" : "\n");
+    },
     getLineCount: () => lado.texto.replace(/\r\n?/g, "\n").split("\n").length,
   }),
   revealLineInCenter: vi.fn(),
@@ -199,6 +206,32 @@ describe("DiffView", () => {
       lado.texto = mezcla.text;
       render(<DiffView path="a.ts" base={base} current={mezcla} irA={{ linea: 4 }} />);
       expect(lado.revealLineInCenter).toHaveBeenCalledWith(4);
+    });
+
+    it("archivo CRLF puro: salta aunque el modelo guarde \r\n", () => {
+      const crlf = { kind: "text", text: "uno\r\ndos\r\ntres" } as const;
+      lado.texto = crlf.text;
+      expect(lado.getModel().getValue()).toBe(crlf.text);
+      render(<DiffView path="a.ts" base={base} current={crlf} irA={{ linea: 3 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(3);
+    });
+
+    it("mezcla con predominio CRLF: salta", () => {
+      const mezcla = { kind: "text", text: "a\r\nb\r\nc\r\nd\ne" } as const;
+      lado.texto = mezcla.text;
+      expect(lado.getModel().getValue()).toContain("\r\n");
+      render(<DiffView path="a.ts" base={base} current={mezcla} irA={{ linea: 5 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(5);
+    });
+
+    it("LF puro sigue saltando; texto distinto no salta", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 2 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+      cleanup();
+      lado.revealLineInCenter.mockClear();
+      lado.texto = "otro\r\ntexto";
+      render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 2 }} />);
+      expect(lado.revealLineInCenter).not.toHaveBeenCalled();
     });
 
     it("un clic nuevo (otro objeto irA) vuelve a saltar", () => {
