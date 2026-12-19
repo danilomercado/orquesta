@@ -740,6 +740,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 ## Fase 7: cierre
 
+- Cierre del lote 11 (prueba visual con build de producción e `invoke` simulado): en 1920 se ven bien las tarjetas por bloque, las decoraciones de Monaco (verde al aceptar), el aviso de rechazo, "Todo decidido" que habilita Aplicar, las iniciales y el logo en trazos. Anotables: (1) en 390×844 la región "Cambios" queda en ~36 px de alto (la fila es `minmax(0, 1fr)` y las terminales se llevan 240 px), así que tarjetas y diff no se pueden usar en angosto; venía de antes, pero con las tarjetas es peor: darle un mínimo a esa fila o apilar con scroll en `@media (max-width: 640px)`. (2) El aviso "Bloque N rechazado" sigue visible al pasar a otro archivo de la misma tarea (se limpia por tarea, no por archivo). (3) En el panel del equipo el avatar y el punto de estado van uno al lado del otro: revisar si el punto puede ir como anillo del avatar. (4) Falta `favicon.ico` (404 en la consola).
+
 ### T7.1 Revisión de seguridad e instalador
 - Objetivo: revisar CSP, capabilities, validaciones de rutas y comandos, servidor de hooks, logs; `npm audit` y `cargo audit` en verde; generar el instalador y probarlo con un repo descartable.
 - Estado: pendiente
