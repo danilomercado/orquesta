@@ -21,6 +21,14 @@ pub enum CommandError {
     InvalidSlug,
     InvalidRole,
     ClaudeNotFound,
+    /// `build_args` es solo para quien desarrolla.
+    NotDeveloper,
+    /// `build_audit_args` es solo para quien audita.
+    #[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+    NotAuditor,
+    /// La carpeta del diff no es absoluta, existente y limpia.
+    #[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+    InvalidDiffDir,
 }
 
 impl std::fmt::Display for CommandError {
@@ -32,6 +40,9 @@ impl std::fmt::Display for CommandError {
             Self::PromptHidden => "El prompt contiene caracteres de etiqueta ocultos.",
             Self::InvalidSlug => "Nombre de worktree inválido.",
             Self::InvalidRole => "El rol del agente no es válido.",
+            Self::NotDeveloper => "Este comando es solo para quien desarrolla.",
+            Self::NotAuditor => "Este comando es solo para quien audita.",
+            Self::InvalidDiffDir => "La carpeta del diff no es válida.",
             Self::ClaudeNotFound => {
                 "No se encontró claude.exe en el PATH; instalá Claude Code con el instalador nativo."
             }
@@ -200,6 +211,11 @@ pub fn build_args(
     settings: &Path,
     prompt: &str,
 ) -> Result<Vec<OsString>, CommandError> {
+    // Quien audita tiene su propio comando (`build_audit_args`): sin `--worktree`
+    // y con herramientas de solo lectura. Por acá nunca se lanza.
+    if member.kind != Kind::Desarrolla {
+        return Err(CommandError::NotDeveloper);
+    }
     if !is_valid_slug(slug) {
         return Err(CommandError::InvalidSlug);
     }
@@ -215,14 +231,91 @@ pub fn build_args(
     ];
     // Siempre explícito: la opción de línea de comandos le gana al `defaultMode`
     // de los settings del repo del cliente (que podría ser `bypassPermissions`).
-    let mode = if member.kind == Kind::Audita {
-        "plan"
-    } else {
-        "default"
-    };
-    a.extend(["--permission-mode".into(), mode.into()]);
+    a.extend(["--permission-mode".into(), "default".into()]);
     // Hooks de esta tarea (archivo temporal propio, no `.claude/` del proyecto).
     a.extend(["--settings".into(), settings.as_os_str().to_owned()]);
+    if !member.role.is_empty() {
+        a.extend([
+            "--append-system-prompt".into(),
+            format!("Tu rol en este equipo: {}", member.role).into(),
+        ]);
+    }
+    a.extend(["--".into(), prompt.into()]);
+    Ok(a)
+}
+
+/// Herramientas del auditor: `--tools` las quita del contexto del modelo, así
+/// que Edit, Write y Bash ni existen para él (el modo plan solo no alcanza).
+#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+const AUDIT_TOOLS: &str = "Read,Grep,Glob";
+/// Nombre del diff dentro de la carpeta de la auditoría (lo crea la app, T5.1b).
+#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+pub const DIFF_FILE: &str = "cambios.diff";
+
+/// Prompt fijo de auditoría: lo único variable es la ruta del diff.
+#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+fn audit_prompt(diff_file: &str) -> String {
+    format!(
+        "Sos un auditor de solo lectura. Revisá los cambios de una tarea de desarrollo.\n\
+Los cambios están en el archivo {diff_file} (formato diff), dentro de la carpeta agregada con --add-dir.\n\
+Podés leer archivos del worktree actual con Read, Grep y Glob para entender el contexto.\n\
+No edites nada, no escribas archivos y no propongas ejecutar comandos.\n\
+Buscá errores, riesgos de seguridad, casos sin cubrir y falta de tests.\n\
+Terminá SIEMPRE tu respuesta con un único bloque de código ```json con esta forma exacta \
+(lista vacía si no hay nada para observar):\n\
+```json\n\
+{{\"observaciones\":[{{\"archivo\":\"ruta/relativa\",\"linea\":12,\"severidad\":\"alta|media|baja\",\"texto\":\"...\"}}]}}\n\
+```"
+    )
+}
+
+/// La carpeta del diff: absoluta con letra de unidad (sin UNC), sin `..` ni
+/// caracteres de control u ocultos (la ruta viaja dentro del prompt) y existente.
+/// No se canonicaliza acá: la crea la app (T5.1b) y quien llama pasa la ruta
+/// ya canónica; acá solo se rechaza lo dudoso.
+#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+fn valid_diff_dir(dir: &Path) -> bool {
+    let Some(s) = dir.to_str() else {
+        return false;
+    };
+    usable_path_dir(dir)
+        && !s
+            .chars()
+            .any(|c| c.is_control() || ('\u{E0000}'..='\u{E007F}').contains(&c))
+        && !dir.components().any(|c| matches!(c, Component::ParentDir))
+        && dir.is_dir()
+}
+
+/// Argumentos de `claude` para el auditor. Sin `--worktree`: el proceso se lanza
+/// con cwd en el worktree de la tarea. El prompt es fijo (no viene del front).
+#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
+pub fn build_audit_args(
+    member: &TeamMember,
+    settings: &Path,
+    diff_dir: &Path,
+) -> Result<Vec<OsString>, CommandError> {
+    if member.kind != Kind::Audita {
+        return Err(CommandError::NotAuditor);
+    }
+    if !valid_role(&member.role) {
+        return Err(CommandError::InvalidRole);
+    }
+    if !valid_diff_dir(diff_dir) {
+        return Err(CommandError::InvalidDiffDir);
+    }
+    let prompt = audit_prompt(&diff_dir.join(DIFF_FILE).to_string_lossy());
+    let mut a: Vec<OsString> = vec![
+        "--model".into(),
+        model_arg(member.model).into(),
+        "--permission-mode".into(),
+        "plan".into(),
+        "--tools".into(),
+        AUDIT_TOOLS.into(),
+        "--add-dir".into(),
+        diff_dir.as_os_str().to_owned(),
+        "--settings".into(),
+        settings.as_os_str().to_owned(),
+    ];
     if !member.role.is_empty() {
         a.extend([
             "--append-system-prompt".into(),
@@ -258,12 +351,11 @@ mod tests {
         Path::new(r"C:\datos\hooks\t-1.json")
     }
 
-    const KINDS: [Kind; 2] = [Kind::Desarrolla, Kind::Audita];
     const MODELS: [Model; 3] = [Model::Sonnet, Model::Opus, Model::Haiku];
 
     #[test]
-    fn nunca_hay_flags_prohibidos_y_el_permiso_depende_del_tipo() {
-        for kind in KINDS {
+    fn desarrolla_nunca_lleva_flags_prohibidos_y_pide_permiso_por_defecto() {
+        for kind in [Kind::Desarrolla] {
             for model in MODELS {
                 for role in ["", "escribe tests"] {
                     let a = strs(
@@ -284,12 +376,7 @@ mod tests {
                         .filter(|(_, x)| *x == "--permission-mode")
                         .collect();
                     assert_eq!(modos.len(), 1);
-                    let esperado = if kind == Kind::Audita {
-                        "plan"
-                    } else {
-                        "default"
-                    };
-                    assert_eq!(a[modos[0].0 + 1], esperado);
+                    assert_eq!(a[modos[0].0 + 1], "default");
                     // `--settings` una sola vez y antes de `--`.
                     let cfgs: Vec<_> = a
                         .iter()
@@ -304,6 +391,160 @@ mod tests {
                     assert_eq!(a[sep + 1], "hola");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn build_args_rechaza_al_auditor() {
+        let aud = member(Kind::Audita, Model::Opus, "");
+        assert_eq!(
+            build_args(&aud, "s", cfg(), "hola"),
+            Err(CommandError::NotDeveloper)
+        );
+    }
+
+    fn pos(a: &[String], flag: &str) -> Vec<usize> {
+        a.iter()
+            .enumerate()
+            .filter(|(_, x)| *x == flag)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    fn auditor_comando_exacto_y_solo_lectura() {
+        let t = TempDir::new();
+        for model in MODELS {
+            for role in ["", "revisa seguridad"] {
+                let m = member(Kind::Audita, model, role);
+                let a = strs(&build_audit_args(&m, cfg(), t.path()).unwrap());
+                let sep = a.iter().position(|x| x == "--").unwrap();
+                // Nada después de `--` salvo el prompt.
+                assert_eq!(a.len() - sep, 2);
+                let previos = &a[..sep];
+                // Rol y modelo son de la lista; la ruta temporal no contiene
+                // estos nombres (se mira el resto de los argumentos).
+                for x in previos.iter().filter(|x| !x.contains("revisa")) {
+                    let x = x.to_lowercase();
+                    if x == t.path().to_str().unwrap().to_lowercase() {
+                        continue;
+                    }
+                    for malo in [
+                        "dangerously-skip-permissions",
+                        "bypasspermissions",
+                        "edit",
+                        "write",
+                        "bash",
+                        "acceptedits",
+                        "--worktree",
+                    ] {
+                        assert!(!x.contains(malo), "{x} contiene {malo}");
+                    }
+                }
+                let modo = pos(previos, "--permission-mode");
+                assert_eq!(modo.len(), 1);
+                assert_eq!(a[modo[0] + 1], "plan");
+                let tools = pos(previos, "--tools");
+                assert_eq!(tools.len(), 1);
+                assert_eq!(a[tools[0] + 1], "Read,Grep,Glob");
+                let dirs = pos(previos, "--add-dir");
+                assert_eq!(dirs.len(), 1);
+                assert_eq!(a[dirs[0] + 1], t.path().to_str().unwrap());
+                let cfgs = pos(previos, "--settings");
+                assert_eq!(cfgs.len(), 1);
+                assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
+                let mods = pos(previos, "--model");
+                assert_eq!(mods.len(), 1);
+                assert_eq!(a[mods[0] + 1], model_arg(model));
+                let roles = pos(previos, "--append-system-prompt");
+                assert_eq!(roles.len(), usize::from(!role.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn auditor_orden_exacto() {
+        let t = TempDir::new();
+        let m = member(Kind::Audita, Model::Haiku, "seguridad");
+        let a = strs(&build_audit_args(&m, cfg(), t.path()).unwrap());
+        let d = t.path().to_str().unwrap();
+        assert_eq!(
+            a[..a.len() - 1],
+            [
+                "--model",
+                "haiku",
+                "--permission-mode",
+                "plan",
+                "--tools",
+                "Read,Grep,Glob",
+                "--add-dir",
+                d,
+                "--settings",
+                r"C:\datos\hooks\t-1.json",
+                "--append-system-prompt",
+                "Tu rol en este equipo: seguridad",
+                "--"
+            ]
+        );
+    }
+
+    #[test]
+    fn auditor_prompt_fijo_con_la_ruta_del_diff() {
+        let t = TempDir::new();
+        let m = member(Kind::Audita, Model::Sonnet, "");
+        let p = strs(&build_audit_args(&m, cfg(), t.path()).unwrap())
+            .pop()
+            .unwrap();
+        let diff = t.path().join("cambios.diff");
+        assert!(p.contains(diff.to_str().unwrap()));
+        assert!(p.contains("solo lectura"));
+        assert!(p.contains("```json"));
+        assert!(p.contains(
+            r#"{"observaciones":[{"archivo":"ruta/relativa","linea":12,"severidad":"alta|media|baja","texto":"..."}]}"#
+        ));
+        // Con otra carpeta cambia solo la ruta.
+        let t2 = TempDir::new();
+        let p2 = strs(&build_audit_args(&m, cfg(), t2.path()).unwrap())
+            .pop()
+            .unwrap();
+        let norm = |p: &str, t: &Path| p.replace(t.join("cambios.diff").to_str().unwrap(), "X");
+        assert_eq!(norm(&p, t.path()), norm(&p2, t2.path()));
+    }
+
+    #[test]
+    fn auditor_rechaza_desarrolla_rol_y_carpeta_invalida() {
+        let t = TempDir::new();
+        let dev = member(Kind::Desarrolla, Model::Sonnet, "");
+        assert_eq!(
+            build_audit_args(&dev, cfg(), t.path()),
+            Err(CommandError::NotAuditor)
+        );
+        let mal_rol = member(Kind::Audita, Model::Sonnet, "a\u{E0041}");
+        assert_eq!(
+            build_audit_args(&mal_rol, cfg(), t.path()),
+            Err(CommandError::InvalidRole)
+        );
+        let aud = member(Kind::Audita, Model::Sonnet, "");
+        let con_punto_punto = t.path().join("..").join("x");
+        let inexistente = t.path().join("no-existe");
+        let archivo = t.path().join("f.txt");
+        std::fs::write(&archivo, b"").unwrap();
+        let salto = PathBuf::from(format!("{}\nx", t.path().display()));
+        for d in [
+            Path::new("relativa"),
+            Path::new(r"\srv\x"),
+            Path::new(r"\foo"),
+            Path::new(""),
+            &con_punto_punto,
+            &inexistente,
+            &archivo,
+            &salto,
+        ] {
+            assert_eq!(
+                build_audit_args(&aud, cfg(), d),
+                Err(CommandError::InvalidDiffDir),
+                "{d:?}"
+            );
         }
     }
 

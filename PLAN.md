@@ -636,7 +636,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/agents/command.rs` (y tests).
 - Detalle: `build_args` para `audita`: `--model`, `--permission-mode plan`, `--tools "Read,Grep,Glob"`, `--add-dir <carpeta del diff>`, `--settings`, `--` y el prompt fijo de auditoría (en Rust, no viene del front; pide un bloque JSON final con `observaciones: [{archivo, linea, severidad, texto}]`). Sin `--worktree`. El de desarrolla no cambia.
 - Tests: el comando del auditor lleva exactamente un `--permission-mode plan`, un `--tools` con exactamente `Read,Grep,Glob`, un `--add-dir`, y nunca Edit, Write, Bash, `--dangerously-skip-permissions` ni `bypassPermissions`; ruta de `--add-dir` fuera del proyecto; prompt fijo.
-- Estado: pendiente
+- Estado: hecha (pendiente de auditoría)
 
 ### T5.1b Diff de la tarea en un archivo temporal (Rust)
 - Archivos: `src-tauri/src/agents/audit.rs` nuevo (y `git/` si hace falta reusar la lectura de cambios).

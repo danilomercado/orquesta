@@ -151,7 +151,10 @@ impl From<CommandError> for TaskError {
                 reason: PromptReason::Hidden,
             },
             CommandError::InvalidSlug => TaskError::Slug,
-            CommandError::InvalidRole => TaskError::Member,
+            CommandError::InvalidRole
+            | CommandError::NotDeveloper
+            | CommandError::NotAuditor
+            | CommandError::InvalidDiffDir => TaskError::Member,
             CommandError::ClaudeNotFound => TaskError::ClaudeMissing,
         }
     }
