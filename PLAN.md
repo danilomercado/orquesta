@@ -698,7 +698,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 ### T6.1 Transcripción local con Whisper
 - Objetivo: dictar el prompt sin que el audio salga de la PC.
 - Archivos: `src-tauri/src/voice/mod.rs`.
-- Detalle: captura con `cpal`, transcripción con `whisper-rs` (whisper.cpp), español. Modelo descargado una vez a la carpeta de datos. Confirmar crates y modelo antes de empezar.
+- Detalle: captura con `cpal`, transcripción con `whisper-rs` (whisper.cpp), español. Modelo descargado una vez a la carpeta de datos.
+- Decisiones de Danilo (2026-12-19): crates `cpal` =0.18.2 (Apache-2.0) y `whisper-rs` =0.16.0 (Unlicense), solo CPU (sin features de GPU). Modelo `ggml-small-q5_1.bin` (~190 MB): lo descarga Danilo una vez a la carpeta de datos y la app verifica su SHA-256 antes de cargarlo (la app no descarga nada). El test con audio real es `#[ignore]` y se corre local; el CI corre solo los tests sin modelo. Compilar necesita CMake (`winget install Kitware.CMake`, lo instala Danilo; el CI `windows-latest` ya lo trae). Va en el lote 12, después de T6.3 y T6.4.
 - Seguridad: el audio vive en memoria y se descarta; nunca a disco ni a logs.
 - Tests: sin micrófono devuelve error claro; audio de prueba transcribe texto esperado.
 - Estado: pendiente
@@ -710,7 +711,22 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 ### T6.3 Aceptar o rechazar por bloque (hunk)
 - Detalle: decisiones por hunk como en el prototipo; "Aplicar a main" solo con todo decidido.
-- Estado: pendiente
+- Decisiones de Danilo (2026-12-19):
+  - Rechazar un bloque lo revierte en el worktree (`git apply -R` de un parche con ese solo hunk), sin vuelta atrás, igual que "Rechazar archivo". `apply_task` y el merge `--no-ff` de la rama no cambian.
+  - Sin diálogo al rechazar un bloque: aviso en pantalla.
+  - Archivos nuevos, sin seguimiento, borrados y binarios son un solo bloque (todo o nada); su rechazo reutiliza `reject_file`.
+  - "Todo decidido" = cada bloque aceptado o rechazado y al menos uno aceptado (como el prototipo), con "Aceptar todo el archivo".
+  - Las decisiones viven en memoria (sin formato persistido); al cerrar la app se pierden.
+  - Si el diff cambia, un aceptado se conserva solo si su `id` sigue presente; el resto vuelve a "sin decidir".
+  - Bloques de git con 3 líneas de contexto (`-U3`). El `id` sale del contenido del hunk (ruta, cabecera `@@` y líneas) más su ordinal entre hunks idénticos; nunca un índice. El front manda `(file, hunk_id)` y Rust regenera el diff y busca el id; si no está, error `hunk` y no toca nada.
+- Partición:
+  - T6.3a (Rust): comando `changes_hunks`, solo lectura, mismas validaciones que `changes_file`; devuelve `[{id, old_start, old_lines, new_start, new_lines, fn?}]` o `whole: true`. Topes de hunks y tamaño. Archivos: `git/hunks.rs` (nuevo), `git/mod.rs`, `lib.rs`. Estado: pendiente
+  - T6.3b (Rust): comando `changes_reject_hunk`, mismo orden de chequeos que `reject_file` (`valid_rel`, `locate`, `busy`, `gather`, `safe_path`, hooks vacíos, `with_project`), `apply -R --check` y luego `apply -R` por stdin con `write_git_in`; kind nuevo `hunk`. Tests: CRLF con `core.autocrlf`, archivo staged a medias, hunk ya commiteado en la rama, rutas con `[`/`?`, hunks idénticos repetidos. Estado: pendiente
+  - T6.3c (pantalla): clientes `changesHunks`/`changesRejectHunk`, validador, mensaje del kind `hunk`, `useChanges` relee los hunks con la lista. Estado: pendiente
+  - T6.3d (pantalla): tarjetas por bloque con Aceptar/Rechazar e "Ir al bloque", decoraciones en Monaco, decisiones en memoria por tarea. Estado: pendiente
+  - T6.3e (pantalla): "Aplicar" habilitado solo con todo decidido, resumen "N por decidir", marcas por archivo en la lista; el resumen en un componente aparte (DecisionBar ya tiene 456 líneas). Estado: pendiente
+- Anotado: tras rechazar bloques, el informe de auditoría (T5.2) cita líneas del diff anterior; mostrar "la auditoría es anterior a tus cambios" queda para después.
+- Estado: en curso
 
 ### T6.4 Avatares, logo y animaciones
 - Detalle: foto o iniciales por agente, logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
