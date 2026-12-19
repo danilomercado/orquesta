@@ -636,7 +636,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/agents/command.rs` (y tests).
 - Detalle: `build_args` para `audita`: `--model`, `--permission-mode plan`, `--tools "Read,Grep,Glob"`, `--add-dir <carpeta del diff>`, `--settings`, `--` y el prompt fijo de auditoría (en Rust, no viene del front; pide un bloque JSON final con `observaciones: [{archivo, linea, severidad, texto}]`). Sin `--worktree`. El de desarrolla no cambia.
 - Tests: el comando del auditor lleva exactamente un `--permission-mode plan`, un `--tools` con exactamente `Read,Grep,Glob`, un `--add-dir`, y nunca Edit, Write, Bash, `--dangerously-skip-permissions` ni `bypassPermissions`; ruta de `--add-dir` fuera del proyecto; prompt fijo.
-- Estado: hecha (pendiente de auditoría)
+- Estado: hecha (auditada). Anotación MEDIA para Danilo: `--tools` no saca las herramientas MCP (`mcp__*`) del repo del cliente ni del usuario; propuesta `--strict-mcp-config` sin `--mcp-config`.
 
 ### T5.1b Diff de la tarea en un archivo temporal (Rust)
 - Archivos: `src-tauri/src/agents/audit.rs` nuevo (y `git/` si hace falta reusar la lectura de cambios).
@@ -648,6 +648,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/agents/mod.rs`, `src-tauri/src/hooks/mod.rs`.
 - Detalle: comando `audit_start(task_id, audit_id)`: valida que la tarea exista, que su desarrollo terminó, que no esté decidida y que el miembro sea `audita`; reserva al auditor (ocupado, sin contar para el tope de 3); genera el diff (T5.1b), arma el comando (T5.1a) y abre la PTY con cwd en el worktree canónico; al salir libera la reserva y borra el diff. `worktree_busy` cuenta al auditor, así que aplicar, descartar y rechazar dan el error de ocupado mientras audita. Errores nuevos con `kind` (`not_finished`, `not_auditor`, `member_busy`, ...).
 - Tests: auditar antes de terminar, tarea decidida, miembro que no es `audita`, auditor ocupado, aplicar mientras audita, liberación al salir y al fallar, re-auditar.
+- De la auditoría de T5.1a (d045b50, aprobada con anotaciones): `diff_dir` se canonicaliza y tiene que ser exactamente `<datos de la app>/audits/<task_id>` (task_id creado por la app, nombre `[a-z0-9-]`), sin junction ni symlink; se pasa a `build_audit_args` sin el prefijo `\?\` (test con `\?\C:\...`). Sacar los `#[allow(dead_code)]` de T5.1a y el bucle de un solo elemento del test `desarrolla_nunca_lleva_flags_prohibidos_y_pide_permiso_por_defecto`. Errores propios del auditor con `kind` (hoy mapean a `TaskError::Member`).
 - Estado: pendiente
 
 ### T5.2a Observaciones desde el hook Stop (Rust)
