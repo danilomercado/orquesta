@@ -969,3 +969,75 @@ button.crumb {
   border-radius: 8px;
   background: var(--panel);
 }
+.obs-lista {
+  padding: 4px 0 8px;
+}
+.obs-lista ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.obs-sev {
+  margin: 0;
+  padding: 10px 16px 4px;
+  font: 600 11.5px var(--ui);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.obs-sev span {
+  color: var(--faint);
+  font-weight: 500;
+}
+.obs-sev.alta {
+  color: var(--bad);
+}
+.obs-sev.media {
+  color: var(--agent-yellow);
+}
+.obs {
+  border-left: 2px solid var(--line);
+  margin: 2px 0;
+}
+.obs.alta {
+  border-left-color: var(--bad);
+}
+.obs.media {
+  border-left-color: var(--agent-yellow);
+}
+.obs-link,
+.obs-plana {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 16px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: 0;
+}
+.obs-link {
+  cursor: pointer;
+}
+.obs-link:hover,
+.obs-link:focus-visible {
+  background: var(--raised);
+}
+.obs-donde {
+  font: 12px var(--mono);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.obs-link .obs-donde {
+  color: var(--ink-x);
+}
+.obs-texto {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.obs-aviso {
+  margin: 8px 16px;
+}
