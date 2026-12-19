@@ -718,9 +718,9 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
   - "Todo decidido" = cada bloque aceptado o rechazado y al menos uno aceptado (como el prototipo), con "Aceptar todo el archivo".
   - Las decisiones viven en memoria (sin formato persistido); al cerrar la app se pierden.
   - Si el diff cambia, un aceptado se conserva solo si su `id` sigue presente; el resto vuelve a "sin decidir".
-  - Bloques de git con 3 líneas de contexto (`-U3`). El `id` sale del contenido del hunk (ruta, cabecera `@@` y líneas) más su ordinal entre hunks idénticos; nunca un índice. El front manda `(file, hunk_id)` y Rust regenera el diff y busca el id; si no está, error `hunk` y no toca nada.
+  - Bloques de git con 3 líneas de contexto (`-U3`). El `id` sale de la ruta, el `old_start` de la cabecera `@@` (coordenada de la base) y las líneas del hunk, más su ordinal entre hunks idénticos; sin `new_*` ni `fn`; nunca un índice solo. El front manda `(file, hunk_id)` y Rust regenera el diff y busca el id; si no está, error `hunk` y no toca nada.
 - Partición:
-  - T6.3a (Rust): comando `changes_hunks`, solo lectura, mismas validaciones que `changes_file`; devuelve `[{id, old_start, old_lines, new_start, new_lines, fn?}]` o `whole: true`. Topes de hunks y tamaño. Archivos: `git/hunks.rs` (nuevo), `git/mod.rs`, `lib.rs`. Estado: pendiente
+  - T6.3a (Rust): comando `changes_hunks`, solo lectura, mismas validaciones que `changes_file`; devuelve `[{id, old_start, old_lines, new_start, new_lines, fn?}]` o `whole: true`. Topes de hunks y tamaño. Archivos: `git/hunks.rs` (nuevo), `git/mod.rs`, `lib.rs`. Estado: hecho
   - T6.3b (Rust): comando `changes_reject_hunk`, mismo orden de chequeos que `reject_file` (`valid_rel`, `locate`, `busy`, `gather`, `safe_path`, hooks vacíos, `with_project`), `apply -R --check` y luego `apply -R` por stdin con `write_git_in`; kind nuevo `hunk`. Tests: CRLF con `core.autocrlf`, archivo staged a medias, hunk ya commiteado en la rama, rutas con `[`/`?`, hunks idénticos repetidos. Estado: pendiente
   - T6.3c (pantalla): clientes `changesHunks`/`changesRejectHunk`, validador, mensaje del kind `hunk`, `useChanges` relee los hunks con la lista. Estado: pendiente
   - T6.3d (pantalla): tarjetas por bloque con Aceptar/Rechazar e "Ir al bloque", decoraciones en Monaco, decisiones en memoria por tarea. Estado: pendiente

@@ -94,6 +94,8 @@ pub enum ChangesError {
     /// Otra acción (aplicar, descartar o rechazar) está corriendo sobre este proyecto: no se
     /// tocó nada, se puede reintentar.
     ProjectBusy,
+    /// El diff de un archivo pasa el tope de tamaño o de cantidad de bloques.
+    TooLarge,
     NoWorktree,
     GitError,
     GitMissing,
