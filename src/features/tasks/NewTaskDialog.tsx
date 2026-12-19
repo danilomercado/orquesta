@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { alPresionarFondo, useFocoDevuelto, useModal } from "../../shared/useModal";
 import type { TeamMember } from "../team/teamApi";
+import { Avatar } from "../team/Avatar";
 import {
   largoPrompt,
   MAX_PROMPT,
@@ -151,7 +152,7 @@ export function NewTaskDialog({
                     disabled={ocupados?.has(d.id)}
                     onChange={() => setDevId(d.id)}
                   />
-                  <span className="dot" />
+                  <Avatar nombre={d.name} color={d.color} />
                   <span className="nm">{d.name}</span>
                   {ocupados?.has(d.id) && <span className="busy">ocupado</span>}
                   <span className="mdl">{d.model}</span>

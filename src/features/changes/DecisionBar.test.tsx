@@ -57,6 +57,45 @@ describe("DecisionBar", () => {
     for (const n of TODOS) expect(apagado(n), n).toBe(true);
   });
 
+  describe("solicitudRechazo (la tarjeta de un archivo de un solo bloque)", () => {
+    it("al subir la cuenta abre el diálogo de Rechazar archivo, y no al montarse", () => {
+      const { rerender } = render(<DecisionBar {...props({ solicitudRechazo: 3 })} />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      rerender(<DecisionBar {...props({ solicitudRechazo: 4 })} />);
+      expect(screen.getByRole("dialog").textContent).toMatch(/Rechazar archivo/);
+      expect(h.invoke).not.toHaveBeenCalled();
+      // Cancelar y volver a renderizar con la misma cuenta no lo reabre.
+      fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+      rerender(<DecisionBar {...props({ solicitudRechazo: 4 })} />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("con la tarea viva, sin archivo o auditando no abre nada", () => {
+      for (const o of [{ tareaViva: true }, { archivo: null }, { auditando: true }]) {
+        const { rerender, unmount } = render(
+          <DecisionBar {...props({ ...o, solicitudRechazo: 0 })} />,
+        );
+        rerender(<DecisionBar {...props({ ...o, solicitudRechazo: 1 })} />);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        unmount();
+      }
+    });
+  });
+
+  describe("puedeAplicar y otraAccion", () => {
+    it("sin todo decidido (puedeAplicar false) solo Aplicar espera", () => {
+      render(<DecisionBar {...props({ puedeAplicar: false })} />);
+      expect(apagado("Aplicar a la rama actual")).toBe(true);
+      expect(apagado("Descartar worktree")).toBe(false);
+      expect(apagado("Rechazar archivo")).toBe(false);
+    });
+
+    it("con otra acción de la pantalla corriendo, las tres esperan", () => {
+      render(<DecisionBar {...props({ otraAccion: true })} />);
+      for (const n of TODOS) expect(apagado(n), n).toBe(true);
+    });
+  });
+
   it("sin archivo seleccionado no se puede rechazar", () => {
     montar(null);
     expect(apagado("Rechazar archivo")).toBe(true);

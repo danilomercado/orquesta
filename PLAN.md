@@ -698,7 +698,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 ### T6.1 Transcripción local con Whisper
 - Objetivo: dictar el prompt sin que el audio salga de la PC.
 - Archivos: `src-tauri/src/voice/mod.rs`.
-- Detalle: captura con `cpal`, transcripción con `whisper-rs` (whisper.cpp), español. Modelo descargado una vez a la carpeta de datos. Confirmar crates y modelo antes de empezar.
+- Detalle: captura con `cpal`, transcripción con `whisper-rs` (whisper.cpp), español. Modelo descargado una vez a la carpeta de datos.
+- Decisiones de Danilo (2026-12-19): crates `cpal` =0.18.2 (Apache-2.0) y `whisper-rs` =0.16.0 (Unlicense), solo CPU (sin features de GPU). Modelo `ggml-small-q5_1.bin` (~190 MB): lo descarga Danilo una vez a la carpeta de datos y la app verifica su SHA-256 antes de cargarlo (la app no descarga nada). El test con audio real es `#[ignore]` y se corre local; el CI corre solo los tests sin modelo. Compilar necesita CMake (`winget install Kitware.CMake`, lo instala Danilo; el CI `windows-latest` ya lo trae). Va en el lote 12, después de T6.3 y T6.4.
 - Seguridad: el audio vive en memoria y se descarta; nunca a disco ni a logs.
 - Tests: sin micrófono devuelve error claro; audio de prueba transcribe texto esperado.
 - Estado: pendiente
@@ -710,13 +711,36 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 ### T6.3 Aceptar o rechazar por bloque (hunk)
 - Detalle: decisiones por hunk como en el prototipo; "Aplicar a main" solo con todo decidido.
-- Estado: pendiente
+- Decisiones de Danilo (2026-12-19):
+  - Rechazar un bloque lo revierte en el worktree (`git apply -R` de un parche con ese solo hunk), sin vuelta atrás, igual que "Rechazar archivo". `apply_task` y el merge `--no-ff` de la rama no cambian.
+  - Sin diálogo al rechazar un bloque: aviso en pantalla.
+  - Archivos nuevos, sin seguimiento, borrados y binarios son un solo bloque (todo o nada); su rechazo reutiliza `reject_file`.
+  - "Todo decidido" = cada bloque aceptado o rechazado y al menos uno aceptado (como el prototipo), con "Aceptar todo el archivo".
+  - Las decisiones viven en memoria (sin formato persistido); al cerrar la app se pierden.
+  - Si el diff cambia, un aceptado se conserva solo si su `id` sigue presente; el resto vuelve a "sin decidir".
+  - Bloques de git con 3 líneas de contexto (`-U3`). El `id` sale de la ruta, el `old_start` de la cabecera `@@` (coordenada de la base) y las líneas del hunk, más su ordinal entre hunks idénticos; sin `new_*` ni `fn`; nunca un índice solo. El front manda `(file, hunk_id)` y Rust regenera el diff y busca el id; si no está, error `hunk` y no toca nada.
+- Partición:
+  - T6.3a (Rust): comando `changes_hunks`, solo lectura, mismas validaciones que `changes_file`; devuelve `[{id, old_start, old_lines, new_start, new_lines, fn?}]` o `whole: true`. Topes de hunks y tamaño. Archivos: `git/hunks.rs` (nuevo), `git/mod.rs`, `lib.rs`. Estado: hecho
+    - Auditoría (be7539d, aprobado con anotaciones). Para T6.3b: armar la cabecera del parche solo con `diff --git`, `---` y `+++` (sin `old mode`/`new mode`/`index`: revertir un bloque no debe revertir un `chmod`), con test de cambio de modo + contenido; el test `archivo_de_mas_de_1_mb_es_too_large_sin_correr_diff` debe llamar con `u64::MAX` para que solo lo frene el pre-chequeo. Para T6.3c: `fn` llega como `null` (no ausente) y `too_large` necesita mensaje en `changesApi.ts`; con `too_large` el archivo se decide entero. Opcional: el pre-chequeo de tamaño podría usar `cat-file -s` y `metadata().len()` en vez de leer los contenidos (hoy hasta ~2 MB extra por llamada, acotado).
+  - T6.3b (Rust): comando `changes_reject_hunk`, mismo orden de chequeos que `reject_file` (`valid_rel`, `locate`, `busy`, `gather`, `safe_path`, hooks vacíos, `with_project`), `apply -R --check` y luego `apply -R` por stdin con `write_git_in`; kind nuevo `hunk`. Un archivo de un solo bloque (nuevo, sin seguimiento, borrado, binario o solo de modo) da `hunk` sin tocar nada: para esos el front usa `changes_reject`. Con `core.autocrlf=true` un archivo LF puede quedar entero en CRLF, igual que con `restore`. Tests: CRLF con `core.autocrlf`, archivo staged a medias, hunk ya commiteado en la rama, rutas con `[`/`?`, hunks idénticos repetidos. Estado: hecho
+    - Auditoría (048f6da, aprobado con anotaciones). Baja: `-c apply.ignoreWhitespace=no` es una protección sin test que falle si se quita (el parche sale del disco dentro del lock y encaja exacto igual); se podría sacar el armado de argumentos a una función y testearlo. Para T6.3c: con `--check` fallido el error es `hunk` aunque la causa sea otra, así que el texto dice "El bloque ya no está o no se pudo revertir. Recargá la lista.". Si T6.3 suma más Rust, mover el rechazo a `git/hunk_reject.rs`.
+  - T6.3c (pantalla): clientes `changesHunks`/`changesRejectHunk`, validador, mensaje del kind `hunk`, `useChanges` relee los hunks con la lista. Estado: hecho
+  - T6.3d (pantalla): tarjetas por bloque con Aceptar/Rechazar e "Ir al bloque", decoraciones en Monaco, decisiones en memoria por tarea. Estado: hecho
+  - T6.3e (pantalla): "Aplicar" habilitado solo con todo decidido, resumen "N por decidir", marcas por archivo en la lista; el resumen en un componente aparte (DecisionBar ya tiene 456 líneas). Estado: hecho
+    - Auditoría de T6.3c-e (2e4af33, 1f6ed0f, 59ab641; arreglos f81473b; aprobado con anotaciones). Anotables: (1) Baja: si el archivo abierto cambia de huella y la lectura nueva de sus bloques falla, puede seguir contando como "todo aceptado"; arreglo: que los bloques lleven el número de lectura de la lista y conciliar solo si coincide. (2) La huella (`status|additions|deletions|binary`) no detecta una edición que deje los mismos conteos. (3) Baja: las marcas de Monaco pueden verse corridas un instante entre la lectura de versiones y la de bloques. (4) Baja: un archivo cuyos bloques fallan (error que no es `too_large`) bloquea "Aplicar" hasta rechazarlo o recargar; falla a salvo. (5) Desvío de la regla de tamaño: T6.3d tocó 6 archivos y ~660 líneas; debió partirse (decisiones puras; decoraciones; tarjetas + cableado + CSS).
+    - Decisiones de Danilo (lo recomendado): para aplicar hay que abrir cada archivo (también nuevos y borrados); sin contador de rechazados por ahora; atajos `A`/`R` por bloque para después de T6.4.
+- Anotado: tras rechazar bloques, el informe de auditoría (T5.2) cita líneas del diff anterior; mostrar "la auditoría es anterior a tus cambios" queda para después.
+- Estado: hecho
 
 ### T6.4 Avatares, logo y animaciones
-- Detalle: foto o iniciales por agente, logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
-- Estado: pendiente
+- Detalle: iniciales por agente (la foto queda para después: pide formato persistido y Rust), logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
+- Hecho: `Avatar.tsx` (iniciales y contraste WCAG) en el equipo y en "Nueva tarea"; lockup SVG en la cabecera; pulso único en `.dot.trabajando` y anillo fijo con movimiento reducido.
+- Anotado: usar `orquesta-appicon.svg` para los íconos de Tauri queda para T7.1.
+- Estado: hecho
 
 ## Fase 7: cierre
+
+- Cierre del lote 11 (prueba visual con build de producción e `invoke` simulado): en 1920 se ven bien las tarjetas por bloque, las decoraciones de Monaco (verde al aceptar), el aviso de rechazo, "Todo decidido" que habilita Aplicar, las iniciales y el logo en trazos. Anotables: (1) en 390×844 la región "Cambios" queda en ~36 px de alto (la fila es `minmax(0, 1fr)` y las terminales se llevan 240 px), así que tarjetas y diff no se pueden usar en angosto; venía de antes, pero con las tarjetas es peor: darle un mínimo a esa fila o apilar con scroll en `@media (max-width: 640px)`. (2) El aviso "Bloque N rechazado" sigue visible al pasar a otro archivo de la misma tarea (se limpia por tarea, no por archivo). (3) En el panel del equipo el avatar y el punto de estado van uno al lado del otro: revisar si el punto puede ir como anillo del avatar. (4) Falta `favicon.ico` (404 en la consola).
 
 ### T7.1 Revisión de seguridad e instalador
 - Objetivo: revisar CSP, capabilities, validaciones de rutas y comandos, servidor de hooks, logs; `npm audit` y `cargo audit` en verde; generar el instalador y probarlo con un repo descartable.

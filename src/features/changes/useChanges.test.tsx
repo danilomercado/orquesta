@@ -25,6 +25,17 @@ const lista = (...paths: string[]) => ({
   truncated: false,
   root_branch: "main",
 });
+const bloques = (...ids: string[]) => ({
+  whole: false,
+  hunks: ids.map((id) => ({
+    id,
+    old_start: 1,
+    old_lines: 3,
+    new_start: 1,
+    new_lines: 4,
+    fn: null,
+  })),
+});
 const versiones = (text: string) => ({
   base: { kind: "text", text: "viejo" },
   current: { kind: "text", text },
@@ -46,6 +57,7 @@ beforeEach(() => {
   h.invoke.mockImplementation((cmd, a) => {
     if (cmd === "changes_list")
       return Promise.resolve(lista(...(pendiente[a.slug]?.files ?? ["a.ts", "b.ts"])));
+    if (cmd === "changes_hunks") return Promise.resolve(bloques(`${a.slug}:${a.file}`));
     return Promise.resolve(versiones(`${a.slug}:${a.file}`));
   });
 });
@@ -70,6 +82,54 @@ describe("useChanges", () => {
     expect(result.current.versiones?.current).toEqual({ kind: "text", text: "s1:a.ts" });
     expect(result.current.cargando).toBe(false);
     expect(result.current.rootBranch).toBe("main");
+  });
+
+  it("lee los bloques del archivo seleccionado y los relee con la lista", async () => {
+    const { result } = renderHook(() => useChanges("C:/p", "s1", "t1"));
+    await flush();
+    expect(result.current.hunks?.hunks.map((x) => x.id)).toEqual(["s1:a.ts"]);
+    expect(llamadas("changes_hunks")).toBe(1);
+    act(() => result.current.refrescar());
+    await flush();
+    expect(llamadas("changes_hunks")).toBe(2);
+    act(() => result.current.elegir("b.ts"));
+    await flush();
+    expect(result.current.hunks?.hunks.map((x) => x.id)).toEqual(["s1:b.ts"]);
+  });
+
+  it("descarta los bloques de una respuesta vieja al cambiar de archivo", async () => {
+    let soltarViejo!: (v: unknown) => void;
+    h.invoke.mockImplementation((cmd, a) => {
+      if (cmd === "changes_list") return Promise.resolve(lista("a.ts", "b.ts"));
+      if (cmd === "changes_hunks" && a.file === "a.ts")
+        return new Promise((r) => (soltarViejo = r));
+      if (cmd === "changes_hunks") return Promise.resolve(bloques("de-b"));
+      return Promise.resolve(versiones("x"));
+    });
+    const { result } = renderHook(() => useChanges("C:/p", "s1", "t1"));
+    await flush();
+    act(() => result.current.elegir("b.ts"));
+    await flush();
+    expect(result.current.hunks?.hunks[0].id).toBe("de-b");
+    await act(async () => soltarViejo(bloques("de-a")));
+    expect(result.current.hunks?.hunks[0].id).toBe("de-b");
+  });
+
+  it("too_large en los bloques se trata como archivo entero; otro error da mensaje", async () => {
+    h.invoke.mockImplementation((cmd, a) => {
+      if (cmd === "changes_list") return Promise.resolve(lista("a.ts", "b.ts"));
+      if (cmd === "changes_hunks")
+        return Promise.reject({ kind: a.file === "a.ts" ? "too_large" : "hunk" });
+      return Promise.resolve(versiones("x"));
+    });
+    const { result } = renderHook(() => useChanges("C:/p", "s1", "t1"));
+    await flush();
+    expect(result.current.hunks).toEqual({ whole: true, hunks: [] });
+    expect(result.current.errorHunks).toBeNull();
+    act(() => result.current.elegir("b.ts"));
+    await flush();
+    expect(result.current.hunks).toBeNull();
+    expect(result.current.errorHunks).toMatch(/Recargá la lista/);
   });
 
   it("sin tarea (slug null) no pide nada", async () => {

@@ -1,8 +1,12 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import lockup from "../design/logo/orquesta-lockup.svg";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
-import { DecisionBar } from "./features/changes/DecisionBar";
+import { BloquesDiff } from "./features/changes/BloquesDiff";
+import { DecisionBar, soloDescartarTarea } from "./features/changes/DecisionBar";
+import { puedeAplicarCon, ResumenDecision } from "./features/changes/ResumenDecision";
+import { marcaArchivo, marcasDe, useDecisiones } from "./features/changes/decisiones";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
@@ -47,28 +51,6 @@ export function etapaActual(t: {
   return 0;
 }
 
-function Mark() {
-  return (
-    <svg viewBox="0 0 64 64" aria-hidden="true">
-      <mask id="mark-cruce" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-        <rect width="64" height="64" fill="#000" />
-        <circle cx="24" cy="32" r="15" fill="none" stroke="#fff" strokeWidth="9" />
-      </mask>
-      <circle cx="24" cy="32" r="15" fill="none" stroke="var(--agent-orange)" strokeWidth="9" />
-      <circle cx="40" cy="32" r="15" fill="none" stroke="var(--agent-blue)" strokeWidth="9" />
-      <circle
-        cx="40"
-        cy="32"
-        r="15"
-        fill="none"
-        stroke="var(--ink-x)"
-        strokeWidth="9"
-        mask="url(#mark-cruce)"
-      />
-    </svg>
-  );
-}
-
 /** Vertical cuando alto > ancho (DESIGN.md: por orientación, no por breakpoints de ancho). */
 export function esVertical(ancho: number, alto: number): boolean {
   return alto > ancho;
@@ -83,6 +65,8 @@ function useVertical(): boolean {
   }, []);
   return vertical;
 }
+
+const SIN_ACEPTADOS: readonly string[] = [];
 
 function App() {
   const vertical = useVertical();
@@ -294,6 +278,24 @@ function App() {
     task?.taskId ?? null,
     task?.estado === "terminada",
   );
+  // Decisiones por bloque de esta tarea (en memoria). Aceptados = los del archivo elegido.
+  const decisiones = useDecisiones(
+    task?.slug != null ? String(task.key) : null,
+    cambios.files,
+    cambios.seleccionado,
+    cambios.hunks,
+    cambios.truncated,
+    tasks.map((t) => String(t.key)),
+  );
+  const aceptadosAqui =
+    (cambios.seleccionado !== null ? decisiones.dec[cambios.seleccionado]?.aceptados : undefined) ??
+    SIN_ACEPTADOS;
+  const marcas = useMemo(
+    () => marcasDe(cambios.hunks, aceptadosAqui),
+    [cambios.hunks, aceptadosAqui],
+  );
+  // Pedidos de "Rechazar archivo" desde la tarjeta de un archivo de un solo bloque.
+  const [pideRechazo, setPideRechazo] = useState(0);
   // Clic en una observación: `archivo` ya se comprobó contra la lista de cambios (el panel solo
   // enlaza los que están); se elige ese archivo y, si hay línea, el diff va a ella.
   const irAObservacion = (o: Observacion) => {
@@ -312,8 +314,7 @@ function App() {
     <div className={vertical ? "app portrait" : "app"} data-testid="app">
       <header className="titlebar">
         <div className="brand">
-          <Mark />
-          Orquesta
+          <img src={lockup} alt="Orquesta" />
         </div>
         <ProjectMenu project={project} flow={flow} recientes={recientes} />
       </header>
@@ -433,6 +434,7 @@ function App() {
                       cambios.elegir(f);
                     }}
                     refrescarApagado={accion}
+                    marcaDe={(f) => marcaArchivo(decisiones.dec, f)}
                     onRefrescar={() => {
                       if (task !== null) cambiar(task.key, { manual: task.manual + 1 });
                       cambios.refrescar();
@@ -441,6 +443,32 @@ function App() {
                 )}
               </nav>
               <div className="diffwrap">
+                {task?.slug != null && task.decision === null && cambios.seleccionado !== null && (
+                  <BloquesDiff
+                    key={task.key}
+                    path={project?.path ?? null}
+                    slug={task.slug}
+                    archivo={cambios.seleccionado}
+                    hunks={cambios.hunks}
+                    error={cambios.errorHunks}
+                    aceptados={aceptadosAqui}
+                    deshabilitado={
+                      viva ||
+                      task.auditoria?.estado === "corriendo" ||
+                      accion ||
+                      soloDescartarTarea(task.sinLimpiar, task.raizEn, task.manual)
+                    }
+                    onAlternar={decisiones.alternar}
+                    onAceptarTodo={decisiones.aceptarTodo}
+                    onRechazarArchivo={() => setPideRechazo((n) => n + 1)}
+                    onIr={(linea) =>
+                      cambios.seleccionado !== null &&
+                      setSalto({ key: task.key, archivo: cambios.seleccionado, irA: { linea } })
+                    }
+                    onEnCurso={enCurso}
+                    onHecho={cambios.refrescar}
+                  />
+                )}
                 {task?.decision != null && <p className="diff-note">Sin cambios para mostrar.</p>}
                 {task?.decision == null && cambios.errorVersion !== null && (
                   <p className="diff-note" role="alert">
@@ -454,20 +482,23 @@ function App() {
                 {task?.decision == null &&
                   cambios.seleccionado !== null &&
                   cambios.versiones !== null && (
-                    <DiffBoundary key={cambios.seleccionado} resetKey={cambios.lecturas}>
-                      <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
-                        <DiffView
-                          path={cambios.seleccionado}
-                          base={cambios.versiones.base}
-                          current={cambios.versiones.current}
-                          irA={
-                            salto?.key === task?.key && salto?.archivo === cambios.seleccionado
-                              ? salto?.irA
-                              : undefined
-                          }
-                        />
-                      </Suspense>
-                    </DiffBoundary>
+                    <div className="diffbody">
+                      <DiffBoundary key={cambios.seleccionado} resetKey={cambios.lecturas}>
+                        <Suspense fallback={<p className="diff-note">Cargando diff…</p>}>
+                          <DiffView
+                            path={cambios.seleccionado}
+                            base={cambios.versiones.base}
+                            current={cambios.versiones.current}
+                            irA={
+                              salto?.key === task?.key && salto?.archivo === cambios.seleccionado
+                                ? salto?.irA
+                                : undefined
+                            }
+                            marcas={marcas}
+                          />
+                        </Suspense>
+                      </DiffBoundary>
+                    </div>
                   )}
               </div>
             </section>
@@ -523,6 +554,9 @@ function App() {
               onIr={irAObservacion}
             />
           </div>
+          {task?.slug != null && task.decision === null && cambios.files !== null && (
+            <ResumenDecision resumen={decisiones.resumen} />
+          )}
           <DecisionBar
             key={`${project?.path ?? ""}\n${task?.slug ?? ""}`}
             path={project?.path ?? null}
@@ -545,6 +579,9 @@ function App() {
             onAuditar={(id) => task !== null && auditar(task.key, id)}
             refrescoManual={task?.manual ?? 0}
             decision={task?.decision ?? null}
+            solicitudRechazo={pideRechazo}
+            puedeAplicar={puedeAplicarCon(decisiones.resumen)}
+            otraAccion={accion}
             inicial={{ sinLimpiar: task?.sinLimpiar ?? false, raizEn: task?.raizEn ?? null }}
             onRecordar={(r) => task !== null && cambiar(task.key, r)}
             onHecho={cambios.refrescar}

@@ -73,6 +73,8 @@ pub fn run() {
             projects::pick::project_pick,
             git::changes::changes_list,
             git::versions::changes_file,
+            git::hunks::changes_hunks,
+            git::hunks::changes_reject_hunk,
             git::actions::changes_reject,
             git::actions::changes_discard,
             git::actions::changes_apply

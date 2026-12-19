@@ -79,11 +79,18 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), apply: vi.fn(), montajes: 0 }));
+const cambios = vi.hoisted(() => ({
+  list: vi.fn(),
+  file: vi.fn(),
+  hunks: vi.fn(),
+  apply: vi.fn(),
+  montajes: 0,
+}));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
   changesList: cambios.list,
   changesFile: cambios.file,
+  changesHunks: cambios.hunks,
   changesApply: cambios.apply,
 }));
 vi.mock("./features/diff/DiffView", async () => {
@@ -104,6 +111,26 @@ vi.mock("./features/diff/DiffView", async () => {
   };
 });
 
+/**
+ * Acepta cada archivo de la lista (los mocks los devuelven de un solo bloque): para aplicar
+ * hay que haber abierto y decidido todos. Sin esto "Aplicar" espera.
+ */
+async function aceptarArchivo() {
+  const opciones = await screen.findAllByRole("option");
+  for (const o of opciones) {
+    fireEvent.click(o);
+    const b = await screen.findByRole("button", { name: "Aceptar el archivo" });
+    await waitFor(() => expect(b.hasAttribute("disabled")).toBe(false));
+    if (b.getAttribute("aria-pressed") !== "true") fireEvent.click(b);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Aceptar el archivo" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+  }
+  fireEvent.click(opciones[0]);
+}
+
 function ventana(ancho: number, alto: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: ancho });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: alto });
@@ -120,13 +147,14 @@ beforeEach(() => {
   cambios.montajes = 0;
   cambios.list.mockRejectedValue({ kind: "no_worktree" });
   cambios.file.mockRejectedValue({ kind: "file" });
+  cambios.hunks.mockResolvedValue({ whole: true, hunks: [] });
 });
 afterEach(cleanup);
 
 describe("App (layout vacío)", () => {
   it("muestra la marca y las cuatro zonas", async () => {
     await renderConProyecto();
-    expect(screen.getByText("Orquesta")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Orquesta" })).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Equipo" })).toBeTruthy();
     expect(screen.getByRole("main")).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Auditoría" })).toBeTruthy();
@@ -728,6 +756,9 @@ describe("barra de decisión en la app", () => {
     await arrancarTarea();
     expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(true); // viva
     act(() => term.onExit?.(0));
+    // Terminada la tarea, "Aplicar" sigue apagado hasta aceptar lo que falta decidir.
+    expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(true);
+    await aceptarArchivo();
     await waitFor(() =>
       expect(decidir("Aplicar a la rama actual").hasAttribute("disabled")).toBe(false),
     );
@@ -807,6 +838,7 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     if (terminarSegunda) act(() => term.onExit?.(0));
   }
   const aplicarEnLaElegida = async () => {
+    await aceptarArchivo();
     await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
     fireEvent.click(boton("Aplicar a la rama actual"));
     await act(async () => {
@@ -862,6 +894,7 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(true));
     await waitFor(() => expect(tab(1).disabled).toBe(false));
     fireEvent.click(tab(1));
+    await aceptarArchivo();
     await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
     fireEvent.click(boton("Actualizar")); // Actualizar en B
     fireEvent.click(tab(0));
@@ -895,6 +928,7 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     await screen.findAllByText(/El merge se hizo/);
     await waitFor(() => expect(tab(1).disabled).toBe(false));
     fireEvent.click(tab(1));
+    await aceptarArchivo();
     await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
     fireEvent.click(tab(0));
     expect(apagado("Aplicar a la rama actual")).toBe(true);

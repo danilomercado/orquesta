@@ -75,7 +75,7 @@ fn decode(bytes: Vec<u8>) -> Version {
 /// Solo un blob `100644`/`100755` se lee; enlace (`120000`) o submódulo (`160000`)
 /// = `binary`; sin entrada (o una carpeta) = `missing`. Se lee por sha con
 /// `cat-file blob` (sin filtros ni textconv), nunca con la sintaxis `<rev>:<ruta>`.
-fn base_version(loc: &Located, file: &str) -> Result<Version, ChangesError> {
+pub(super) fn base_version(loc: &Located, file: &str) -> Result<Version, ChangesError> {
     let out = git_out(&loc.worktree, &["ls-tree", "-z", &loc.base, "--", file])?;
     let entry = fields(&out)
         .into_iter()
@@ -125,7 +125,7 @@ fn open_no_follow(p: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// carpeta que contiene al archivo, canonicalizada, tiene que seguir dentro del
 /// worktree (una junction intermedia llevaría afuera). Lo que no es un archivo
 /// común (enlace, carpeta) es `binary`.
-fn current_version(loc: &Located, file: &str) -> Result<Version, ChangesError> {
+pub(super) fn current_version(loc: &Located, file: &str) -> Result<Version, ChangesError> {
     let mut full = loc.worktree.clone();
     full.extend(file.split('/'));
     let meta = match std::fs::symlink_metadata(&full) {

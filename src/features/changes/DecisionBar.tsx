@@ -107,6 +107,13 @@ function textos(p: Pedido): { titulo: string; texto: string; etiqueta: string; p
   }
 }
 
+/**
+ * Tras un merge sin limpiar, o con la raíz dudosa tras un error (hasta el próximo "Actualizar"
+ * manual), solo queda Descartar. Lo usan la barra y las tarjetas de bloque: una sola regla.
+ */
+export const soloDescartarTarea = (sinLimpiar: boolean, raizEn: number | null, manual: number) =>
+  sinLimpiar || (raizEn !== null && raizEn === manual);
+
 /** Cómo terminó la tarea para la pantalla: la lista deja de leerse porque el worktree ya no está. */
 export type Decision = "aplicada" | "descartada";
 
@@ -148,6 +155,15 @@ interface Props {
   inicial?: { sinLimpiar: boolean; raizEn: number | null };
   /** Avisa lo que la barra tiene que recordar si se desmonta (cambio de pestaña). */
   onRecordar?: (r: { sinLimpiar?: boolean; raizEn?: number | null }) => void;
+  /**
+   * Contador de pedidos de "Rechazar archivo" desde otro lado de la pantalla (la tarjeta de
+   * un archivo de un solo bloque): cada vez que sube, se abre el mismo diálogo.
+   */
+  solicitudRechazo?: number;
+  /** Otra acción de la pantalla (rechazar un bloque) está corriendo: las tres acciones esperan. */
+  otraAccion?: boolean;
+  /** Todo decidido y al menos un bloque aceptado: sin esto "Aplicar" espera. */
+  puedeAplicar?: boolean;
   /** Se llama al terminar cada acción (bien o mal): la lista se vuelve a leer. */
   onHecho: () => void;
   /** Sube a `App` si hay una acción corriendo: mientras dure no se cambia de proyecto ni de tarea. */
@@ -178,6 +194,9 @@ export function DecisionBar({
   auditada = false,
   onAuditar,
   decision = null,
+  solicitudRechazo = 0,
+  puedeAplicar = true,
+  otraAccion = false,
   inicial,
   onRecordar,
   onHecho,
@@ -214,9 +233,9 @@ export function DecisionBar({
     }
   }, [pedido]);
 
-  const raizSucia = raizEn !== null && raizEn === refrescoManual;
   const cerrada = decision !== null || fin === "aplicada" || fin === "descartada";
-  const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada || auditando;
+  const bloqueado =
+    path === null || slug === null || ocupado || otraAccion || tareaViva || cerrada || auditando;
   // Auditar espera a que termine el desarrollo; con una acción en curso o auditando, tampoco.
   const puedeAuditar =
     path !== null &&
@@ -249,7 +268,9 @@ export function DecisionBar({
   };
   const etiquetaAuditar = auditada ? "Auditar de nuevo" : "Auditar";
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
-  const soloDescartar = bloqueado || fin === "sin_limpiar" || raizSucia;
+  const raizSucia = soloDescartarTarea(false, raizEn, refrescoManual);
+  const soloDescartar =
+    bloqueado || soloDescartarTarea(fin === "sin_limpiar", raizEn, refrescoManual);
   const sinRama = typeof rama !== "string";
   // Rust rechaza siempre un nombre de más de 255 bytes (`branch_changed`): se avisa antes.
   const ramaLarga = typeof rama === "string" && new TextEncoder().encode(rama).length > 255;
@@ -322,6 +343,14 @@ export function DecisionBar({
   const abrir = (p: Pedido) => {
     if (!corriendo.current) setPedido(p);
   };
+
+  // Un pedido nuevo de rechazo (la cuenta subió) abre el diálogo si la barra lo permite.
+  const solicitudVista = useRef(solicitudRechazo);
+  useEffect(() => {
+    if (solicitudRechazo === solicitudVista.current) return;
+    solicitudVista.current = solicitudRechazo;
+    if (archivo !== null && !soloDescartar) abrir({ accion: "rechazar", archivo });
+  });
 
   return (
     <div className="decide" ref={zona} tabIndex={-1}>
@@ -425,7 +454,7 @@ export function DecisionBar({
         <button
           type="button"
           className="btn pri"
-          disabled={soloDescartar || sinRama || ramaLarga}
+          disabled={soloDescartar || sinRama || ramaLarga || !puedeAplicar}
           onClick={() => typeof rama === "string" && abrir({ accion: "aplicar", rama })}
         >
           Aplicar a la rama actual

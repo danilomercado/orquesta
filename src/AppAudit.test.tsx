@@ -107,11 +107,12 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn() }));
+const cambios = vi.hoisted(() => ({ list: vi.fn(), file: vi.fn(), hunks: vi.fn() }));
 vi.mock("./features/changes/changesApi", async (orig) => ({
   ...(await orig<typeof import("./features/changes/changesApi")>()),
   changesList: cambios.list,
   changesFile: cambios.file,
+  changesHunks: cambios.hunks,
 }));
 vi.mock("./features/diff/DiffView", () => ({
   DiffView: (p: { path: string; irA?: { linea: number } }) => (
@@ -182,6 +183,7 @@ beforeEach(() => {
   ev.hs.length = 0;
   api.projectRecent.mockResolvedValue([]);
   cambios.list.mockResolvedValue(LISTA);
+  cambios.hunks.mockResolvedValue({ whole: true, hunks: [] });
   cambios.file.mockResolvedValue({
     base: { kind: "missing" },
     current: { kind: "text", text: "" },
@@ -192,11 +194,32 @@ beforeEach(() => {
 afterEach(cleanup);
 
 /** Tarea "uno" con el desarrollo ya terminado. */
+/**
+ * Acepta cada archivo de la lista (los mocks los devuelven de un solo bloque): para aplicar
+ * hay que haber abierto y decidido todos. Sin esto "Aplicar" espera.
+ */
+async function aceptarArchivo() {
+  const opciones = await screen.findAllByRole("option");
+  for (const o of opciones) {
+    fireEvent.click(o);
+    const b = await screen.findByRole("button", { name: "Aceptar el archivo" });
+    await waitFor(() => expect(b.hasAttribute("disabled")).toBe(false));
+    if (b.getAttribute("aria-pressed") !== "true") fireEvent.click(b);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Aceptar el archivo" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+  }
+  fireEvent.click(opciones[0]);
+}
+
 async function terminada(equipo?: unknown[]) {
   await montar(equipo);
   await arrancar("uno");
   act(() => term.insts[0].onExit?.(0));
   await waitFor(() => expect(cambios.list).toHaveBeenCalled());
+  await aceptarArchivo();
 }
 
 describe("Auditar en la app", () => {

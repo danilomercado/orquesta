@@ -3,6 +3,7 @@ import type { Project } from "../projects/projectsApi";
 import { NewTaskDialog } from "../tasks/NewTaskDialog";
 import { MAX_VIVAS } from "../tasks/useTasks";
 import { EditMemberDialog } from "./EditMemberDialog";
+import { Avatar } from "./Avatar";
 import { TEXTO_ESTADO, type EstadoAgente } from "./useAgentEvents";
 import {
   MAX_MEMBERS,
@@ -200,6 +201,7 @@ function TeamRail({
             const est = esDev ? vivos[m.id] : null;
             return (
               <div className="agent" key={m.id} style={{ "--c": m.color } as CSSProperties}>
+                <Avatar nombre={m.name} color={m.color} />
                 <span className={est === null ? "dot" : `dot ${est.tipo}`} />
                 <span className="nm">
                   {m.name} <i>{m.kind === "audita" ? "Audita" : "Desarrolla"}</i>
