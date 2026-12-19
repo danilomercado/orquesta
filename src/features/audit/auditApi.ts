@@ -32,6 +32,9 @@ export const auditStart = (
     throw { kind: "forma" };
   });
 
+/** Cierra la terminal del auditor. Responde cuando Rust ya liberó al auditor. */
+export const auditStop = (ptyId: string) => invoke<unknown>("pty_close", { id: ptyId });
+
 /** Mensaje fijo según el `kind` de `AuditStartError`; nunca se muestra texto crudo. */
 export function auditErrorMessage(e: unknown): string {
   const o = typeof e === "object" && e !== null ? (e as Record<string, unknown>) : {};

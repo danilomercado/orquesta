@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { TeamMember } from "../team/teamApi";
-import { invoke } from "@tauri-apps/api/core";
+import { auditStop } from "../audit/auditApi";
 import { useFocoDevuelto, useModal } from "../../shared/useModal";
 import {
   changesApply,
@@ -236,8 +236,10 @@ export function DecisionBar({
   const terminar = () => {
     setConfirmaTerminar(null);
     if (!puedeTerminar) return;
-    invoke("pty_close", { id: auditoriaPty }).catch(() => {});
-    onAuditoriaTerminada?.();
+    // Recién cuando `pty_close` responde Rust ya liberó al auditor (no llega un `Exit` después).
+    auditStop(auditoriaPty)
+      .catch(() => {})
+      .finally(() => onAuditoriaTerminada?.());
   };
   const etiquetaAuditar = auditada ? "Auditar de nuevo" : "Auditar";
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.

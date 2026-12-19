@@ -46,7 +46,11 @@ interface Sesion {
   cerrada: boolean;
   cierre: ReturnType<typeof setTimeout> | null;
   /** Reacciones del montaje vivo (null mientras está desmontado). */
-  activa: { alId: (id: string) => void; alFallar: (e: unknown) => void } | null;
+  activa: {
+    alId: (id: string) => void;
+    alFallar: (e: unknown) => void;
+    alCerrar: () => void;
+  } | null;
 }
 
 /**
@@ -63,6 +67,7 @@ export function usePty(
   launch: Launch,
   onExit?: (code: number) => void,
   onInput?: () => void,
+  cerrada?: boolean,
 ): void {
   const sesion = useRef<Sesion | null>(null);
   const exitRef = useRef(onExit);
@@ -217,6 +222,13 @@ export function usePty(
         pendiente = [];
         avisar(e instanceof LaunchError ? e.message : "No se pudo abrir la terminal.");
       },
+      // Cerrada desde afuera: Rust no manda `Exit` después de `pty_close`.
+      alCerrar: () => {
+        if (terminado) return;
+        terminado = true;
+        pendiente = [];
+        avisar("El programa terminó");
+      },
     };
     if (!s.lanzada) {
       s.lanzada = true;
@@ -256,4 +268,9 @@ export function usePty(
       }, 0);
     };
   }, [ref]);
+
+  // Si la cierran desde afuera, la terminal muestra el fin y deja de escribir.
+  useEffect(() => {
+    if (cerrada) sesion.current?.activa?.alCerrar();
+  }, [cerrada]);
 }

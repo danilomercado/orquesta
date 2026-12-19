@@ -412,7 +412,7 @@ describe("nueva tarea", () => {
     await pedirOtroProyecto();
     fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
     await screen.findByRole("button", { name: "otro" });
-    expect(term.desmontadas).toBe(2);
+    await waitFor(() => expect(term.desmontadas).toBe(2));
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 

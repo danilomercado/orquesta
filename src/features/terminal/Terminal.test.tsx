@@ -379,6 +379,26 @@ describe("terminal", () => {
     expect(llamadas("pty_write")).toHaveLength(0);
   });
 
+  it("cerrada desde afuera muestra el fin una vez y no escribe más al proceso", async () => {
+    const { rerender } = render(<Terminal launch={launch} />);
+    abrir("s1");
+    await tick();
+    rerender(<Terminal launch={launch} cerrada />);
+    const fin = () =>
+      term().write.mock.calls.filter((c: string[]) => c[0].includes("El programa terminó"));
+    expect(fin()).toHaveLength(1);
+    term().handler("x");
+    await tick();
+    expect(llamadas("pty_write")).toHaveLength(0);
+    rerender(<Terminal launch={launch} cerrada />);
+    expect(fin()).toHaveLength(1);
+  });
+
+  it("sin cerrar, la terminal no muestra el fin", async () => {
+    await montarConId();
+    expect(term().write.mock.calls.some((c: string[]) => c[0].includes("terminó"))).toBe(false);
+  });
+
   it("launch que falla: mensaje fijo, sin texto crudo y sin llamadas con id indefinido", async () => {
     const { unmount } = montar();
     term().handler("x");

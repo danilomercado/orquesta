@@ -478,6 +478,7 @@ function App() {
                     >
                       <Terminal
                         launch={a === null ? null : lanzadorAuditor(t, a, project.path)}
+                        cerrada={a?.cerrada === true}
                         onInput={() => alEscribir(a?.taskId ?? null)}
                         onExit={() =>
                           a !== null && cambiarAuditoria(t.key, a.n, { estado: "terminada" })
@@ -512,11 +513,11 @@ function App() {
             auditores={auditores}
             auditando={task?.auditoria?.estado === "corriendo"}
             auditoriaPty={task?.auditoria?.ptyId ?? null}
-            conInforme={task?.auditoria?.hallazgos != null}
+            conInforme={task?.auditoria?.hallazgos?.estado === "ok"}
             onAuditoriaTerminada={() => {
               const a = task?.auditoria;
               if (task !== null && a != null)
-                cambiarAuditoria(task.key, a.n, { estado: "terminada" });
+                cambiarAuditoria(task.key, a.n, { estado: "terminada", cerrada: true });
             }}
             auditada={task?.auditoria != null}
             onAuditar={(id) => task !== null && auditar(task.key, id)}

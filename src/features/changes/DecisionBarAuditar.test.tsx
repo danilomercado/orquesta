@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -181,6 +181,28 @@ describe("Terminar auditoría", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await cerrados()).toEqual([["pty_close", { id: "pty-aud" }]]);
     expect(p.onAuditoriaTerminada).toHaveBeenCalledTimes(1);
+  });
+
+  it("marca la auditoría terminada recién cuando pty_close responde", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockReset();
+    let responder!: (v: unknown) => void;
+    vi.mocked(invoke).mockReturnValue(new Promise((r) => (responder = r)));
+    const { p } = montar({ auditando: true, auditoriaPty: "pty-aud", conInforme: true });
+    fireEvent.click(boton("Terminar auditoría"));
+    await act(async () => {});
+    expect(p.onAuditoriaTerminada).not.toHaveBeenCalled();
+    await act(async () => responder(null));
+    expect(p.onAuditoriaTerminada).toHaveBeenCalledTimes(1);
+  });
+
+  it("si pty_close falla igual la marca terminada", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockRejectedValue({ kind: "x" });
+    const { p } = montar({ auditando: true, auditoriaPty: "pty-aud", conInforme: true });
+    fireEvent.click(boton("Terminar auditoría"));
+    await waitFor(() => expect(p.onAuditoriaTerminada).toHaveBeenCalledTimes(1));
   });
 
   it("la nota de auditoría en curso menciona el botón", () => {

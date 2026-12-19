@@ -21,6 +21,8 @@ export interface Auditoria {
   /** Aviso fijo cuando llegó una respuesta sin informe después de uno válido (se conserva el válido). */
   aviso: string | null;
   error: string | null;
+  /** La terminal se cerró desde afuera ("Terminar auditoría"): la terminal no recibe `Exit`. */
+  cerrada?: boolean;
 }
 
 export const AVISO_SIN_INFORME =

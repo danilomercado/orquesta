@@ -21,6 +21,7 @@ vi.mock("./features/team/teamApi", async (orig) => ({
 interface Inst {
   onExit?: (c: number) => void;
   desmontada: boolean;
+  cerrada?: boolean;
 }
 const term = vi.hoisted(() => ({
   insts: [] as Inst[],
@@ -33,11 +34,13 @@ vi.mock("./features/terminal/Terminal", async () => {
   type P = {
     launch: ((r: number, c: number, ch: unknown) => Promise<string>) | null;
     onExit?: (c: number) => void;
+    cerrada?: boolean;
   };
   return {
-    Terminal: ({ launch, onExit }: P) => {
+    Terminal: ({ launch, onExit, cerrada }: P) => {
       const [inst] = useState<Inst>(() => ({ desmontada: false }));
       inst.onExit = onExit;
+      inst.cerrada = cerrada;
       useEffect(() => {
         if (!launch) return;
         term.insts.push(inst);
@@ -523,6 +526,25 @@ describe("Terminar auditoría en la app", () => {
     expect(apagado("Descartar worktree")).toBe(false);
     expect(screen.getByText("Falta validar la entrada")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Terminar auditoría" })).toBeNull();
+  });
+
+  it("la terminal del auditor queda marcada como cerrada desde afuera", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1"));
+    expect(term.insts[1].cerrada).toBeFalsy();
+    fireEvent.click(boton("Terminar auditoría"));
+    await waitFor(() => expect(term.insts[1].cerrada).toBe(true));
+    expect(term.insts[0].cerrada).toBeFalsy();
+  });
+
+  it("un informe inválido no cuenta como informe: Terminar confirma", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1", { estado: "invalido", observaciones: [] }));
+    fireEvent.click(boton("Terminar auditoría"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(cierres()).toHaveLength(0);
   });
 
   it("sin informe confirma antes y deja 'Ver en la terminal'", async () => {
