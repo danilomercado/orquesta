@@ -317,9 +317,29 @@ fn check_bound(loc: &Located) -> Result<(), ChangesError> {
     let back =
         std::fs::read_to_string(admin.join("gitdir")).map_err(|_| ChangesError::NoWorktree)?;
     let back = Path::new(back.trim_end_matches(['\r', '\n']));
-    projects::check_shape(back).map_err(|_| ChangesError::NoWorktree)?;
+    // Con `worktree.useRelativePaths` (git 2.48 o más) la vuelta es relativa a la carpeta
+    // de administración.
+    let back = if back.is_relative() {
+        admin.join(back)
+    } else {
+        back.to_path_buf()
+    };
+    projects::check_shape(&back).map_err(|_| ChangesError::NoWorktree)?;
     let mine = loc.worktree.join(".git");
-    if canonical(back).is_ok_and(|b| same_path(&b, &mine)) {
+    if !canonical(&back).is_ok_and(|b| same_path(&b, &mine)) {
+        return Err(ChangesError::NoWorktree);
+    }
+    // El repo al que pertenece el worktree (su `commondir`) tiene que ser el de la raíz:
+    // cierra un `commondir` reescrito hacia otro repo.
+    let out = git_out(
+        &loc.worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map_err(|_| ChangesError::NoWorktree)?;
+    let text = std::str::from_utf8(&out).map_err(|_| ChangesError::NoWorktree)?;
+    let wt_common = Path::new(text.trim_end_matches(['\r', '\n']));
+    projects::check_shape(wt_common).map_err(|_| ChangesError::NoWorktree)?;
+    if canonical(wt_common).is_ok_and(|c| same_path(&c, &common)) {
         Ok(())
     } else {
         Err(ChangesError::NoWorktree)
@@ -535,6 +555,55 @@ pub(crate) mod tests {
 
     fn file<'a>(c: &'a Changes, p: &str) -> &'a ChangedFile {
         c.files.iter().find(|f| f.path == p).expect(p)
+    }
+
+    /// Un worktree creado con rutas relativas (`git worktree add --relative-paths`, git 2.48+):
+    /// `.git` y `gitdir` son relativos y la tarea sigue siendo tarea.
+    #[test]
+    fn worktree_con_rutas_relativas_sigue_siendo_tarea() {
+        let t = TempDir::new();
+        let r = t.path().join("repo");
+        std::fs::create_dir_all(&r).unwrap();
+        g(&r, &["init", "-q"]);
+        put(&r, "a.txt", b"uno\n");
+        commit_all(&r, "base");
+        let out = git_command(&r)
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                "--relative-paths",
+                ".claude/worktrees/tarea",
+                "-b",
+                "worktree-tarea",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "este git no soporta `worktree add --relative-paths` (hace falta 2.48 o mas)"
+        );
+        let wt = r.join(".claude").join("worktrees").join("tarea");
+        let gitfile = std::fs::read_to_string(wt.join(".git")).unwrap();
+        assert!(gitfile.contains(".."), "el .git no es relativo: {gitfile}");
+        put(&wt, "nuevo.txt", b"n\n");
+        assert_eq!(list(&r, "tarea").unwrap().files.len(), 1);
+    }
+
+    /// Un `commondir` reescrito hacia otro repo deja de ser tarea.
+    #[test]
+    fn commondir_hacia_otro_repo_no_es_tarea() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        assert!(list(&r, "tarea").is_ok());
+        let otro = t.path().join("otro");
+        std::fs::create_dir_all(&otro).unwrap();
+        g(&otro, &["init", "-q"]);
+        let admin = r.join(".git").join("worktrees").join("tarea");
+        let ruta = otro.join(".git").to_str().unwrap().replace('\\', "/");
+        std::fs::write(admin.join("commondir"), format!("{ruta}\n")).unwrap();
+        assert_eq!(list(&r, "tarea").err(), Some(ChangesError::NoWorktree));
+        assert!(wt.exists());
     }
 
     #[test]

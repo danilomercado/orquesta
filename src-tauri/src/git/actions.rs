@@ -2839,6 +2839,38 @@ mod tests {
         assert!(!wt.exists() && ramas(&r).contains("worktree-otra"));
     }
 
+    /// Con rutas relativas (`worktree add --relative-paths`, git 2.48+) la tarea se rechaza
+    /// y se aplica normalmente.
+    #[test]
+    fn worktree_con_rutas_relativas_se_rechaza_y_se_aplica() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(&r, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
+        g(&r, &["branch", "-D", "worktree-tarea"]);
+        let out = git_command(&r)
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                "--relative-paths",
+                ".claude/worktrees/tarea",
+                "-b",
+                "worktree-tarea",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "este git no soporta `worktree add --relative-paths` (hace falta 2.48 o mas)"
+        );
+        put(&wt, "nuevo.txt", b"n\n");
+        put(&wt, "mod.txt", b"1\nDOS\n3\n");
+        rej(&t, &r, "nuevo.txt").unwrap();
+        assert!(!wt.join("nuevo.txt").exists());
+        ap(&t, &r).unwrap();
+        assert_eq!(leer(&r.join("mod.txt")), "1\nDOS\n3\n");
+    }
+
     #[test]
     fn git_hacia_una_carpeta_inventada_no_es_tarea() {
         let t = TempDir::new();
