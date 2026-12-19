@@ -308,6 +308,12 @@ pub fn build_audit_args(
         diff_dir.as_os_str().to_owned(),
         "--settings".into(),
         settings.as_os_str().to_owned(),
+        // El cwd es el worktree, que pudo escribir quien desarrolla: solo se
+        // carga la configuración del usuario (no `.claude/settings*.json` del
+        // worktree) y ningún servidor MCP salvo los de `--mcp-config` (no hay).
+        "--setting-sources".into(),
+        "user".into(),
+        "--strict-mcp-config".into(),
     ];
     if !member.role.is_empty() {
         a.extend([
@@ -380,6 +386,11 @@ mod tests {
                 assert_eq!(cfgs.len(), 1);
                 assert!(cfgs[0] + 1 < sep);
                 assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
+                // La configuración del worktree y los MCP son del auditor, no de quien desarrolla.
+                assert!(!a[..sep].iter().any(|x| {
+                    ["--setting-sources", "--strict-mcp-config", "--mcp-config"]
+                        .contains(&x.as_str())
+                }));
                 assert_eq!(a.len() - sep, 2);
                 assert_eq!(a[sep + 1], "hola");
             }
@@ -445,6 +456,11 @@ mod tests {
                 let cfgs = pos(previos, "--settings");
                 assert_eq!(cfgs.len(), 1);
                 assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
+                let fuentes = pos(previos, "--setting-sources");
+                assert_eq!(fuentes.len(), 1);
+                assert_eq!(a[fuentes[0] + 1], "user");
+                assert_eq!(pos(previos, "--strict-mcp-config").len(), 1);
+                assert!(pos(previos, "--mcp-config").is_empty());
                 let mods = pos(previos, "--model");
                 assert_eq!(mods.len(), 1);
                 assert_eq!(a[mods[0] + 1], model_arg(model));
@@ -473,6 +489,9 @@ mod tests {
                 d,
                 "--settings",
                 r"C:\datos\hooks\t-1.json",
+                "--setting-sources",
+                "user",
+                "--strict-mcp-config",
                 "--append-system-prompt",
                 "Tu rol en este equipo: seguridad",
                 "--"
