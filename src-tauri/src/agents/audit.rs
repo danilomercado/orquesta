@@ -248,7 +248,15 @@ fn new_paths(loc: &Located, run: Run, lim: Limits) -> Result<(Vec<u8>, usize), A
         };
         // Solo si existe y no es carpeta: si el archivo agregado fue reemplazado por una
         // carpeta, `add --force` la recorrería entera e incluiría lo ignorado de adentro.
-        if wt.join(name).symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+        // Un symlink o junction a una carpeta cuenta como carpeta (`symlink_metadata` no la
+        // sigue y `is_dir` da falso): se mira a dónde apunta.
+        let path = wt.join(name);
+        let es_carpeta = |m: &std::fs::Metadata| {
+            m.is_dir()
+                || (m.file_type().is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|d| d.is_dir()))
+        };
+        if path.symlink_metadata().is_ok_and(|m| !es_carpeta(&m)) {
             set.insert(p);
         }
     }
@@ -313,11 +321,7 @@ fn make_diff(loc: &Located, run: Run, lim: Limits) -> Result<Vec<u8>, AuditError
     }
     if omitidos > 0 {
         // Sin el nombre: solo se avisa que faltan.
-        let aviso = format!(
-            "
-[AVISO: {omitidos} archivo(s) con nombre no UTF-8 omitidos]
-"
-        );
+        let aviso = format!("\n[AVISO: {omitidos} archivo(s) con nombre no UTF-8 omitidos]\n");
         diff.extend_from_slice(aviso.as_bytes());
     }
     Ok(diff)
@@ -746,21 +750,8 @@ mod tests_hooks {
         let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
         let (marca, ruta) = marca_de(&t);
         let hook = r.join(".git").join("hooks").join("post-index-change");
-        std::fs::write(
-            &hook,
-            format!(
-                "#!/bin/sh
-echo x >> '{ruta}'
-"
-            ),
-        )
-        .unwrap();
-        put(
-            &wt,
-            "nuevo.txt",
-            b"n
-",
-        );
+        std::fs::write(&hook, format!("#!/bin/sh\necho x >> '{ruta}'\n")).unwrap();
+        put(&wt, "nuevo.txt", b"n\n");
 
         let dir = prepare_diff(&data, &data.join("empty-hooks"), &loc, "t-h").unwrap();
         assert!(
@@ -809,29 +800,83 @@ echo x >> '{ruta}'
         let data = t.path().join("datos");
         std::fs::create_dir_all(&data).unwrap();
         let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
-        put(
-            &wt,
-            ".gitignore",
-            b".env
-",
-        );
-        put(
-            &wt,
-            "config",
-            b"archivo
-",
-        );
+        put(&wt, ".gitignore", b".env\n");
+        put(&wt, "config", b"archivo\n");
         commit_all(&wt, "tarea");
         std::fs::remove_file(wt.join("config")).unwrap();
-        put(
-            &wt,
-            "config/.env",
-            b"SECRETO=1
-",
-        );
+        put(&wt, "config/.env", b"SECRETO=1\n");
         let dir = prepare_diff(&data, &data.join("empty-hooks"), &loc, "t-c").unwrap();
         let d = String::from_utf8_lossy(&std::fs::read(dir.join(DIFF_FILE)).unwrap()).into_owned();
         assert!(!d.contains("config/.env") && !d.contains("SECRETO"), "{d}");
+    }
+
+    /// Un agregado que se volvió junction a una carpeta no entra: `add --force` la
+    /// recorrería (con lo ignorado de adentro).
+    #[cfg(windows)]
+    #[test]
+    fn junction_entre_los_agregados_no_arrastra_su_destino() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let data = t.path().join("datos");
+        std::fs::create_dir_all(&data).unwrap();
+        let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
+        let afuera = t.path().join("destino");
+        std::fs::create_dir_all(&afuera).unwrap();
+        std::fs::write(afuera.join("dato.txt"), "SECRETO=2\n").unwrap();
+        // Ignorado pero agregado a la rama (`add -f`): entra por la lista de agregados.
+        put(&wt, ".gitignore", b"enlace\n");
+        put(&wt, "enlace", b"archivo\n");
+        g(&wt, &["add", "-f", "enlace"]);
+        commit_all(&wt, "tarea");
+        std::fs::remove_file(wt.join("enlace")).unwrap();
+        let o = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(wt.join("enlace"))
+            .arg(&afuera)
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        put(&wt, "nuevo.txt", b"n\n");
+        let dir = prepare_diff(&data, &data.join("empty-hooks"), &loc, "t-j").unwrap();
+        let d = String::from_utf8_lossy(&std::fs::read(dir.join(DIFF_FILE)).unwrap()).into_owned();
+        assert!(d.contains("+++ b/nuevo.txt"), "{d}");
+        assert!(!d.contains("dato.txt") && !d.contains("SECRETO"), "{d}");
+    }
+
+    /// Un `core.hooksPath` LOCAL del cliente con un hook no corre: el `-c` de la app le gana.
+    #[test]
+    fn un_hooks_path_local_del_cliente_no_le_gana_al_de_la_app() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let data = t.path().join("datos");
+        std::fs::create_dir_all(&data).unwrap();
+        let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
+        let (marca, ruta) = marca_de(&t);
+        let propios = t.path().join("hooks-del-cliente");
+        std::fs::create_dir_all(&propios).unwrap();
+        std::fs::write(
+            propios.join("post-index-change"),
+            format!("#!/bin/sh\necho x >> '{ruta}'\n"),
+        )
+        .unwrap();
+        g(&r, &["config", "core.hooksPath", propios.to_str().unwrap()]);
+        put(&wt, "nuevo.txt", b"n\n");
+        let dir = prepare_diff(&data, &data.join("empty-hooks"), &loc, "t-hp").unwrap();
+        assert!(
+            std::fs::read_to_string(dir.join(DIFF_FILE))
+                .unwrap()
+                .contains("nuevo.txt")
+        );
+        assert!(!marca.exists(), "corrió el hook del core.hooksPath local");
+        // Control: con git normal, el hooksPath local sí dispara el hook.
+        let idx = t.path().join("control.idx");
+        let o = git_command(&wt)
+            .env("GIT_INDEX_FILE", &idx)
+            .args(["read-tree", &loc.base])
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        assert!(marca.exists(), "el control no ejecutó el hook");
     }
 
     #[test]
@@ -841,8 +886,7 @@ echo x >> '{ruta}'
         let data = t.path().join("datos");
         std::fs::create_dir_all(&data).unwrap();
         let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
-        let contenido = b"contenido unico del archivo nuevo 8431
-";
+        let contenido = b"contenido unico del archivo nuevo 8431\n";
         put(&wt, "sin_seg.txt", contenido);
         let o = git_command(&wt)
             .args(["hash-object", "sin_seg.txt"])
@@ -860,6 +904,11 @@ echo x >> '{ruta}'
         assert!(!existe(&sha));
         prepare_diff(&data, &data.join("empty-hooks"), &loc, "t-o").unwrap();
         assert!(!existe(&sha), "el blob del archivo nuevo se escribió");
-        g(&wt, &["status", "--porcelain"]);
+        // Y el estado del cliente sigue igual: el archivo nuevo sigue sin seguimiento.
+        let o = git_command(&wt)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "?? sin_seg.txt");
     }
 }

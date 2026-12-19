@@ -102,13 +102,24 @@ pub fn slug_from_prompt(prompt: &str) -> String {
     }
 }
 
-/// Nombres de dispositivo de Windows: como carpeta o rama darían errores raros.
+/// Nombres de dispositivo de Windows (sin distinguir mayúsculas): como carpeta o rama darían
+/// errores raros. Incluye `COM0`/`LPT0`, `COM¹ COM² COM³` y `LPT¹ LPT² LPT³` (superíndices
+/// U+00B9, U+00B2, U+00B3) y `CONIN$`/`CONOUT$`.
 pub(crate) fn is_reserved(s: &str) -> bool {
-    let b = s.as_bytes();
-    matches!(s, "con" | "prn" | "aux" | "nul")
-        || (b.len() == 4
-            && (s.starts_with("com") || s.starts_with("lpt"))
-            && matches!(b[3], b'1'..=b'9'))
+    let l = s.to_lowercase();
+    if matches!(
+        l.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) {
+        return true;
+    }
+    let mut c = l.chars();
+    let (a, b, d, n) = (c.next(), c.next(), c.next(), c.next());
+    let prefijo = matches!(
+        (a, b, d),
+        (Some('c'), Some('o'), Some('m')) | (Some('l'), Some('p'), Some('t'))
+    );
+    prefijo && c.next().is_none() && n.is_some_and(|n| matches!(n, '0'..='9' | '¹' | '²' | '³'))
 }
 
 /// `^[a-z0-9]+(-[a-z0-9]+)*$`, 1..=40, y no es un nombre reservado de Windows.
@@ -692,7 +703,7 @@ mod tests {
             assert!(!is_valid_slug(r), "{r}");
         }
         assert!(is_valid_slug("con-2"));
-        assert!(is_valid_slug("com0"));
+        assert!(!is_valid_slug("com0"));
         assert!(is_valid_slug("com10"));
         assert!(is_valid_slug("console"));
         let m = member(Kind::Desarrolla, Model::Sonnet, "");
@@ -700,6 +711,25 @@ mod tests {
             build_args(&m, "nul", cfg(), "p"),
             Err(CommandError::InvalidSlug)
         );
+    }
+
+    #[test]
+    fn is_reserved_cubre_cero_superindices_y_conin_sin_mayusculas() {
+        for r in [
+            "COM0", "lpt0", "COM¹", "com²", "Com³", "LPT¹", "lpt²", "LPT³", "CONIN$", "conout$",
+            "CON", "Nul", "com1", "LPT9",
+        ] {
+            assert!(is_reserved(r), "{r}");
+        }
+        for r in [
+            "com", "com10", "comx", "console", "conin", "conin$x", "lpt", "com¹¹", "com⁴", "",
+        ] {
+            assert!(!is_reserved(r), "{r}");
+        }
+        // Los slugs reservados se vuelven válidos con sufijo; el resto de los slugs no cambia.
+        assert!(!is_valid_slug("com0") && !is_valid_slug("lpt0"));
+        assert_eq!(slug_from_prompt("com0"), "com0-tarea");
+        assert!(is_valid_slug("com0-2") && is_valid_slug("comunicar"));
     }
 
     #[test]

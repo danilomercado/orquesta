@@ -183,6 +183,10 @@ fn validate_one(v: serde_json::Value) -> Option<Finding> {
     })
 }
 
+/// `invalido` si falta el bloque o no parsea. Un error de sintaxis JSON en CUALQUIER parte
+/// del bloque (anidamiento mayor que 128, número fuera de rango como `1e400`, surrogate
+/// suelto) invalida el informe entero: sin JSON bien formado no hay dónde cortar cada
+/// observación. Solo la forma equivocada de una observación suelta se descarta y se cuenta.
 pub fn parse_findings(text: &str) -> Findings {
     let Some(block) = last_json_block(text) else {
         return Findings::invalid();
@@ -287,6 +291,33 @@ mod tests {
         }
     }
 
+    /// Un error de SINTAXIS JSON en cualquier parte del bloque invalida el informe entero
+    /// (no se puede saber dónde termina cada observación): no entra al lector tolerante, que
+    /// solo descarta observaciones con la forma equivocada.
+    #[test]
+    fn un_error_de_sintaxis_json_en_cualquier_parte_invalida_todo() {
+        let buena = r#"{"archivo":"a.rs","linea":1,"severidad":"alta","texto":"t"}"#;
+        let anidada = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for t in [
+            // Anidamiento mayor que el límite de serde_json (128).
+            format!(r#"{{"observaciones":[{buena},{anidada}]}}"#),
+            // Número fuera de rango.
+            format!(r#"{{"observaciones":[{buena},{{"linea":1e400}}]}}"#),
+            // Surrogate suelto en un escape.
+            format!(r#"{{"observaciones":[{buena},{{"texto":"\ud800"}}]}}"#),
+        ] {
+            assert_eq!(parse_findings(&wrap(&t)), Findings::invalid(), "{t}");
+        }
+        // Control: lo que es sintácticamente válido pero de forma equivocada solo se descarta.
+        let f = parse_findings(&wrap(&format!(
+            r#"{{"observaciones":[{buena},{{"linea":1}}]}}"#
+        )));
+        assert_eq!(
+            (f.estado, f.observaciones.len(), f.descartadas),
+            (State::Ok, 1, 1)
+        );
+    }
+
     #[test]
     fn varios_bloques_gana_el_ultimo_y_tolera_crlf() {
         let t = format!(
@@ -387,6 +418,12 @@ mod tests {
             "PRN.tar.gz",
             "com1",
             "x/LPT9.log",
+            "COM0",
+            "lpt0.txt",
+            "COM¹",
+            "x/LPT³.log",
+            "CONIN$",
+            "conout$.txt",
             "con .txt",
             "a.",
             "a ",

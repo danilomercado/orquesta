@@ -604,11 +604,13 @@ mod tests {
         .unwrap();
         // Token de auditoría sin `reserve_audit`: el registro no tiene la entrada.
         let aud = h.begin_audit("a-9").unwrap();
-        let bueno = "```json\n{\"observaciones\":[]}\n```";
+        let bueno = "MARCA-SECRETA-77\n```json\n{\"observaciones\":[]}\n```";
         assert_eq!(post(h.port(), &aud, &stop_body(bueno)), 200);
         let p = prx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!((p.task_id.as_str(), p.kind), ("a-9", HookKind::Stop));
-        // Nada de observaciones, y el texto se descartó (el payload no lo trae).
+        // Nada de observaciones, y el texto se descartó: no sale en nada de lo que se emite.
+        let emitido = serde_json::to_string(&p).unwrap();
+        assert!(!emitido.contains("MARCA-SECRETA-77"), "{emitido}");
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         h.shutdown();
     }

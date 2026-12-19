@@ -432,6 +432,12 @@ mod tests {
             "NUL.txt",
             "com1",
             "lpt9.log",
+            "com0",
+            "LPT0.txt",
+            "COM²",
+            "x/lpt¹.log",
+            "conin$",
+            "CONOUT$.txt",
             "dir/Aux",
             "x/prn.tar.gz",
         ] {
