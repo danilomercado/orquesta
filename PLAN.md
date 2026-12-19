@@ -660,7 +660,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Archivos: `src-tauri/src/agents/findings.rs` nuevo, `src-tauri/src/hooks/server.rs` (tomar `last_assistant_message` solo para auditorías, con tope de tamaño).
 - Detalle: extraer el último bloque ```json del texto, validar (lista de hasta N observaciones; `severidad` en lista cerrada; `archivo` relativo, sin `..`, dentro del worktree; `linea` entero positivo; `texto` con tope) y emitir un evento `audit-findings` con `{task_id, estado: "ok" | "invalido", observaciones}`. El texto crudo nunca va al front ni a logs.
 - Tests: JSON válido, inválido, vacío, sin bloque, varios bloques (gana el último), severidad desconocida, ruta absoluta o con `..`, campos de más, topes; JSON exacto del evento.
-- Estado: pendiente
+- Estado: hecha (pendiente de auditoría). Validación de `archivo` solo sintáctica (el auditor puede comentar archivos borrados por la tarea); T5.2b debe canonicalizar dentro del worktree al abrir el diff. Más de 200 observaciones = inválido; `linea` null o ausente = sin línea.
 
 ### T5.2b Botón Auditar, terminal y panel de observaciones (pantalla)
 - Archivos: `src/features/audit/auditApi.ts`, `src/features/audit/FindingsPanel.tsx`, `DecisionBar.tsx`/`App.tsx` (botón y segunda terminal). Si no entra, se parte en b1/b2.

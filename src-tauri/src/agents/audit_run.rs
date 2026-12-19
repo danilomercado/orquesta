@@ -218,7 +218,7 @@ where
         first
     };
     // Desde acá todo lo deshace `AuditCleanup` (o `release_task` si falla el token).
-    let token = hooks.begin_task(&task_id).map_err(|_| {
+    let token = hooks.begin_audit(&task_id).map_err(|_| {
         hooks.release_task(&task_id);
         AuditStartError::Hooks
     })?;

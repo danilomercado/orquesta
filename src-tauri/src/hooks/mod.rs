@@ -4,6 +4,7 @@
 pub mod server;
 pub mod settings;
 
+use crate::agents::findings::{AuditFindingsEvent, parse_findings};
 use crate::projects::team::is_invisible;
 use serde::Serialize;
 use server::{HookEvent, HookKind, HookServer, Token};
@@ -76,15 +77,31 @@ pub struct Hooks {
 
 impl Hooks {
     /// `emit` recibe el evento ya saneado (en producción: `app.emit`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start(emit: impl Fn(HookPayload) + Send + Sync + 'static) -> std::io::Result<Self> {
+        Self::start_with_findings(emit, |_| {})
+    }
+
+    /// Como `start`, y ademas `emit_findings` recibe las observaciones de cada `Stop`
+    /// de una auditoria (en produccion: evento `audit-findings`).
+    pub fn start_with_findings(
+        emit: impl Fn(HookPayload) + Send + Sync + 'static,
+        emit_findings: impl Fn(AuditFindingsEvent) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let live = Live::default();
         let wt = live.clone();
-        let server = HookServer::start(move |ev| {
-            let dir = wt
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&ev.task)
-                .and_then(|t| t.worktree.clone());
+        let server = HookServer::start(move |mut ev| {
+            // Sin locks tomados al emitir; el texto crudo se consume aca y no sale.
+            let (dir, role) = {
+                let map = wt.lock().unwrap_or_else(|e| e.into_inner());
+                let t = map.get(&ev.task);
+                (t.and_then(|t| t.worktree.clone()), t.map(|t| t.role))
+            };
+            let text = ev.message.take();
+            if ev.kind == HookKind::Stop && role == Some(Role::Audit) {
+                let f = parse_findings(text.as_deref().unwrap_or(""));
+                emit_findings(AuditFindingsEvent::new(ev.task.clone(), f));
+            }
             emit(sanitize(ev, dir.as_deref()));
         })?;
         let mut raw = [0u8; 8];
@@ -107,6 +124,11 @@ impl Hooks {
 
     pub fn begin_task(&self, task_id: &str) -> std::io::Result<Token> {
         self.server.register(task_id.to_string())
+    }
+
+    /// Token de una auditoria: su `Stop` trae el texto final para sacar las observaciones.
+    pub fn begin_audit(&self, task_id: &str) -> std::io::Result<Token> {
+        self.server.register_audit(task_id.to_string())
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, LiveTask>> {
@@ -302,6 +324,7 @@ fn relative_in(worktree: &Path, file: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::findings::State;
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::mpsc::channel;
@@ -316,6 +339,7 @@ mod tests {
             tool: tool.map(Into::into),
             file: file.map(Into::into),
             session_id: Some("s".into()),
+            message: None,
         }
     }
 
@@ -508,6 +532,58 @@ mod tests {
             MAX_LIVE_TASKS
         );
         assert_eq!(h.live_count(), MAX_LIVE_TASKS);
+        h.shutdown();
+    }
+
+    fn stop_body(msg: &str) -> String {
+        serde_json::json!({"hook_event_name":"Stop","last_assistant_message":msg}).to_string()
+    }
+
+    #[test]
+    fn el_stop_de_una_auditoria_emite_observaciones_y_el_de_desarrollo_no() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let (ptx, prx) = channel();
+        let ptx = Mutex::new(ptx);
+        let h = Hooks::start_with_findings(
+            move |p| {
+                let _ = ptx.lock().unwrap().send(p);
+            },
+            move |f| {
+                let _ = tx.lock().unwrap().send(f);
+            },
+        )
+        .unwrap();
+        let dev = h.begin_task("t-1").unwrap();
+        h.reserve_task("t-1", Path::new(ROOT), "a1").unwrap();
+        let aud = h.begin_audit("a-1").unwrap();
+        h.reserve_audit("a-1", Path::new(ROOT), Path::new(WT), "a2")
+            .unwrap();
+        let bueno = "```json\n{\"observaciones\":[{\"archivo\":\"a.rs\",\"linea\":2,\"severidad\":\"alta\",\"texto\":\"x\"}]}\n```";
+        // Desarrollo: ni evento de observaciones ni texto.
+        assert_eq!(post(h.port(), &dev, &stop_body(bueno)), 200);
+        assert_eq!(
+            prx.recv_timeout(Duration::from_secs(5)).unwrap().task_id,
+            "t-1"
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        // Auditoria: cada Stop emite el suyo; el segundo reemplaza al primero.
+        assert_eq!(post(h.port(), &aud, &stop_body(bueno)), 200);
+        let f = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((f.task_id.as_str(), f.estado), ("a-1", State::Ok));
+        assert_eq!(f.observaciones.len(), 1);
+        assert_eq!(post(h.port(), &aud, &stop_body("sin bloque")), 200);
+        let f = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(f.estado, State::Invalido);
+        assert!(f.observaciones.is_empty());
+        // Sin texto: invalido. El payload de `hook-event` sigue siendo el de siempre.
+        assert_eq!(post(h.port(), &aud, r#"{"hook_event_name":"Stop"}"#), 200);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().estado,
+            State::Invalido
+        );
+        let p = prx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((p.task_id.as_str(), p.kind), ("a-1", HookKind::Stop));
         h.shutdown();
     }
 

@@ -5,6 +5,7 @@ pub(crate) mod audit;
 pub mod audit_run;
 pub mod command;
 mod exclude;
+pub mod findings;
 
 use crate::hooks::{Hooks, HooksState, ReserveError, server::Token, settings};
 use crate::projects::{self, ProjectError, team};
