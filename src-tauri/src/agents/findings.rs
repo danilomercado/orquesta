@@ -2,18 +2,23 @@
 //!
 //! Función pura: el texto entra, sale una lista validada o `invalido`. El texto
 //! crudo nunca se guarda, se loguea ni sale de acá; solo salen campos ya validados.
+//!
+//! Lector tolerante: cada observación se valida por separado. Las buenas salen, las
+//! malas se descartan y se cuentan en `descartadas` (el panel avisa "ver en la
+//! terminal"); así una observación mal escrita no tira el informe entero.
 
+use crate::agents::command::is_reserved;
 use crate::projects::team::is_invisible;
 use serde::{Deserialize, Serialize};
 
-/// Más observaciones que esto = respuesta inválida (no se recorta en silencio: un
-/// recorte esconde hallazgos sin que nadie se entere).
+/// Se leen como mucho estas observaciones; las que sobran se suman a `descartadas`
+/// (un solo contador: para el panel "no se muestra" es lo mismo que "inválida").
 pub const MAX_FINDINGS: usize = 200;
 const MAX_PATH: usize = 512;
 const MAX_TEXT: usize = 2000;
 const MAX_LINE: u64 = 10_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Alta,
@@ -43,6 +48,8 @@ pub struct Finding {
 pub struct Findings {
     pub estado: State,
     pub observaciones: Vec<Finding>,
+    /// Observaciones que no se pudieron mostrar (mal formadas o pasadas del tope).
+    pub descartadas: u32,
 }
 
 impl Findings {
@@ -50,6 +57,7 @@ impl Findings {
         Self {
             estado: State::Invalido,
             observaciones: Vec::new(),
+            descartadas: 0,
         }
     }
 }
@@ -60,6 +68,7 @@ pub struct AuditFindingsEvent {
     pub task_id: String,
     pub estado: State,
     pub observaciones: Vec<Finding>,
+    pub descartadas: u32,
 }
 
 impl AuditFindingsEvent {
@@ -68,30 +77,30 @@ impl AuditFindingsEvent {
             task_id,
             estado: f.estado,
             observaciones: f.observaciones,
+            descartadas: f.descartadas,
         }
     }
 }
 
-// `deny_unknown_fields`: el prompt fija la forma exacta; un campo de más es una
-// respuesta que no seguimos entendiendo, mejor "ver en la terminal" que adivinar.
+// Sin `deny_unknown_fields`: un campo de más se ignora y no se copia al resultado.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawReport {
-    observaciones: Vec<RawFinding>,
+    // Cada elemento se valida aparte (`Value`): uno malo no tira a los demás.
+    observaciones: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawFinding {
     archivo: String,
     // Ausente o null = "no sé la línea".
     #[serde(default)]
     linea: Option<u64>,
-    severidad: Severity,
+    severidad: String,
     texto: String,
 }
 
-/// El contenido del ÚLTIMO bloque ```json completo (cerco de línea propia).
+/// El contenido del ÚLTIMO bloque ```json (cerco de línea propia). Si después del
+/// último cerrado se abrió otro sin cerrar, no hay informe confiable: `None`.
 fn last_json_block(text: &str) -> Option<String> {
     let text = text.replace("\r\n", "\n");
     let mut last = None;
@@ -107,6 +116,9 @@ fn last_json_block(text: &str) -> Option<String> {
             (Some(buf), _) => buf.push(line),
             _ => {}
         }
+    }
+    if cur.is_some() {
+        return None;
     }
     last
 }
@@ -127,11 +139,12 @@ fn clean_path(p: &str) -> Option<String> {
         return None;
     }
     let parts: Vec<&str> = p.split(['/', '\\']).collect();
-    // Vacío (`a//b`), `.`, `..` y partes de solo puntos o espacios (Windows las recorta).
-    if parts
-        .iter()
-        .any(|s| s.trim_end_matches(['.', ' ']).is_empty())
-    {
+    // Vacío (`a//b`), `.`, `..`, y partes que terminan en punto o espacio (Windows
+    // las recorta: `a.` abre `a`) o son dispositivos (`con`, `nul.txt`, `com1`).
+    if parts.iter().any(|s| {
+        let stem = s.split('.').next().unwrap_or("").to_ascii_lowercase();
+        s.is_empty() || s.ends_with(['.', ' ']) || is_reserved(stem.trim_end_matches(' '))
+    }) {
         return None;
     }
     Some(parts.join("/"))
@@ -140,32 +153,34 @@ fn clean_path(p: &str) -> Option<String> {
 fn clean_text(t: &str) -> bool {
     !t.trim().is_empty()
         && t.chars().count() <= MAX_TEXT
-        && !t.chars().any(|c| c != '\n' && bad_char(c))
+        && !t.chars().any(|c| c != '\n' && c != '\t' && bad_char(c))
 }
 
-fn validate(raw: RawReport) -> Option<Vec<Finding>> {
-    if raw.observaciones.len() > MAX_FINDINGS {
+fn severity(s: &str) -> Option<Severity> {
+    match s.to_lowercase().as_str() {
+        "alta" => Some(Severity::Alta),
+        "media" => Some(Severity::Media),
+        "baja" => Some(Severity::Baja),
+        _ => None,
+    }
+}
+
+fn validate_one(v: serde_json::Value) -> Option<Finding> {
+    let o: RawFinding = serde_json::from_value(v).ok()?;
+    let linea = match o.linea {
+        None => None,
+        Some(n) if (1..=MAX_LINE).contains(&n) => Some(n as u32),
+        Some(_) => return None,
+    };
+    if !clean_text(&o.texto) {
         return None;
     }
-    raw.observaciones
-        .into_iter()
-        .map(|o| {
-            let linea = match o.linea {
-                None => None,
-                Some(n) if (1..=MAX_LINE).contains(&n) => Some(n as u32),
-                Some(_) => return None,
-            };
-            if !clean_text(&o.texto) {
-                return None;
-            }
-            Some(Finding {
-                archivo: clean_path(&o.archivo)?,
-                linea,
-                severidad: o.severidad,
-                texto: o.texto,
-            })
-        })
-        .collect()
+    Some(Finding {
+        archivo: clean_path(&o.archivo)?,
+        linea,
+        severidad: severity(&o.severidad)?,
+        texto: o.texto,
+    })
 }
 
 pub fn parse_findings(text: &str) -> Findings {
@@ -175,12 +190,18 @@ pub fn parse_findings(text: &str) -> Findings {
     let Ok(raw) = serde_json::from_str::<RawReport>(&block) else {
         return Findings::invalid();
     };
-    match validate(raw) {
-        Some(observaciones) => Findings {
-            estado: State::Ok,
-            observaciones,
-        },
-        None => Findings::invalid(),
+    let total = raw.observaciones.len();
+    let observaciones: Vec<Finding> = raw
+        .observaciones
+        .into_iter()
+        .take(MAX_FINDINGS)
+        .filter_map(validate_one)
+        .collect();
+    Findings {
+        estado: State::Ok,
+        // El bloque entra en MAX_MESSAGE bytes: `total` cabe de sobra en u32.
+        descartadas: (total - observaciones.len()) as u32,
+        observaciones,
     }
 }
 
@@ -205,8 +226,9 @@ mod tests {
             "alta",
             "\"t\"",
         ))
-        .estado
-            == State::Ok
+        .observaciones
+        .len()
+            == 1
     }
 
     #[test]
@@ -252,6 +274,11 @@ mod tests {
             "sin bloque",
             "```\n{\"observaciones\":[]}\n```",
             "```json\n{\"observaciones\":[]}",
+            // Uno cerrado y después otro abierto sin cerrar: no hay informe confiable.
+            &format!(
+                "{}\n```json\n{{\"observaciones\":[]",
+                wrap(r#"{"observaciones":[]}"#)
+            ),
             &wrap("{no es json"),
             &wrap("[]"),
             &wrap(r#"{"otra":[]}"#),
@@ -276,18 +303,66 @@ mod tests {
     }
 
     #[test]
-    fn severidad_desconocida_o_en_mayusculas() {
-        for s in ["critica", "Alta", ""] {
+    fn severidad_en_mayusculas_ok_y_desconocida_descartada() {
+        for (s, esperada) in [
+            ("Alta", Severity::Alta),
+            ("MEDIA", Severity::Media),
+            ("baja", Severity::Baja),
+        ] {
+            let f = parse_findings(&one("\"a.rs\"", "1", s, "\"x\""));
+            assert_eq!(f.estado, State::Ok);
+            assert_eq!(f.observaciones[0].severidad, esperada);
+        }
+        for s in ["critica", "", "alta "] {
+            let f = parse_findings(&one("\"a.rs\"", "1", s, "\"x\""));
             assert_eq!(
-                parse_findings(&one("\"a.rs\"", "1", s, "\"x\"")),
-                Findings::invalid()
+                (f.estado, f.observaciones.len(), f.descartadas),
+                (State::Ok, 0, 1)
             );
         }
     }
 
     #[test]
+    fn una_mala_entre_buenas_se_descarta_y_se_cuenta() {
+        let j = r#"{"observaciones":[
+            {"archivo":"a.rs","linea":1,"severidad":"alta","texto":"uno"},
+            {"archivo":"../b.rs","linea":1,"severidad":"alta","texto":"mala"},
+            {"archivo":"c.rs","linea":2,"severidad":"baja","texto":"tres"},
+            "no es un objeto",
+            {"archivo":"d.rs","linea":"3","severidad":"baja","texto":"linea de tipo malo"}
+        ]}"#;
+        let f = parse_findings(&wrap(j));
+        assert_eq!(f.estado, State::Ok);
+        assert_eq!(f.descartadas, 3);
+        let textos: Vec<_> = f.observaciones.iter().map(|o| o.texto.as_str()).collect();
+        assert_eq!(textos, ["uno", "tres"]);
+    }
+
+    #[test]
+    fn campo_extra_se_ignora_y_no_se_copia() {
+        for j in [
+            r#"{"observaciones":[],"extra":1}"#,
+            r#"{"observaciones":[{"archivo":"a","linea":1,"severidad":"alta","texto":"x","mas":1}]}"#,
+        ] {
+            let f = parse_findings(&wrap(j));
+            assert_eq!((f.estado, f.descartadas), (State::Ok, 0), "{j}");
+            let v = serde_json::to_value(&f.observaciones).unwrap();
+            assert!(!v.to_string().contains("mas"));
+        }
+    }
+
+    #[test]
     fn rutas() {
-        for bien in ["a.rs", "src/a.rs", "src\\a.rs", ".claude/x.md", "a b/c.rs"] {
+        for bien in [
+            "a.rs",
+            "src/a.rs",
+            "src\\a.rs",
+            ".claude/x.md",
+            "a b/c.rs",
+            "console.rs",
+            "src/comx/a.rs",
+            "com10.rs",
+        ] {
             assert!(ok_path(bien), "{bien}");
         }
         for mal in [
@@ -305,6 +380,20 @@ mod tests {
             "./a.rs",
             "a//b.rs",
             "a/...  /b.rs",
+            "con",
+            "CON.txt",
+            "src/nul.txt",
+            "a/AUX/b.rs",
+            "PRN.tar.gz",
+            "com1",
+            "x/LPT9.log",
+            "con .txt",
+            "a.",
+            "a ",
+            "src/a./b.rs",
+            "src/dir /b.rs",
+            "a.rs.",
+            "a.rs ",
             "a.rs:flujo",
             "a\u{0}.rs",
             "a\n.rs",
@@ -317,14 +406,18 @@ mod tests {
     }
 
     #[test]
-    fn campos_de_mas_o_faltantes() {
+    fn campos_faltantes_descartan_la_observacion() {
         for j in [
-            r#"{"observaciones":[],"extra":1}"#,
-            r#"{"observaciones":[{"archivo":"a","linea":1,"severidad":"alta","texto":"x","mas":1}]}"#,
             r#"{"observaciones":[{"linea":1,"severidad":"alta","texto":"x"}]}"#,
             r#"{"observaciones":[{"archivo":"a","linea":1,"severidad":"alta"}]}"#,
+            r#"{"observaciones":[{"archivo":"a","linea":1,"texto":"x"}]}"#,
         ] {
-            assert_eq!(parse_findings(&wrap(j)), Findings::invalid(), "{j}");
+            let f = parse_findings(&wrap(j));
+            assert_eq!(
+                (f.estado, f.observaciones.len(), f.descartadas),
+                (State::Ok, 0, 1),
+                "{j}"
+            );
         }
     }
 
@@ -339,9 +432,10 @@ mod tests {
             "99999999999999999999",
             "true",
         ] {
+            let f = parse_findings(&one("\"a\"", l, "alta", "\"x\""));
             assert_eq!(
-                parse_findings(&one("\"a\"", l, "alta", "\"x\"")),
-                Findings::invalid(),
+                (f.estado, f.observaciones.len(), f.descartadas),
+                (State::Ok, 0, 1),
                 "{l}"
             );
         }
@@ -359,13 +453,14 @@ mod tests {
             "\"\"",
             "\"  \\n \"",
             "\"a\\u0000b\"",
-            "\"a\\tb\"",
             "\"a\\rb\"",
+            "\"a\\u202eb\"",
             &largo,
         ] {
+            let f = parse_findings(&one("\"a\"", "1", "alta", t));
             assert_eq!(
-                parse_findings(&one("\"a\"", "1", "alta", t)),
-                Findings::invalid(),
+                (f.estado, f.observaciones.len(), f.descartadas),
+                (State::Ok, 0, 1),
                 "{t}"
             );
         }
@@ -373,6 +468,9 @@ mod tests {
             parse_findings(&one("\"a\"", "1", "alta", &justo)).estado,
             State::Ok
         );
+        // El tab sirve para citar código.
+        let f = parse_findings(&one("\"a\"", "1", "alta", "\"\\tfn x() {}\\n\\t}\""));
+        assert_eq!(f.observaciones[0].texto, "\tfn x() {}\n\t}");
     }
 
     #[test]
@@ -385,8 +483,16 @@ mod tests {
             ))
         };
         let f = parse_findings(&con(MAX_FINDINGS));
-        assert_eq!((f.estado, f.observaciones.len()), (State::Ok, MAX_FINDINGS));
-        assert_eq!(parse_findings(&con(MAX_FINDINGS + 1)), Findings::invalid());
+        assert_eq!(
+            (f.estado, f.observaciones.len(), f.descartadas),
+            (State::Ok, MAX_FINDINGS, 0)
+        );
+        // Pasado el tope: las primeras 200 y el resto contado.
+        let f = parse_findings(&con(250));
+        assert_eq!(
+            (f.estado, f.observaciones.len(), f.descartadas),
+            (State::Ok, MAX_FINDINGS, 50)
+        );
     }
 
     #[test]
@@ -400,14 +506,28 @@ mod tests {
                 "estado": "ok",
                 "observaciones": [
                     {"archivo": "a.rs", "linea": 3, "severidad": "alta", "texto": "x"}
-                ]
+                ],
+                "descartadas": 0
             })
         );
         let inv = serde_json::to_value(AuditFindingsEvent::new("a-2".into(), Findings::invalid()))
             .unwrap();
         assert_eq!(
             inv,
-            serde_json::json!({"task_id": "a-2", "estado": "invalido", "observaciones": []})
+            serde_json::json!({"task_id": "a-2", "estado": "invalido", "observaciones": [], "descartadas": 0})
         );
+        // Con descartadas: lista exacta de campos del evento.
+        let f = parse_findings(&wrap(
+            r#"{"observaciones":[{"archivo":"a.rs","severidad":"baja","texto":"x"},{"archivo":"/x","severidad":"baja","texto":"y"}]}"#,
+        ));
+        let v = serde_json::to_value(AuditFindingsEvent::new("a-3".into(), f)).unwrap();
+        let mut campos: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        campos.sort();
+        assert_eq!(
+            campos,
+            ["descartadas", "estado", "observaciones", "task_id"]
+        );
+        assert_eq!(v["descartadas"], 1);
+        assert_eq!(v["observaciones"][0]["linea"], serde_json::Value::Null);
     }
 }

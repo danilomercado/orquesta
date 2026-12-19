@@ -588,6 +588,32 @@ mod tests {
     }
 
     #[test]
+    fn token_de_auditoria_sin_registro_no_emite_observaciones() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let (ptx, prx) = channel();
+        let ptx = Mutex::new(ptx);
+        let h = Hooks::start_with_findings(
+            move |p| {
+                let _ = ptx.lock().unwrap().send(p);
+            },
+            move |f| {
+                let _ = tx.lock().unwrap().send(f);
+            },
+        )
+        .unwrap();
+        // Token de auditoría sin `reserve_audit`: el registro no tiene la entrada.
+        let aud = h.begin_audit("a-9").unwrap();
+        let bueno = "```json\n{\"observaciones\":[]}\n```";
+        assert_eq!(post(h.port(), &aud, &stop_body(bueno)), 200);
+        let p = prx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((p.task_id.as_str(), p.kind), ("a-9", HookKind::Stop));
+        // Nada de observaciones, y el texto se descartó (el payload no lo trae).
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        h.shutdown();
+    }
+
+    #[test]
     fn un_post_real_llega_al_emisor_con_el_task_id_y_la_ruta_saneada() {
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
