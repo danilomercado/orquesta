@@ -314,6 +314,8 @@ pub fn build_audit_args(
         "--setting-sources".into(),
         "user".into(),
         "--strict-mcp-config".into(),
+        // Modo restringido: el auditor no lee fuera del worktree y de la carpeta del diff.
+        "--restricted".into(),
     ];
     if !member.role.is_empty() {
         a.extend([
@@ -388,8 +390,13 @@ mod tests {
                 assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
                 // La configuración del worktree y los MCP son del auditor, no de quien desarrolla.
                 assert!(!a[..sep].iter().any(|x| {
-                    ["--setting-sources", "--strict-mcp-config", "--mcp-config"]
-                        .contains(&x.as_str())
+                    [
+                        "--setting-sources",
+                        "--strict-mcp-config",
+                        "--mcp-config",
+                        "--restricted",
+                    ]
+                    .contains(&x.as_str())
                 }));
                 assert_eq!(a.len() - sep, 2);
                 assert_eq!(a[sep + 1], "hola");
@@ -461,6 +468,7 @@ mod tests {
                 assert_eq!(a[fuentes[0] + 1], "user");
                 assert_eq!(pos(previos, "--strict-mcp-config").len(), 1);
                 assert!(pos(previos, "--mcp-config").is_empty());
+                assert_eq!(pos(previos, "--restricted").len(), 1);
                 let mods = pos(previos, "--model");
                 assert_eq!(mods.len(), 1);
                 assert_eq!(a[mods[0] + 1], model_arg(model));
@@ -492,6 +500,7 @@ mod tests {
                 "--setting-sources",
                 "user",
                 "--strict-mcp-config",
+                "--restricted",
                 "--append-system-prompt",
                 "Tu rol en este equipo: seguridad",
                 "--"
