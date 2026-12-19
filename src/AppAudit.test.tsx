@@ -76,7 +76,11 @@ vi.mock("./features/changes/changesApi", async (orig) => ({
   changesList: cambios.list,
   changesFile: cambios.file,
 }));
-vi.mock("./features/diff/DiffView", () => ({ DiffView: () => <div data-testid="diff" /> }));
+vi.mock("./features/diff/DiffView", () => ({
+  DiffView: (p: { path: string; irA?: { linea: number } }) => (
+    <div data-testid="diff" data-path={p.path} data-linea={p.irA?.linea ?? ""} />
+  ),
+}));
 
 const P = { path: String.raw`C:\proy\demo`, name: "demo" };
 const B = { path: String.raw`C:\proy\otro`, name: "otro" };
@@ -94,7 +98,10 @@ const LISTA = {
   base: "b",
   truncated: false,
   root_branch: "main",
-  files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+  files: [
+    { path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false },
+    { path: "b.ts", status: "modified", additions: 1, deletions: 0, binary: false },
+  ],
 };
 
 async function montar(equipo: unknown[] = [DEV, AUD1]) {
@@ -244,5 +251,114 @@ describe("Auditar en la app", () => {
     });
     await waitFor(() => expect(screen.getByText("Read · a.ts")).toBeTruthy());
     expect(screen.queryByText("Pide permiso en la terminal")).toBeNull();
+  });
+});
+
+const informe = (task_id: string, extra: object = {}) => ({
+  task_id,
+  estado: "ok",
+  observaciones: [
+    { archivo: "b.ts", linea: 7, severidad: "alta", texto: "Falta validar la entrada" },
+    { archivo: "borrado.ts", linea: 2, severidad: "baja", texto: "Archivo fuera de la lista" },
+  ],
+  descartadas: 0,
+  ...extra,
+});
+const recibir = (p: unknown) =>
+  act(async () => {
+    ev.emitir(p);
+  });
+
+describe("observaciones en la app", () => {
+  it("sin informe: Auditando… y al terminar el proceso, Ver en la terminal", async () => {
+    await terminada();
+    await auditar();
+    expect(screen.getByText("Auditando…")).toBeTruthy();
+    act(() => term.insts[1].onExit?.(0));
+    expect(screen.getByText("Ver en la terminal.")).toBeTruthy();
+  });
+
+  it("el informe llega por audit-findings y se muestra por severidad", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1"));
+    expect(screen.getByText("Falta validar la entrada")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Severidad Alta" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Severidad Baja" })).toBeTruthy();
+  });
+
+  it("estado inválido y descartadas se explican", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1", { estado: "invalido", observaciones: [] }));
+    expect(screen.getByText("Ver en la terminal.")).toBeTruthy();
+    await recibir(informe("a-1", { descartadas: 2 }));
+    expect(screen.getByText("2 observaciones descartadas, ver en la terminal.")).toBeTruthy();
+  });
+
+  it("un evento de un a-N desconocido, de una tarea (t1) o mal formado se ignora", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-9"));
+    await recibir(informe("t1"));
+    await recibir({
+      task_id: "a-1",
+      estado: "ok",
+      observaciones: [{ archivo: 3 }],
+      descartadas: 0,
+    });
+    await recibir(null);
+    expect(screen.getByText("Auditando…")).toBeTruthy();
+    expect(screen.queryByText("Falta validar la entrada")).toBeNull();
+  });
+
+  it("el informe es de SU tarea: la otra pestaña no lo muestra", async () => {
+    await terminada();
+    await auditar();
+    fx.taskStart.mockResolvedValue({ pty_id: "p2", slug: "dos", task_id: "t2" });
+    await arrancar("dos");
+    await recibir(informe("a-1"));
+    expect(screen.queryByText("Falta validar la entrada")).toBeNull();
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(screen.getByText("Falta validar la entrada")).toBeTruthy();
+  });
+
+  it("clic en una observación elige el archivo y lleva el diff a la línea", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1"));
+    expect(screen.getByTestId("diff").getAttribute("data-path")).toBe("a.ts");
+    fireEvent.click(screen.getByRole("button", { name: /b\.ts:7/ }));
+    await waitFor(() => expect(screen.getByTestId("diff").getAttribute("data-path")).toBe("b.ts"));
+    expect(screen.getByTestId("diff").getAttribute("data-linea")).toBe("7");
+    // El archivo que no está en la lista de cambios no tiene enlace.
+    expect(screen.queryByRole("button", { name: /borrado\.ts/ })).toBeNull();
+    expect(screen.getByText("borrado.ts:2")).toBeTruthy();
+  });
+
+  it("re-auditar reemplaza las observaciones", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1"));
+    act(() => term.insts[1].onExit?.(0));
+    fx.auditStart.mockResolvedValue({ pty_id: "p10", task_id: "a-2" });
+    fireEvent.click(boton("Auditar de nuevo"));
+    await act(async () => {
+      await Promise.all(term.launches);
+    });
+    expect(screen.queryByText("Falta validar la entrada")).toBeNull();
+    expect(screen.getByText("Auditando…")).toBeTruthy();
+    await recibir(informe("a-1")); // el id viejo ya no es de nadie
+    expect(screen.queryByText("Falta validar la entrada")).toBeNull();
+    await recibir(informe("a-2", { observaciones: [], descartadas: 0 }));
+    expect(screen.getByText("Quien audita no encontró nada para marcar.")).toBeTruthy();
+  });
+
+  it("si Rust rechaza la auditoría, el panel muestra el mensaje fijo", async () => {
+    await terminada();
+    fx.auditStart.mockRejectedValueOnce({ kind: "member_busy", message: "C:/secreto" });
+    await auditar();
+    expect(screen.getByRole("alert").textContent).toContain("ya está auditando otra tarea");
+    expect(document.body.textContent).not.toContain("secreto");
   });
 });

@@ -7,7 +7,10 @@ import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
 import type { TeamMember } from "./features/team/teamApi";
-import { auditErrorMessage, auditStart } from "./features/audit/auditApi";
+import { auditErrorMessage, auditStart, type Observacion } from "./features/audit/auditApi";
+import { FindingsPanel } from "./features/audit/FindingsPanel";
+import { useAuditFindings } from "./features/audit/useAuditFindings";
+import type { IrA } from "./features/diff/DiffView";
 import { Terminal } from "./features/terminal/Terminal";
 import { LaunchError, type Launch } from "./features/terminal/launch";
 import { ConfirmSwitchDialog } from "./features/tasks/NewTaskDialog";
@@ -78,6 +81,7 @@ function App() {
     cambiar,
     auditar,
     cambiarAuditoria,
+    recibirHallazgos,
     cerrar,
     cerrarTodas,
     algunaViva,
@@ -218,6 +222,9 @@ function App() {
     };
   };
 
+  // Salto del diff a la línea de una observación: va con la tarea y el archivo para valer solo ahí.
+  const [salto, setSalto] = useState<{ key: number; archivo: string; irA: IrA } | null>(null);
+
   // Con una acción en curso no se cambia de pestaña: la barra y su resultado son de esa tarea.
   const elegirPestana = (key: number) => {
     if (!accionRef.current) seleccionar(key);
@@ -231,6 +238,11 @@ function App() {
   };
 
   const viva = task?.estado === "corriendo";
+  // Informes de auditoría: solo de los `a-N` que alguna tarea abierta tiene.
+  useAuditFindings(
+    tasks.flatMap((t) => (t.auditoria?.taskId ? [t.auditoria.taskId] : [])),
+    recibirHallazgos,
+  );
   // Los `hook-event` del auditor (`a-N`) se escuchan como los de la tarea; los de un id que
   // ninguna tarea abierta tiene se ignoran solos (el hook solo atiende a los ids que recibe).
   const { estadoDe, alEscribir } = useAgentEvents(
@@ -260,6 +272,15 @@ function App() {
     task?.taskId ?? null,
     task?.estado === "terminada",
   );
+  // Clic en una observación: `archivo` ya se comprobó contra la lista de cambios (el panel solo
+  // enlaza los que están); se elige ese archivo y, si hay línea, el diff va a ella.
+  const irAObservacion = (o: Observacion) => {
+    if (task === null) return;
+    cambios.elegir(o.archivo);
+    setSalto(
+      o.linea === null ? null : { key: task.key, archivo: o.archivo, irA: { linea: o.linea } },
+    );
+  };
   // Si la tarea no pudo arrancar, "Nueva tarea" se reabre con lo que se había escrito.
   const borrador =
     task?.estado === "error" ? { prompt: task.prompt, devId: task.devId } : undefined;
@@ -407,6 +428,11 @@ function App() {
                           path={cambios.seleccionado}
                           base={cambios.versiones.base}
                           current={cambios.versiones.current}
+                          irA={
+                            salto?.key === task?.key && salto?.archivo === cambios.seleccionado
+                              ? salto?.irA
+                              : undefined
+                          }
                         />
                       </Suspense>
                     </DiffBoundary>
@@ -458,9 +484,11 @@ function App() {
         <aside className="audit" aria-label="Auditoría">
           <h2>Auditoría</h2>
           <div className="finds">
-            <div className="empty">
-              <b>Sin observaciones.</b>Lo que encuentre quien audita aparece acá.
-            </div>
+            <FindingsPanel
+              auditoria={task?.auditoria ?? null}
+              archivos={task?.decision == null ? (cambios.files?.map((f) => f.path) ?? null) : null}
+              onIr={irAObservacion}
+            />
           </div>
           <DecisionBar
             key={`${project?.path ?? ""}\n${task?.slug ?? ""}`}

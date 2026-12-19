@@ -35,8 +35,18 @@ const modelos = {
   original: { dispose: vi.fn(() => h.log.push("modelo original dispuesto")) },
   modified: { dispose: vi.fn(() => h.log.push("modelo modificado dispuesto")) },
 };
+const lado = {
+  texto: "uno\ndos\ntres",
+  getModel: () => ({
+    getValue: () => lado.texto,
+    getLineCount: () => lado.texto.split("\n").length,
+  }),
+  revealLineInCenter: vi.fn(),
+  setPosition: vi.fn(),
+};
 const fakeEditor = {
   current: modelos as typeof modelos | null,
+  getModifiedEditor: () => lado,
   getModel() {
     return this.current;
   },
@@ -54,6 +64,7 @@ afterEach(() => {
   vi.clearAllMocks();
   h.log.length = 0;
   fakeEditor.current = modelos;
+  lado.texto = "uno\ndos\ntres";
 });
 
 describe("DiffView", () => {
@@ -144,5 +155,49 @@ describe("DiffView", () => {
       throw new Error("editor disposed");
     });
     expect(() => unmount()).not.toThrow();
+  });
+
+  describe("irA", () => {
+    const base = { kind: "text", text: "" } as const;
+    const actual = { kind: "text", text: "uno\ndos\ntres" } as const;
+
+    it("centra el lado modificado en la línea pedida", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 2 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(2);
+      expect(lado.setPosition).toHaveBeenCalledWith({ lineNumber: 2, column: 1 });
+    });
+
+    it("sin irA no mueve nada", () => {
+      render(<DiffView path="a.ts" base={base} current={actual} />);
+      expect(lado.revealLineInCenter).not.toHaveBeenCalled();
+    });
+
+    it("una línea pasada del final se acota; 0 sube a 1", () => {
+      const r = render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 99 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenLastCalledWith(3);
+      r.rerender(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 0 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenLastCalledWith(1);
+    });
+
+    it("espera a que el modelo tenga el texto actual y recién ahí salta", () => {
+      lado.texto = "";
+      const ir = { linea: 3 };
+      const r = render(<DiffView path="a.ts" base={base} current={actual} irA={ir} />);
+      expect(lado.revealLineInCenter).not.toHaveBeenCalled();
+      // Llega el texto nuevo: el modelo se actualiza y el salto pendiente se cumple una vez.
+      const nuevo = { kind: "text", text: "uno\ndos\ntres\ncuatro" } as const;
+      lado.texto = nuevo.text;
+      r.rerender(<DiffView path="a.ts" base={base} current={nuevo} irA={ir} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+      expect(lado.revealLineInCenter).toHaveBeenCalledWith(3);
+      r.rerender(<DiffView path="a.ts" base={base} current={nuevo} irA={ir} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(1);
+    });
+
+    it("un clic nuevo (otro objeto irA) vuelve a saltar", () => {
+      const r = render(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 1 }} />);
+      r.rerender(<DiffView path="a.ts" base={base} current={actual} irA={{ linea: 1 }} />);
+      expect(lado.revealLineInCenter).toHaveBeenCalledTimes(2);
+    });
   });
 });
