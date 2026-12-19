@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { TeamMember } from "../team/teamApi";
+import { invoke } from "@tauri-apps/api/core";
 import { useFocoDevuelto, useModal } from "../../shared/useModal";
 import {
   changesApply,
@@ -131,6 +132,12 @@ interface Props {
   auditores?: readonly Pick<TeamMember, "id" | "name">[];
   /** Hay una auditoría corriendo en esta tarea: aplicar, descartar y rechazar esperan. */
   auditando?: boolean;
+  /** Id de la terminal del auditor (la que `audit_start` abrió); `null` si todavía no llegó. */
+  auditoriaPty?: string | null;
+  /** Ya llegó algún informe (`audit-findings`) de la auditoría en curso. */
+  conInforme?: boolean;
+  /** La auditoría se terminó desde el botón (la terminal ya se mandó a cerrar). */
+  onAuditoriaTerminada?: () => void;
   /** Ya hubo una auditoría de esta tarea (el botón dice "Auditar de nuevo"). */
   auditada?: boolean;
   /** Danilo pidió auditar con ese miembro (Rust valida todo y puede rechazarlo). */
@@ -165,6 +172,9 @@ export function DecisionBar({
   terminada = false,
   auditores = [],
   auditando = false,
+  auditoriaPty = null,
+  conInforme = false,
+  onAuditoriaTerminada,
   auditada = false,
   onAuditar,
   decision = null,
@@ -179,6 +189,8 @@ export function DecisionBar({
   const [fin, setFin] = useState<Fin>(inicial?.sinLimpiar ? "sin_limpiar" : null);
   const [aviso, setAviso] = useState<Aviso | null>(null);
   const [menu, setMenu] = useState(false);
+  // Guarda de QUÉ terminal se pregunta: si la auditoría termina sola o es otra, no se muestra.
+  const [confirmaTerminar, setConfirmaTerminar] = useState<string | null>(null);
   // Si la raíz quedó rara tras un error, Aplicar y Rechazar esperan a un "Actualizar" manual.
   const [raizEn, setRaizEn] = useState<number | null>(inicial?.raizEn ?? null);
   // `ocupado` (estado) se actualiza en el próximo render: dos clics seguidos podrían pasar
@@ -218,6 +230,14 @@ export function DecisionBar({
   const auditar = (id: string) => {
     setMenu(false);
     if (puedeAuditar) onAuditar?.(id);
+  };
+  // Terminar usa el `pty_close` de siempre: al salir el proceso, Rust libera al auditor solo.
+  const puedeTerminar = auditando && auditoriaPty !== null;
+  const terminar = () => {
+    setConfirmaTerminar(null);
+    if (!puedeTerminar) return;
+    invoke("pty_close", { id: auditoriaPty }).catch(() => {});
+    onAuditoriaTerminada?.();
   };
   const etiquetaAuditar = auditada ? "Auditar de nuevo" : "Auditar";
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
@@ -317,7 +337,7 @@ export function DecisionBar({
       {auditando && (
         <p className="note">
           Hay una auditoría en curso. Aplicar y descartar esperan a que termine. Para terminarla,
-          salí del auditor en su terminal (/exit).
+          usá "Terminar auditoría" o salí del auditor en su terminal (/exit).
         </p>
       )}
       {terminada && !cerrada && !tareaViva && auditores.length === 0 && (
@@ -367,6 +387,16 @@ export function DecisionBar({
           </div>
         )}
       </div>
+      {auditando && (
+        <button
+          type="button"
+          className="btn"
+          disabled={!puedeTerminar}
+          onClick={() => (conInforme ? terminar() : setConfirmaTerminar(auditoriaPty))}
+        >
+          Terminar auditoría
+        </button>
+      )}
       <button
         type="button"
         className="btn"
@@ -396,6 +426,16 @@ export function DecisionBar({
       <div className="hint">
         <kbd>J</kbd> <kbd>K</kbd> moverse entre archivos
       </div>
+      {confirmaTerminar !== null && confirmaTerminar === auditoriaPty && puedeTerminar && (
+        <Confirmacion
+          titulo="¿Terminar la auditoría?"
+          texto="La auditoría no entregó informe todavía. ¿Terminarla igual?"
+          etiqueta="Terminar"
+          peligro={false}
+          onCancelar={() => setConfirmaTerminar(null)}
+          onConfirmar={terminar}
+        />
+      )}
       {pedido !== null && (
         <Confirmacion
           {...textos(pedido)}

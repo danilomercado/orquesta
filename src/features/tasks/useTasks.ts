@@ -12,6 +12,8 @@ export interface Auditoria {
   auditId: string;
   /** Id en los eventos (`a-N`); llega cuando `audit_start` responde. */
   taskId: string | null;
+  /** Id de la terminal del auditor (`pty_close` la cierra); llega con `audit_start`. */
+  ptyId: string | null;
   /** `error`: Rust no la dejó arrancar (el mensaje fijo está en `error`). */
   estado: "corriendo" | "terminada" | "error";
   /** Observaciones del último `audit-findings`; `null` si no llegó ninguno. */
@@ -114,6 +116,7 @@ export function useTasks() {
                   n: (t.auditoria?.n ?? 0) + 1,
                   auditId,
                   taskId: null,
+                  ptyId: null,
                   estado: "corriendo",
                   hallazgos: null,
                   error: null,

@@ -212,7 +212,7 @@ function App() {
       try {
         if (slug === null) throw { kind: "slug" };
         const r = await auditStart(path, slug, a.auditId, rows, cols, canal);
-        cambiarAuditoria(key, a.n, { taskId: r.task_id });
+        cambiarAuditoria(key, a.n, { taskId: r.task_id, ptyId: r.pty_id });
         return r.pty_id;
       } catch (e) {
         const error = auditErrorMessage(e);
@@ -509,6 +509,13 @@ function App() {
             terminada={task?.estado === "terminada"}
             auditores={auditores}
             auditando={task?.auditoria?.estado === "corriendo"}
+            auditoriaPty={task?.auditoria?.ptyId ?? null}
+            conInforme={task?.auditoria?.hallazgos != null}
+            onAuditoriaTerminada={() => {
+              const a = task?.auditoria;
+              if (task !== null && a != null)
+                cambiarAuditoria(task.key, a.n, { estado: "terminada" });
+            }}
             auditada={task?.auditoria != null}
             onAuditar={(id) => task !== null && auditar(task.key, id)}
             refrescoManual={task?.manual ?? 0}

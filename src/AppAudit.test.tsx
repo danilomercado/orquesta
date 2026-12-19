@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
 
 const api = vi.hoisted(() => ({
@@ -67,6 +67,14 @@ vi.mock("./features/tasks/tasksApi", async (orig) => ({
 vi.mock("./features/audit/auditApi", async (orig) => ({
   ...(await orig<typeof import("./features/audit/auditApi")>()),
   auditStart: fx.auditStart,
+}));
+
+const core = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: core.invoke,
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
 }));
 
 const ev = vi.hoisted(() => ({
@@ -150,6 +158,7 @@ const TODOS = ["Rechazar archivo", "Descartar worktree", "Aplicar a la rama actu
 
 beforeEach(() => {
   vi.clearAllMocks();
+  core.invoke.mockResolvedValue(null);
   term.insts.length = 0;
   term.launches.length = 0;
   term.cierres.length = 0;
@@ -471,5 +480,32 @@ describe("el salto se consume una vez", () => {
     fireEvent.click(screen.getByRole("option", { name: /b.ts/ }));
     await waitFor(() => expect(screen.getByTestId("diff").getAttribute("data-path")).toBe("b.ts"));
     expect(screen.getByTestId("diff").getAttribute("data-linea")).toBe("");
+  });
+});
+
+describe("Terminar auditoría en la app", () => {
+  const cierres = () => core.invoke.mock.calls.filter((c) => c[0] === "pty_close");
+
+  it("cierra la PTY del auditor (no la de desarrollo) y habilita aplicar y descartar", async () => {
+    await terminada();
+    await auditar();
+    await recibir(informe("a-1"));
+    fireEvent.click(boton("Terminar auditoría"));
+    expect(cierres().map((c) => c[1])).toEqual([{ id: "p9" }]);
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    expect(apagado("Descartar worktree")).toBe(false);
+    expect(screen.getByText("Falta validar la entrada")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Terminar auditoría" })).toBeNull();
+  });
+
+  it("sin informe confirma antes y deja 'Ver en la terminal'", async () => {
+    await terminada();
+    await auditar();
+    fireEvent.click(boton("Terminar auditoría"));
+    expect(cierres()).toHaveLength(0);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Terminar" }));
+    expect(cierres().map((c) => c[1])).toEqual([{ id: "p9" }]);
+    await waitFor(() => expect(apagado("Aplicar a la rama actual")).toBe(false));
+    expect(screen.getByText("Ver en la terminal.")).toBeTruthy();
   });
 });

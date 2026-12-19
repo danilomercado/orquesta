@@ -220,7 +220,11 @@ function TeamRail({
                 {esDev && (
                   <span className={`live ${est?.tipo ?? ""}`}>
                     <span className="lv-estado" role="status">
-                      {est === null ? "" : TEXTO_ESTADO[est.tipo]}
+                      {est === null
+                        ? ""
+                        : m.kind === "audita" && est.tipo === "trabajando"
+                          ? "Auditando…"
+                          : TEXTO_ESTADO[est.tipo]}
                     </span>
                     {est?.accion != null && <span className="lv-accion">{est.accion}</span>}
                   </span>

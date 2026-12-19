@@ -214,6 +214,7 @@ describe("auditoría por tarea", () => {
       n: 2,
       auditId: "y",
       taskId: null,
+      ptyId: null,
       estado: "corriendo",
       hallazgos: null,
       error: null,

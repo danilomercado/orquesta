@@ -18,6 +18,7 @@ function montar(o: Partial<Props> = {}) {
     terminada: true,
     auditores: UNO,
     onAuditar: vi.fn(),
+    onAuditoriaTerminada: vi.fn(),
     onHecho: vi.fn(),
     onEnCurso: vi.fn(),
     onFin: vi.fn(),
@@ -127,5 +128,63 @@ describe("una acción en curso", () => {
     expect(apagado("Auditar")).toBe(true);
     ok(null);
     await vi.waitFor(() => expect(apagado("Auditar")).toBe(false));
+  });
+});
+
+describe("Terminar auditoría", () => {
+  const cerrados = async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return vi.mocked(invoke).mock.calls.filter((c) => c[0] === "pty_close");
+  };
+  const preparar = async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue(null);
+  };
+
+  it("no aparece sin auditoría corriendo", () => {
+    montar();
+    expect(screen.queryByRole("button", { name: "Terminar auditoría" })).toBeNull();
+  });
+
+  it("apagado hasta que se conoce la terminal del auditor", () => {
+    montar({ auditando: true, auditoriaPty: null });
+    expect(apagado("Terminar auditoría")).toBe(true);
+  });
+
+  it("sin informe pide confirmar; al confirmar cierra solo la PTY del auditor", async () => {
+    await preparar();
+    const { p } = montar({ auditando: true, auditoriaPty: "pty-aud" });
+    fireEvent.click(boton("Terminar auditoría"));
+    expect(
+      screen.getByText("La auditoría no entregó informe todavía. ¿Terminarla igual?"),
+    ).toBeTruthy();
+    expect(await cerrados()).toHaveLength(0);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Terminar" }));
+    expect(await cerrados()).toEqual([["pty_close", { id: "pty-aud" }]]);
+    expect(p.onAuditoriaTerminada).toHaveBeenCalledTimes(1);
+  });
+
+  it("sin informe, cancelar no cierra nada", async () => {
+    await preparar();
+    const { p } = montar({ auditando: true, auditoriaPty: "pty-aud" });
+    fireEvent.click(boton("Terminar auditoría"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancelar" }));
+    expect(await cerrados()).toHaveLength(0);
+    expect(p.onAuditoriaTerminada).not.toHaveBeenCalled();
+  });
+
+  it("con informe termina sin confirmación", async () => {
+    await preparar();
+    const { p } = montar({ auditando: true, auditoriaPty: "pty-aud", conInforme: true });
+    fireEvent.click(boton("Terminar auditoría"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await cerrados()).toEqual([["pty_close", { id: "pty-aud" }]]);
+    expect(p.onAuditoriaTerminada).toHaveBeenCalledTimes(1);
+  });
+
+  it("la nota de auditoría en curso menciona el botón", () => {
+    montar({ auditando: true, auditoriaPty: "x" });
+    expect(screen.getByText(/Terminar auditoría" o salí del auditor/)).toBeTruthy();
   });
 });

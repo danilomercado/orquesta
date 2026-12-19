@@ -16,6 +16,7 @@ const ob = (o: Partial<Observacion> = {}): Observacion => ({
 const aud = (p: Partial<Auditoria> = {}): Auditoria => ({
   n: 1,
   auditId: "u1",
+  ptyId: null,
   taskId: "a-1",
   estado: "terminada",
   hallazgos: null,
