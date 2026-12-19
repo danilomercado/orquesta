@@ -75,7 +75,7 @@ pub(crate) fn lock_project(
 }
 
 /// Corre `action` con el proyecto tomado (ver `lock_project`) hasta que `action` termina.
-fn with_project<T>(
+pub(super) fn with_project<T>(
     locks: &Arc<ProjectLocks>,
     path: &str,
     action: impl FnOnce() -> Result<T, ChangesError>,
@@ -107,7 +107,7 @@ fn write_git(wt: &Path, hooks: &Path, args: &[&str]) -> Result<(), ChangesError>
 }
 
 /// Como `write_git`, con `input` por stdin (lista de rutas para `--pathspec-from-file=-`).
-fn write_git_in(
+pub(super) fn write_git_in(
     wt: &Path,
     hooks: &Path,
     args: &[&str],
@@ -183,7 +183,7 @@ fn in_base(loc: &Located, file: &str) -> Result<bool, ChangesError> {
 /// canonicalizado, tiene que ser exactamente el que corresponde dentro del worktree
 /// (una junction intermedia lo llevaría afuera o a otra carpeta), y si el archivo
 /// existe tiene que ser un archivo común (ni enlace ni carpeta) con esa misma ruta.
-fn safe_path(worktree: &Path, file: &str) -> Result<PathBuf, ChangesError> {
+pub(super) fn safe_path(worktree: &Path, file: &str) -> Result<PathBuf, ChangesError> {
     let mut full = worktree.to_path_buf();
     full.extend(file.split('/'));
     let mut dir = full.parent().ok_or(ChangesError::File)?;

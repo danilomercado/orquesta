@@ -9,11 +9,19 @@
 //! Sin `,n` el conteo es 1. Siguen las líneas del bloque: ` ` contexto, `-` borrada,
 //! `+` agregada y `\` ("No newline at end of file").
 
-use super::changes::{ChangesError, Located, MAX_TEXT, Status, gather, git_out, locate};
+use super::actions::{ProjectLocks, check_empty_hooks, safe_path, with_project, write_git_in};
+use super::changes::{
+    ChangedFile, ChangesError, Located, MAX_TEXT, Status, gather, git_out, locate,
+};
 use super::versions::{Version, base_version, current_version, valid_rel};
+use crate::hooks::HooksState;
+use crate::projects::data_dir;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
 
 /// Tope de bloques por archivo.
 const MAX_HUNKS: usize = 500;
@@ -189,9 +197,31 @@ fn diff_of(loc: &Located, file: &str, max_bytes: u64) -> Result<Vec<u8>, Changes
     Ok(out)
 }
 
-/// Bloques de `file`, con el tope de bytes como parámetro para poder probarlo. `None` si
-/// el archivo es de un solo bloque: nuevo, sin seguimiento, borrado, binario o sin
-/// bloques de texto (solo cambió el modo). Mismo orden de chequeos que `file_versions`.
+/// Diff de un archivo ya ubicado y validado (`info` y `untracked` salen de `gather`).
+/// `None` si el archivo es de un solo bloque: nuevo, sin seguimiento, borrado, binario o
+/// sin bloques de texto (solo cambió el modo).
+fn diff_for(
+    loc: &Located,
+    file: &str,
+    info: &ChangedFile,
+    untracked: bool,
+    max_bytes: u64,
+) -> Result<Option<RawDiff>, ChangesError> {
+    if untracked || info.binary || info.status != Status::Modified {
+        return Ok(None);
+    }
+    // Antes de correr `git diff`: un lado de más de 1 MB no se carga en memoria.
+    for v in [base_version(loc, file)?, current_version(loc, file)?] {
+        if v == Version::TooLarge {
+            return Err(ChangesError::TooLarge);
+        }
+    }
+    let diff = parse_diff(file, &diff_of(loc, file, max_bytes)?)?;
+    Ok(diff.filter(|d| !d.hunks.is_empty()))
+}
+
+/// Bloques de `file`, con el tope de bytes como parámetro para poder probarlo. Mismo
+/// orden de chequeos que `file_versions`.
 pub(super) fn file_diff(
     path: &str,
     slug: &str,
@@ -206,17 +236,107 @@ pub(super) fn file_diff(
     let Some((info, untracked)) = all.get(file) else {
         return Err(ChangesError::File);
     };
-    if *untracked || info.binary || info.status != Status::Modified {
-        return Ok(None);
-    }
-    // Antes de correr `git diff`: un lado de más de 1 MB no se carga en memoria.
-    for v in [base_version(&loc, file)?, current_version(&loc, file)?] {
-        if v == Version::TooLarge {
-            return Err(ChangesError::TooLarge);
+    diff_for(&loc, file, info, *untracked, max_bytes)
+}
+
+/// Parche de UN bloque: solo `diff --git`, `---` y `+++` de la cabecera (sin `old mode`,
+/// `new mode` ni `index`: así `apply` toca el contenido y deja el modo como está) más el
+/// texto crudo del bloque, byte a byte.
+fn patch_of(diff: &RawDiff, hunk: &RawHunk) -> Vec<u8> {
+    let mut patch = Vec::new();
+    for line in diff.header.split_inclusive(|b| *b == b'\n') {
+        if [&b"diff --git "[..], b"--- ", b"+++ "]
+            .iter()
+            .any(|p| line.starts_with(p))
+        {
+            patch.extend_from_slice(line);
         }
     }
-    let diff = parse_diff(file, &diff_of(&loc, file, max_bytes)?)?;
-    Ok(diff.filter(|d| !d.hunks.is_empty()))
+    patch.extend_from_slice(&hunk.text);
+    patch
+}
+
+/// Revierte en el worktree el bloque `hunk_id` de `file`: `git apply -R` de un parche con
+/// ese solo bloque. Mismo orden de chequeos que `reject_file`. Un archivo de un solo
+/// bloque (nuevo, sin seguimiento, borrado, binario o solo de modo) no tiene bloques que
+/// rechazar: es `Hunk` y no se toca nada (para esos el front usa `changes_reject`; si
+/// se delegara acá, un id repetido por un doble clic revertiría también el modo). Si el
+/// id no está, o el parche ya no encaja (`--check`), también es `Hunk`. Solo el worktree: sin `--index` ni
+/// `--cached`; el índice no cambia y "Aplicar" lo vuelve a armar.
+pub(super) fn reject_hunk(
+    busy: &dyn Fn(&Path) -> bool,
+    hooks: &Path,
+    path: &str,
+    slug: &str,
+    file: &str,
+    hunk_id: &str,
+) -> Result<(), ChangesError> {
+    if !valid_rel(file) {
+        return Err(ChangesError::File);
+    }
+    let loc = locate(path, slug)?;
+    if busy(&loc.worktree) {
+        return Err(ChangesError::Busy);
+    }
+    let all = gather(&loc)?;
+    let Some((info, untracked)) = all.get(file) else {
+        return Err(ChangesError::File);
+    };
+    safe_path(&loc.worktree, file)?;
+    check_empty_hooks(hooks)?;
+    let Some(diff) = diff_for(&loc, file, info, *untracked, MAX_TEXT)? else {
+        return Err(ChangesError::Hunk);
+    };
+    let hunk = diff
+        .hunks
+        .iter()
+        .find(|h| h.id == hunk_id)
+        .ok_or(ChangesError::Hunk)?;
+    let patch = patch_of(&diff, hunk);
+    let apply = |extra: &[&str]| {
+        // `apply.ignoreWhitespace` de la config local aflojaría el `--check`.
+        let mut args = vec![
+            "-c",
+            "apply.ignoreWhitespace=no",
+            "apply",
+            "-R",
+            "--whitespace=nowarn",
+        ];
+        args.extend_from_slice(extra);
+        args.push("-");
+        write_git_in(&loc.worktree, hooks, &args, Some(&patch))
+    };
+    apply(&["--check"]).map_err(|e| match e {
+        ChangesError::GitError => ChangesError::Hunk,
+        e => e,
+    })?;
+    apply(&[])
+}
+
+/// Rechaza un bloque de la tarea (sin confirmación, como `changes_reject`). Solo con la
+/// tarea terminada; una acción a la vez por proyecto.
+#[tauri::command]
+pub async fn changes_reject_hunk(
+    app: AppHandle,
+    hooks: State<'_, HooksState>,
+    locks: State<'_, Arc<ProjectLocks>>,
+    path: String,
+    slug: String,
+    file: String,
+    hunk_id: String,
+) -> Result<(), ChangesError> {
+    let hooks_dir = data_dir(&app)?.join("empty-hooks");
+    let live = hooks.0.clone();
+    let locks = locks.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let busy = |dir: &Path| live.as_ref().is_some_and(|h| h.worktree_busy(dir));
+        // El diff se lee dentro del lock: sin ventana entre leer y aplicar.
+        with_project(&locks, &path, || {
+            reject_hunk(&busy, &hooks_dir, &path, &slug, &file, &hunk_id)
+        })
+    })
+    .await
+    .map_err(|_| ChangesError::GitError)?
 }
 
 fn hunks_of(path: &str, slug: &str, file: &str, max_bytes: u64) -> Result<FileHunks, ChangesError> {
@@ -261,7 +381,7 @@ mod tests {
     use super::*;
     use crate::projects::testutil::TempDir;
     use serde_json::json;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn hunks(r: &Path, file: &str) -> Result<FileHunks, ChangesError> {
         hunks_of(r.to_str().unwrap(), "tarea", file, MAX_TEXT)
@@ -580,7 +700,10 @@ mod tests {
         let t = TempDir::new();
         let (r, wt) = setup(&t);
         put(&wt, "mod.txt", &vec![b'a'; MAX_TEXT as usize + 1]);
-        assert_eq!(hunks(&r, "mod.txt"), Err(ChangesError::TooLarge));
+        assert_eq!(
+            hunks_of(r.to_str().unwrap(), "tarea", "mod.txt", u64::MAX),
+            Err(ChangesError::TooLarge)
+        );
     }
 
     #[test]
@@ -598,6 +721,390 @@ mod tests {
         g(&r, &["config", "diff.algorithm", "histogram"]);
         g(&r, &["config", "diff.suppressBlankEmpty", "true"]);
         assert_eq!(hunks(&r, "big.txt").unwrap(), sin);
+    }
+
+    // ---- changes_reject_hunk ----
+
+    fn rej(t: &TempDir, r: &Path, file: &str, id: &str) -> Result<(), ChangesError> {
+        let hooks = t.path().join("hooks-vacios");
+        reject_hunk(&|_| false, &hooks, r.to_str().unwrap(), "tarea", file, id)
+    }
+
+    fn ids(r: &Path, file: &str) -> Vec<String> {
+        hunks(r, file)
+            .unwrap()
+            .hunks
+            .into_iter()
+            .map(|h| h.id)
+            .collect()
+    }
+
+    /// Repo con `big.txt` de 40 líneas commiteado y worktree.
+    fn con_big(t: &TempDir) -> (PathBuf, PathBuf) {
+        setup_with(t, |r| {
+            g(r, &["config", "core.autocrlf", "false"]);
+            put(r, "big.txt", &lines(40, &[]));
+            commit_all(r, "big");
+        })
+    }
+
+    #[test]
+    fn rechazar_el_segundo_de_tres_deja_los_otros_intactos() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        put(
+            &wt,
+            "big.txt",
+            &lines(40, &[(4, "A"), (20, "B"), (36, "C")]),
+        );
+        let antes = ids(&r, "big.txt");
+        assert_eq!(antes.len(), 3);
+        rej(&t, &r, "big.txt", &antes[1]).unwrap();
+        assert_eq!(
+            std::fs::read(wt.join("big.txt")).unwrap(),
+            lines(40, &[(4, "A"), (36, "C")])
+        );
+        let despues = ids(&r, "big.txt");
+        assert_eq!(despues, vec![antes[0].clone(), antes[2].clone()]);
+    }
+
+    #[test]
+    fn id_inexistente_es_hunk_y_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        let cambiado = lines(40, &[(4, "A"), (36, "C")]);
+        put(&wt, "big.txt", &cambiado);
+        for id in ["", "no-existe", "0000000000000000-0"] {
+            assert_eq!(rej(&t, &r, "big.txt", id), Err(ChangesError::Hunk), "{id}");
+        }
+        assert_eq!(std::fs::read(wt.join("big.txt")).unwrap(), cambiado);
+        // Un id de otro archivo tampoco vale.
+        put(&wt, "mod.txt", b"1\nDOS\n3\n");
+        let otro = ids(&r, "mod.txt").remove(0);
+        assert_eq!(rej(&t, &r, "big.txt", &otro), Err(ChangesError::Hunk));
+    }
+
+    #[test]
+    fn tarea_viva_no_toca_nada() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        let cambiado = lines(40, &[(4, "A")]);
+        put(&wt, "big.txt", &cambiado);
+        let id = ids(&r, "big.txt").remove(0);
+        let hooks = t.path().join("hooks-vacios");
+        let res = reject_hunk(
+            &|_| true,
+            &hooks,
+            r.to_str().unwrap(),
+            "tarea",
+            "big.txt",
+            &id,
+        );
+        assert_eq!(res, Err(ChangesError::Busy));
+        assert_eq!(std::fs::read(wt.join("big.txt")).unwrap(), cambiado);
+    }
+
+    #[test]
+    fn proyecto_ocupado() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        put(&wt, "big.txt", &lines(40, &[(4, "A")]));
+        let id = ids(&r, "big.txt").remove(0);
+        let l = Arc::new(ProjectLocks::default());
+        let p = r.to_str().unwrap();
+        let common = crate::projects::git_common_dir(&r).unwrap();
+        let _g = l.try_acquire(common.to_str().unwrap()).unwrap();
+        let hooks = t.path().join("hooks-vacios");
+        let res = with_project(&l, p, || {
+            reject_hunk(&|_| false, &hooks, p, "tarea", "big.txt", &id)
+        });
+        assert_eq!(res, Err(ChangesError::ProjectBusy));
+        assert_eq!(
+            std::fs::read(wt.join("big.txt")).unwrap(),
+            lines(40, &[(4, "A")])
+        );
+    }
+
+    #[test]
+    fn archivo_de_un_solo_bloque_no_se_toca() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(&wt, &["config", "core.autocrlf", "false"]);
+        put(&wt, "nuevo.txt", b"n\n");
+        commit_all(&wt, "nuevo");
+        put(&wt, "suelto.txt", b"s\n");
+        std::fs::remove_file(wt.join("borrar.txt")).unwrap();
+        let indice = git_out(&wt, &["ls-files", "-s"]).unwrap();
+        for f in ["nuevo.txt", "suelto.txt", "borrar.txt"] {
+            for id in ["cualquiera", ""] {
+                assert_eq!(rej(&t, &r, f, id), Err(ChangesError::Hunk), "{f}");
+            }
+        }
+        assert_eq!(std::fs::read(wt.join("nuevo.txt")).unwrap(), b"n\n");
+        assert_eq!(std::fs::read(wt.join("suelto.txt")).unwrap(), b"s\n");
+        assert!(!wt.join("borrar.txt").exists());
+        assert_eq!(git_out(&wt, &["ls-files", "-s"]).unwrap(), indice);
+    }
+
+    #[test]
+    fn chmod_mas_bloque_repetir_el_id_no_toca_el_modo() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        g(&wt, &["update-index", "--chmod=+x", "big.txt"]);
+        g(&wt, &["commit", "-q", "-m", "modo"]);
+        put(&wt, "big.txt", &lines(40, &[(4, "A")]));
+        let id = ids(&r, "big.txt").remove(0);
+        rej(&t, &r, "big.txt", &id).unwrap();
+        // Ahora solo difiere el modo: es de un solo bloque. El mismo id (doble clic) no
+        // revierte nada, ni el modo ni el índice.
+        let indice = git_out(&wt, &["ls-files", "-s", "big.txt"]).unwrap();
+        assert!(String::from_utf8_lossy(&indice).starts_with("100755"));
+        assert_eq!(rej(&t, &r, "big.txt", &id), Err(ChangesError::Hunk));
+        assert_eq!(
+            git_out(&wt, &["ls-files", "-s", "big.txt"]).unwrap(),
+            indice
+        );
+        assert_eq!(std::fs::read(wt.join("big.txt")).unwrap(), lines(40, &[]));
+        let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
+        let d = git_out(&wt, &["diff", "--summary", &loc.base]).unwrap();
+        assert!(String::from_utf8_lossy(&d).contains("mode change 100644 => 100755"));
+    }
+
+    #[test]
+    fn el_parche_lleva_solo_la_cabecera_minima() {
+        let diff = RawDiff {
+            header: b"diff --git a/f b/f\nold mode 100644\nnew mode 100755\nindex 1..2\n--- a/f\n+++ b/f\n".to_vec(),
+            hunks: Vec::new(),
+        };
+        let hunk = RawHunk {
+            id: "x-0".into(),
+            old_start: 1,
+            old_lines: 1,
+            new_start: 1,
+            new_lines: 1,
+            section: String::new(),
+            text: b"@@ -1 +1 @@\r\n-a\r\n+b\r\n".to_vec(),
+        };
+        assert_eq!(
+            patch_of(&diff, &hunk),
+            b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\r\n-a\r\n+b\r\n".to_vec()
+        );
+    }
+
+    #[test]
+    fn la_config_de_apply_no_cambia_el_resultado() {
+        // El parche sale del propio disco, así que no se puede fabricar de forma
+        // determinista un bloque que difiera solo en espacios (haría falta una carrera
+        // entre leer el diff y aplicar). Se prueba que la config local de `apply` no
+        // altera el caso feliz con líneas llenas de espacios y tabulaciones.
+        let t = TempDir::new();
+        let (r, wt) = setup_with(&t, |r| {
+            g(r, &["config", "core.autocrlf", "false"]);
+            put(r, "ws.txt", &lines(40, &[(4, "  a \t b  ")]));
+            commit_all(r, "ws");
+        });
+        g(&wt, &["config", "apply.ignoreWhitespace", "change"]);
+        g(&wt, &["config", "apply.whitespace", "error"]);
+        let cambiado = lines(40, &[(4, "  a   b"), (36, "x \t")]);
+        put(&wt, "ws.txt", &cambiado);
+        let h = ids(&r, "ws.txt");
+        assert_eq!(h.len(), 2);
+        rej(&t, &r, "ws.txt", &h[0]).unwrap();
+        assert_eq!(
+            std::fs::read(wt.join("ws.txt")).unwrap(),
+            lines(40, &[(4, "  a \t b  "), (36, "x \t")])
+        );
+    }
+
+    #[test]
+    fn ruta_fuera_de_la_lista_o_slug_ajeno() {
+        let t = TempDir::new();
+        let (r, _) = setup(&t);
+        for f in ["", "../x", "a.txt", "no-existe.txt", "con"] {
+            assert_eq!(rej(&t, &r, f, "x"), Err(ChangesError::File), "{f:?}");
+        }
+        let hooks = t.path().join("hooks-vacios");
+        let p = r.to_str().unwrap();
+        let go = |slug| reject_hunk(&|_| false, &hooks, p, slug, "a.txt", "x");
+        assert_eq!(go("con"), Err(ChangesError::Slug));
+        assert_eq!(go("otra"), Err(ChangesError::NoWorktree));
+    }
+
+    #[test]
+    fn cambio_de_modo_mas_contenido_revierte_solo_el_contenido() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        // Commit en la rama con el bit ejecutable: contra la base hay cambio de modo.
+        g(&wt, &["update-index", "--chmod=+x", "big.txt"]);
+        g(&wt, &["commit", "-q", "-m", "modo"]);
+        put(&wt, "big.txt", &lines(40, &[(4, "A")]));
+        let id = ids(&r, "big.txt").remove(0);
+        rej(&t, &r, "big.txt", &id).unwrap();
+        assert_eq!(std::fs::read(wt.join("big.txt")).unwrap(), lines(40, &[]));
+        // El modo sigue siendo 100755 en la rama y el diff contra la base lo sigue viendo.
+        let ls = git_out(&wt, &["ls-files", "-s", "big.txt"]).unwrap();
+        assert!(String::from_utf8_lossy(&ls).starts_with("100755"));
+        let loc = locate(r.to_str().unwrap(), "tarea").unwrap();
+        let d = git_out(&wt, &["diff", "--summary", &loc.base]).unwrap();
+        assert!(String::from_utf8_lossy(&d).contains("mode change 100644 => 100755"));
+    }
+
+    fn crlf(n: u32, cambios: &[(u32, &str)]) -> Vec<u8> {
+        String::from_utf8(lines(n, cambios))
+            .unwrap()
+            .replace('\n', "\r\n")
+            .into_bytes()
+    }
+
+    #[test]
+    fn crlf_con_autocrlf_true_y_false() {
+        for autocrlf in ["true", "false"] {
+            let t = TempDir::new();
+            let (r, wt) = setup_with(&t, |r| {
+                g(r, &["config", "core.autocrlf", autocrlf]);
+                put(r, "w.txt", &crlf(40, &[]));
+                commit_all(r, "w");
+            });
+            put(&wt, "w.txt", &crlf(40, &[(4, "A"), (36, "C")]));
+            let h = ids(&r, "w.txt");
+            assert_eq!(h.len(), 2, "{autocrlf}");
+            rej(&t, &r, "w.txt", &h[0]).unwrap();
+            assert_eq!(
+                std::fs::read(wt.join("w.txt")).unwrap(),
+                crlf(40, &[(36, "C")]),
+                "{autocrlf}"
+            );
+        }
+    }
+
+    #[test]
+    fn archivo_lf_con_autocrlf_true_conserva_el_contenido_normalizado() {
+        let t = TempDir::new();
+        let (r, wt) = setup_with(&t, |r| {
+            g(r, &["config", "core.autocrlf", "true"]);
+            put(r, "w.txt", &lines(40, &[]));
+            commit_all(r, "w");
+        });
+        put(&wt, "w.txt", &lines(40, &[(4, "A"), (20, "B"), (36, "C")]));
+        let h = ids(&r, "w.txt");
+        assert_eq!(h.len(), 3);
+        rej(&t, &r, "w.txt", &h[1]).unwrap();
+        // Como con `restore`, git puede reescribir el archivo entero en CRLF; sin los
+        // `\r` el contenido es el esperado, y los ids de los otros bloques no cambian.
+        let leido = String::from_utf8(std::fs::read(wt.join("w.txt")).unwrap()).unwrap();
+        assert_eq!(
+            leido.replace("\r\n", "\n").into_bytes(),
+            lines(40, &[(4, "A"), (36, "C")])
+        );
+        assert_eq!(ids(&r, "w.txt"), vec![h[0].clone(), h[2].clone()]);
+    }
+
+    #[test]
+    fn archivo_con_cambios_staged_a_medias() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        put(&wt, "big.txt", &lines(40, &[(4, "A")]));
+        g(&wt, &["add", "big.txt"]);
+        put(&wt, "big.txt", &lines(40, &[(4, "A"), (36, "C")]));
+        let h = ids(&r, "big.txt");
+        assert_eq!(h.len(), 2);
+        let indice = git_out(&wt, &["ls-files", "-s", "big.txt"]).unwrap();
+        // El bloque staged y el que no: se revierten en el disco y el índice no cambia.
+        rej(&t, &r, "big.txt", &h[0]).unwrap();
+        assert_eq!(
+            std::fs::read(wt.join("big.txt")).unwrap(),
+            lines(40, &[(36, "C")])
+        );
+        rej(&t, &r, "big.txt", &h[1]).unwrap();
+        assert_eq!(std::fs::read(wt.join("big.txt")).unwrap(), lines(40, &[]));
+        assert_eq!(
+            git_out(&wt, &["ls-files", "-s", "big.txt"]).unwrap(),
+            indice
+        );
+    }
+
+    #[test]
+    fn bloque_ya_commiteado_en_la_rama_queda_como_cambio_pendiente() {
+        let t = TempDir::new();
+        let (r, wt) = con_big(&t);
+        put(&wt, "big.txt", &lines(40, &[(4, "A")]));
+        commit_all(&wt, "cambio");
+        put(&wt, "big.txt", &lines(40, &[(4, "A"), (36, "C")]));
+        let h = ids(&r, "big.txt");
+        assert_eq!(h.len(), 2);
+        rej(&t, &r, "big.txt", &h[0]).unwrap();
+        assert_eq!(
+            std::fs::read(wt.join("big.txt")).unwrap(),
+            lines(40, &[(36, "C")])
+        );
+        // Respecto de la rama es un cambio sin commitear.
+        let st = git_out(&wt, &["status", "--porcelain"]).unwrap();
+        assert!(String::from_utf8_lossy(&st).contains("big.txt"));
+    }
+
+    #[test]
+    fn nombres_con_corchetes_y_espacios() {
+        let t = TempDir::new();
+        let (r, wt) = setup_with(&t, |r| {
+            g(r, &["config", "core.autocrlf", "false"]);
+            for f in ["a[1].txt", "a1.txt", "mi carpeta/a b.txt"] {
+                put(r, f, &lines(40, &[]));
+            }
+            commit_all(r, "n");
+        });
+        for f in ["a[1].txt", "a1.txt", "mi carpeta/a b.txt"] {
+            put(&wt, f, &lines(40, &[(4, "A"), (36, "C")]));
+        }
+        let h = ids(&r, "a[1].txt");
+        rej(&t, &r, "a[1].txt", &h[1]).unwrap();
+        assert_eq!(
+            std::fs::read(wt.join("a[1].txt")).unwrap(),
+            lines(40, &[(4, "A")])
+        );
+        // El archivo "hermano" que un glob habría alcanzado no se toca.
+        assert_eq!(
+            std::fs::read(wt.join("a1.txt")).unwrap(),
+            lines(40, &[(4, "A"), (36, "C")])
+        );
+        let h = ids(&r, "mi carpeta/a b.txt");
+        rej(&t, &r, "mi carpeta/a b.txt", &h[0]).unwrap();
+        assert_eq!(
+            std::fs::read(wt.join("mi carpeta/a b.txt")).unwrap(),
+            lines(40, &[(36, "C")])
+        );
+    }
+
+    #[test]
+    fn bloques_identicos_se_revierte_exactamente_el_pedido() {
+        let t = TempDir::new();
+        let base = "a\nb\nc\nd\nx\ne\nf\ng\nh\n".repeat(3);
+        let (r, wt) = setup_with(&t, |r| {
+            g(r, &["config", "core.autocrlf", "false"]);
+            put(r, "rep.txt", base.as_bytes());
+            commit_all(r, "rep");
+        });
+        put(&wt, "rep.txt", base.replace('x', "Y").as_bytes());
+        let h = ids(&r, "rep.txt");
+        rej(&t, &r, "rep.txt", &h[1]).unwrap();
+        let esperado = {
+            // Y en la 1.ª y la 3.ª repetición, x en la 2.ª.
+            let rep = "a\nb\nc\nd\nx\ne\nf\ng\nh\n";
+            let y = rep.replace('x', "Y");
+            format!("{y}{rep}{y}")
+        };
+        assert_eq!(
+            std::fs::read(wt.join("rep.txt")).unwrap(),
+            esperado.as_bytes()
+        );
+        assert_eq!(ids(&r, "rep.txt"), vec![h[0].clone(), h[2].clone()]);
+    }
+
+    #[test]
+    fn json_del_kind_hunk() {
+        assert_eq!(
+            serde_json::to_value(ChangesError::Hunk).unwrap(),
+            json!({"kind": "hunk"})
+        );
     }
 
     #[test]

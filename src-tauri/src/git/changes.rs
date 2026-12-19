@@ -96,6 +96,8 @@ pub enum ChangesError {
     ProjectBusy,
     /// El diff de un archivo pasa el tope de tamaño o de cantidad de bloques.
     TooLarge,
+    /// El bloque pedido no está en el diff actual del archivo (o ya no se puede revertir).
+    Hunk,
     NoWorktree,
     GitError,
     GitMissing,
