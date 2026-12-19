@@ -1,4 +1,7 @@
+use super::audit_run::{AuditRequest, AuditStartError, AuditStarted, start_audit};
 use super::*;
+use crate::git::changes::tests::setup as setup_wt;
+use crate::hooks::AuditReserveError;
 use crate::projects::testutil::TempDir;
 use std::ffi::OsString;
 use std::process::Command;
@@ -968,4 +971,312 @@ fn agentes_distintos_arrancan_en_paralelo() {
     }
     m.close_all_on_exit();
     assert!(esperar(|| hooks.live_count() == 0));
+}
+
+// ---- audit_start (T5.1c) ----
+
+fn audit_with(
+    m: &PtyManager,
+    hooks: &Arc<Hooks>,
+    t: &TempDir,
+    r: &Path,
+    slug: &str,
+    id: &str,
+) -> (
+    Result<AuditStarted, AuditStartError>,
+    mpsc::Receiver<PtyEvent>,
+) {
+    let (cb, rx) = channel();
+    let env = path_env(&fake_claude_dir_once(t));
+    let res = start_audit(
+        m,
+        hooks,
+        &t.path().join("datos"),
+        Some(&env),
+        &AuditRequest {
+            path: r.to_str().unwrap(),
+            slug,
+            audit_id: id,
+            rows: 24,
+            cols: 500,
+        },
+        cb,
+    );
+    (res, rx)
+}
+
+fn root_of(r: &Path) -> PathBuf {
+    PathBuf::from(projects::validate(r.to_str().unwrap()).unwrap().path)
+}
+
+fn n_entradas(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
+/// Nada quedó reservado ni en disco (registro, token, settings ni carpeta del diff).
+fn auditoria_limpia(t: &TempDir, hooks: &Hooks, r: &Path, wt: &Path) {
+    let datos = t.path().join("datos");
+    assert!(!hooks.worktree_busy(wt));
+    assert!(!hooks.member_busy(&root_of(r), "a2"));
+    assert_eq!(hooks.token_count(), 0);
+    assert_eq!(n_entradas(&datos.join("audits")), 0);
+    assert_eq!(n_entradas(&datos.join("hooks")), 0);
+}
+
+#[test]
+fn audit_start_completo_con_un_claude_de_mentira() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let (res, rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    let ok = res.unwrap();
+    assert!(ok.pty_id.starts_with("pty-") && ok.task_id.starts_with("a-"));
+    // Mientras audita: ocupado para aplicar/descartar/rechazar, y con el diff en disco.
+    assert!(hooks.worktree_busy(&wt));
+    assert!(hooks.member_busy(&root_of(&r), "a2"));
+    assert_eq!(hooks.live_count(), 0, "el auditor no cuenta para el tope");
+    let datos = t.path().join("datos");
+    let dir = datos.join("audits").join(&ok.task_id);
+    assert!(dir.join(command::DIFF_FILE).is_file());
+    let settings = datos
+        .join("hooks")
+        .join(format!("{}-{}.json", hooks.nonce(), ok.task_id));
+    let aud = team::default_team().remove(1);
+    let esperado = command::build_audit_args(&aud, &settings, &dir).unwrap();
+    let got = echoed(&m, &ok.pty_id, &rx);
+    assert!(
+        projects::same_path(Path::new(&got[0]), &wt),
+        "cwd = worktree canónico"
+    );
+    assert_eq!(got[1..], strs(&esperado)[..]);
+    let a = &got[1..];
+    let cuenta = |x: &str| a.iter().filter(|s| *s == x).count();
+    assert_eq!((cuenta("--permission-mode"), cuenta("plan")), (1, 1));
+    assert!(a.windows(2).any(|w| w == ["--tools", "Read,Grep,Glob"]));
+    let dir_txt = dir.to_str().unwrap();
+    assert!(a.windows(2).any(|w| w[0] == "--add-dir" && w[1] == dir_txt));
+    assert_eq!(cuenta("--worktree"), 0);
+    for prohibido in ["--dangerously-skip-permissions", "bypassPermissions"] {
+        assert!(!a.iter().any(|s| s.contains(prohibido)), "{prohibido}");
+    }
+    // Al salir el proceso: todo liberado y el diff borrado.
+    assert!(esperar(|| !hooks.worktree_busy(&wt)));
+    assert!(esperar(|| !dir.exists() && !settings.exists()));
+    auditoria_limpia(&t, &hooks, &r, &wt);
+}
+
+#[test]
+fn auditar_con_el_desarrollo_vivo_es_not_finished_sin_efectos() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    hooks.reserve_task("t-90", &root_of(&r), "a1").unwrap();
+    hooks.set_worktree("t-90", wt.clone());
+    let (res, _rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    assert_eq!(res.unwrap_err(), AuditStartError::NotFinished);
+    assert!(!hooks.member_busy(&root_of(&r), "a2"));
+    assert_eq!(n_entradas(&t.path().join("datos").join("audits")), 0);
+    assert_eq!(hooks.token_count(), 0);
+    // Terminado el desarrollo, sí se puede.
+    hooks.release_task("t-90");
+    let (res, rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    echoed(&m, &res.unwrap().pty_id, &rx);
+}
+
+#[test]
+fn errores_de_miembro_y_de_tarea_de_la_auditoria() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let casos = [
+        ("tarea", "a1", AuditStartError::NotAuditor),
+        ("tarea", "zz", AuditStartError::Member),
+        ("no-existe", "a2", AuditStartError::TaskGone),
+        ("../x", "a2", AuditStartError::Slug),
+    ];
+    for (slug, id, esperado) in casos {
+        let (res, _rx) = audit_with(&m, &hooks, &t, &r, slug, id);
+        assert_eq!(res.unwrap_err(), esperado, "{slug} {id}");
+    }
+    // Proyecto inválido.
+    let (res, _rx) = audit_with(&m, &hooks, &t, &t.path().join("no"), "tarea", "a2");
+    assert!(matches!(res, Err(AuditStartError::Project { .. })));
+    // Sin claude.
+    let vacio = t.path().join("vacio");
+    std::fs::create_dir_all(&vacio).unwrap();
+    let e = start_audit(
+        &m,
+        &hooks,
+        &t.path().join("datos"),
+        Some(&path_env(&vacio)),
+        &AuditRequest {
+            path: r.to_str().unwrap(),
+            slug: "tarea",
+            audit_id: "a2",
+            rows: 24,
+            cols: 80,
+        },
+        |_| true,
+    );
+    assert_eq!(e.unwrap_err(), AuditStartError::ClaudeMissing);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+}
+
+#[test]
+fn auditor_ocupado_o_tarea_ya_auditada() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let root = root_of(&r);
+    // El auditor a2 ya audita otra cosa.
+    hooks
+        .reserve_audit("a-90", &root, Path::new(r"C:\otro\wt"), "a2")
+        .unwrap();
+    let (res, _rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    assert_eq!(res.unwrap_err(), AuditStartError::MemberBusy);
+    assert!(!hooks.worktree_busy(&wt));
+    hooks.release_task("a-90");
+    // Otro auditor ya audita esta tarea.
+    hooks.reserve_audit("a-91", &root, &wt, "a3").unwrap();
+    let (res, _rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    assert_eq!(res.unwrap_err(), AuditStartError::AuditBusy);
+    assert!(!hooks.member_busy(&root, "a2"));
+    assert_eq!(hooks.token_count(), 0);
+}
+
+#[test]
+fn dos_auditorias_a_la_vez_sobre_el_mismo_worktree_solo_pasa_una() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let hooks = new_hooks();
+    let root = root_of(&r);
+    let barrera = Arc::new(std::sync::Barrier::new(2));
+    let hilos: Vec<_> = ["a2", "a3"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let (h, b, root, wt) = (hooks.clone(), barrera.clone(), root.clone(), wt.clone());
+            std::thread::spawn(move || {
+                b.wait();
+                h.reserve_audit(&format!("a-{}", 80 + i), &root, &wt, id)
+            })
+        })
+        .collect();
+    let res: Vec<_> = hilos.into_iter().map(|j| j.join().unwrap()).collect();
+    assert_eq!(res.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(res.contains(&Err(AuditReserveError::AuditBusy)));
+}
+
+#[test]
+fn el_auditor_no_cuenta_para_el_tope_de_tres_desarrollos() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let root = root_of(&r);
+    for (i, id) in ["d1", "d2", "d3"].into_iter().enumerate() {
+        hooks
+            .reserve_task(&format!("t-{}", 70 + i), &root, id)
+            .unwrap();
+    }
+    assert_eq!(hooks.live_count(), 3);
+    let (res, rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    let ok = res.unwrap();
+    assert_eq!(hooks.live_count(), 3);
+    assert_eq!(
+        hooks.reserve_task("t-79", &root, "d4"),
+        Err(ReserveError::TooManyTasks)
+    );
+    echoed(&m, &ok.pty_id, &rx);
+    assert!(esperar(|| !hooks.worktree_busy(&wt)));
+}
+
+#[test]
+fn si_falla_despues_de_reservar_no_queda_nada() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let hooks = new_hooks();
+    // Falla al abrir la terminal (después de generar el diff).
+    let m = PtyManager::with_max(0);
+    let (res, _rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    assert_eq!(res.unwrap_err(), AuditStartError::TooManyTerminals);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    // Falla en `prepare_diff`: la carpeta de hooks vacíos de la app no está vacía.
+    let eh = t.path().join("datos").join("empty-hooks");
+    std::fs::create_dir_all(&eh).unwrap();
+    std::fs::write(eh.join("x"), b"x").unwrap();
+    let m = PtyManager::default();
+    let (res, _rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    assert_eq!(res.unwrap_err(), AuditStartError::Git);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    // Servidor de hooks apagado: se suelta la reserva.
+    std::fs::remove_file(eh.join("x")).unwrap();
+    hooks.shutdown();
+    let (res, _rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+    assert_eq!(res.unwrap_err(), AuditStartError::Hooks);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+}
+
+#[test]
+fn se_puede_volver_a_auditar_al_terminar() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (res, rx) = audit_with(&m, &hooks, &t, &r, "tarea", "a2");
+        let ok = res.unwrap();
+        echoed(&m, &ok.pty_id, &rx);
+        assert!(esperar(|| !hooks.worktree_busy(&wt)));
+        ids.push(ok.task_id);
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert!(esperar(|| n_entradas(
+        &t.path().join("datos").join("audits")
+    ) == 0));
+}
+
+#[test]
+fn los_json_de_la_auditoria_tienen_exactamente_estos_campos() {
+    let ok = AuditStarted {
+        pty_id: "pty-2".into(),
+        task_id: "a-1".into(),
+    };
+    let v = serde_json::to_value(&ok).unwrap();
+    let mut k: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    k.sort();
+    assert_eq!(k, ["pty_id", "task_id"]);
+    let casos = [
+        (AuditStartError::Slug, "slug"),
+        (AuditStartError::Member, "member"),
+        (AuditStartError::NotAuditor, "not_auditor"),
+        (AuditStartError::NotFinished, "not_finished"),
+        (AuditStartError::TaskGone, "task_gone"),
+        (AuditStartError::MemberBusy, "member_busy"),
+        (AuditStartError::AuditBusy, "audit_busy"),
+        (AuditStartError::ClaudeMissing, "claude_missing"),
+        (AuditStartError::TooManyTerminals, "too_many_terminals"),
+        (AuditStartError::Pty, "pty"),
+        (AuditStartError::Hooks, "hooks"),
+        (AuditStartError::Git, "git"),
+        (AuditStartError::Diff, "diff"),
+        (AuditStartError::Interrupted, "interrupted"),
+    ];
+    for (e, kind) in casos {
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({ "kind": kind })
+        );
+    }
+    let p = AuditStartError::Project {
+        error: ProjectError::NoRepo,
+    };
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["kind"], "project");
+    assert_eq!(v["error"]["kind"], "no_repo");
 }

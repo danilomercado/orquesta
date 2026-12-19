@@ -2,9 +2,6 @@
 //! Nada del contenido del diff ni de rutas del cliente se loguea ni se devuelve en
 //! los errores. El índice real del worktree no se toca (se usa uno temporal).
 
-// Se usa desde T5.1c (audit_start).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use super::command::DIFF_FILE;
 use crate::git::actions::check_empty_hooks;
 use crate::git::changes::{ChangesError, Located};

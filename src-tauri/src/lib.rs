@@ -55,6 +55,7 @@ pub fn run() {
             app_name,
             agents::task_start,
             agents::task_preview,
+            agents::audit_run::audit_start,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,

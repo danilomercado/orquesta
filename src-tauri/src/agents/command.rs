@@ -24,10 +24,8 @@ pub enum CommandError {
     /// `build_args` es solo para quien desarrolla.
     NotDeveloper,
     /// `build_audit_args` es solo para quien audita.
-    #[allow(dead_code)] // Se usa desde T5.1c (audit_start).
     NotAuditor,
     /// La carpeta del diff no es absoluta, existente y limpia.
-    #[allow(dead_code)] // Se usa desde T5.1c (audit_start).
     InvalidDiffDir,
 }
 
@@ -246,14 +244,11 @@ pub fn build_args(
 
 /// Herramientas del auditor: `--tools` las quita del contexto del modelo, así
 /// que Edit, Write y Bash ni existen para él (el modo plan solo no alcanza).
-#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
 const AUDIT_TOOLS: &str = "Read,Grep,Glob";
 /// Nombre del diff dentro de la carpeta de la auditoría (lo crea la app, T5.1b).
-#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
 pub const DIFF_FILE: &str = "cambios.diff";
 
 /// Prompt fijo de auditoría: lo único variable es la ruta del diff.
-#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
 fn audit_prompt(diff_file: &str) -> String {
     format!(
         "Sos un auditor de solo lectura. Revisá los cambios de una tarea de desarrollo.\n\
@@ -273,7 +268,6 @@ Terminá SIEMPRE tu respuesta con un único bloque de código ```json con esta f
 /// caracteres de control u ocultos (la ruta viaja dentro del prompt) y existente.
 /// No se canonicaliza acá: la crea la app (T5.1b) y quien llama pasa la ruta
 /// ya canónica; acá solo se rechaza lo dudoso.
-#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
 fn valid_diff_dir(dir: &Path) -> bool {
     let Some(s) = dir.to_str() else {
         return false;
@@ -288,7 +282,6 @@ fn valid_diff_dir(dir: &Path) -> bool {
 
 /// Argumentos de `claude` para el auditor. Sin `--worktree`: el proceso se lanza
 /// con cwd en el worktree de la tarea. El prompt es fijo (no viene del front).
-#[allow(dead_code)] // Se usa desde T5.1c (audit_start).
 pub fn build_audit_args(
     member: &TeamMember,
     settings: &Path,
@@ -355,41 +348,40 @@ mod tests {
 
     #[test]
     fn desarrolla_nunca_lleva_flags_prohibidos_y_pide_permiso_por_defecto() {
-        for kind in [Kind::Desarrolla] {
-            for model in MODELS {
-                for role in ["", "escribe tests"] {
-                    let a = strs(
-                        &build_args(&member(kind, model, role), "mi-slug", cfg(), "hola").unwrap(),
-                    );
-                    let sep = a.iter().position(|x| x == "--").unwrap();
-                    // Solo se miran los argumentos antes de `--`: lo que va después
-                    // es el prompt, texto libre de Danilo.
-                    for x in &a[..sep] {
-                        let x = x.to_lowercase();
-                        assert!(!x.contains("dangerously-skip-permissions"));
-                        assert!(!x.contains("bypasspermissions"));
-                    }
-                    // Exactamente un `--permission-mode` antes de `--`.
-                    let modos: Vec<_> = a[..sep]
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, x)| *x == "--permission-mode")
-                        .collect();
-                    assert_eq!(modos.len(), 1);
-                    assert_eq!(a[modos[0].0 + 1], "default");
-                    // `--settings` una sola vez y antes de `--`.
-                    let cfgs: Vec<_> = a
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, x)| *x == "--settings")
-                        .map(|(i, _)| i)
-                        .collect();
-                    assert_eq!(cfgs.len(), 1);
-                    assert!(cfgs[0] + 1 < sep);
-                    assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
-                    assert_eq!(a.len() - sep, 2);
-                    assert_eq!(a[sep + 1], "hola");
+        let kind = Kind::Desarrolla;
+        for model in MODELS {
+            for role in ["", "escribe tests"] {
+                let a = strs(
+                    &build_args(&member(kind, model, role), "mi-slug", cfg(), "hola").unwrap(),
+                );
+                let sep = a.iter().position(|x| x == "--").unwrap();
+                // Solo se miran los argumentos antes de `--`: lo que va después
+                // es el prompt, texto libre de Danilo.
+                for x in &a[..sep] {
+                    let x = x.to_lowercase();
+                    assert!(!x.contains("dangerously-skip-permissions"));
+                    assert!(!x.contains("bypasspermissions"));
                 }
+                // Exactamente un `--permission-mode` antes de `--`.
+                let modos: Vec<_> = a[..sep]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| *x == "--permission-mode")
+                    .collect();
+                assert_eq!(modos.len(), 1);
+                assert_eq!(a[modos[0].0 + 1], "default");
+                // `--settings` una sola vez y antes de `--`.
+                let cfgs: Vec<_> = a
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| *x == "--settings")
+                    .map(|(i, _)| i)
+                    .collect();
+                assert_eq!(cfgs.len(), 1);
+                assert!(cfgs[0] + 1 < sep);
+                assert_eq!(a[cfgs[0] + 1], cfg().to_str().unwrap());
+                assert_eq!(a.len() - sep, 2);
+                assert_eq!(a[sep + 1], "hola");
             }
         }
     }

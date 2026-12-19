@@ -29,13 +29,21 @@ pub struct HookPayload {
 /// 16 terminales (PTY) que admite la app.
 pub const MAX_LIVE_TASKS: usize = 3;
 
-/// Una tarea viva. `worktree` se conoce recién cuando `task_start` elige el slug.
-/// `dev_id` es el miembro "desarrolla"; el registro admite cualquier id de miembro
-/// (T5.1 lo usará también para el que audita).
+/// Qué hace la entrada viva: desarrolla (cuenta para el tope) o audita (no cuenta).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Dev,
+    Audit,
+}
+
+/// Una tarea viva. `worktree` se conoce recién cuando `task_start` elige el slug
+/// (el auditor lo trae desde el principio). `dev_id` es el id del miembro, sea el
+/// que desarrolla o el que audita.
 struct LiveTask {
     worktree: Option<PathBuf>,
     root: PathBuf,
     dev_id: String,
+    role: Role,
 }
 
 type Live = Arc<Mutex<HashMap<String, LiveTask>>>;
@@ -45,6 +53,17 @@ type Live = Arc<Mutex<HashMap<String, LiveTask>>>;
 pub enum ReserveError {
     MemberBusy,
     TooManyTasks,
+}
+
+/// Por qué no se pudo reservar una auditoría.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditReserveError {
+    /// El desarrollo de ese worktree sigue vivo.
+    NotFinished,
+    /// Ya hay una auditoría viva sobre ese worktree.
+    AuditBusy,
+    /// Ese auditor ya está en una tarea viva.
+    MemberBusy,
 }
 
 /// Servidor + registro de tareas vivas (`task_id` a worktree, proyecto y agente).
@@ -113,7 +132,7 @@ impl Hooks {
         {
             return Err(ReserveError::MemberBusy);
         }
-        if map.len() >= MAX_LIVE_TASKS {
+        if map.values().filter(|t| t.role == Role::Dev).count() >= MAX_LIVE_TASKS {
             return Err(ReserveError::TooManyTasks);
         }
         map.insert(
@@ -122,6 +141,48 @@ impl Hooks {
                 worktree: None,
                 root: root.to_path_buf(),
                 dev_id: dev_id.to_string(),
+                role: Role::Dev,
+            },
+        );
+        Ok(())
+    }
+
+    /// Reserva una auditoría sobre `worktree` (ya canónico). Chequeo y alta bajo el
+    /// mismo lock: o pasa una sola, o ninguna. No cuenta para el tope de tareas, pero
+    /// desde el alta `worktree_busy` da verdadero (aplicar, descartar y rechazar
+    /// esperan). Solo memoria: sin I/O con el lock tomado.
+    pub fn reserve_audit(
+        &self,
+        task_id: &str,
+        root: &Path,
+        worktree: &Path,
+        audit_id: &str,
+    ) -> Result<(), AuditReserveError> {
+        let mut map = self.live();
+        let same_wt = |t: &LiveTask| {
+            t.worktree
+                .as_deref()
+                .is_some_and(|d| crate::projects::same_path(d, worktree))
+        };
+        if map.values().any(|t| t.role == Role::Dev && same_wt(t)) {
+            return Err(AuditReserveError::NotFinished);
+        }
+        if map.values().any(|t| t.role == Role::Audit && same_wt(t)) {
+            return Err(AuditReserveError::AuditBusy);
+        }
+        if map
+            .values()
+            .any(|t| t.dev_id == audit_id && crate::projects::same_path(&t.root, root))
+        {
+            return Err(AuditReserveError::MemberBusy);
+        }
+        map.insert(
+            task_id.to_string(),
+            LiveTask {
+                worktree: Some(worktree.to_path_buf()),
+                root: root.to_path_buf(),
+                dev_id: audit_id.to_string(),
+                role: Role::Audit,
             },
         );
         Ok(())
@@ -132,7 +193,7 @@ impl Hooks {
         self.live().remove(task_id);
     }
 
-    /// ¿Ese miembro de ese proyecto tiene una tarea viva? (Lo consume T5.1.)
+    /// ¿Ese miembro de ese proyecto tiene una tarea viva (desarrolla o audita)?
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn member_busy(&self, root: &Path, dev_id: &str) -> bool {
         self.live()
@@ -140,10 +201,10 @@ impl Hooks {
             .any(|t| t.dev_id == dev_id && crate::projects::same_path(&t.root, root))
     }
 
-    /// Tareas vivas en toda la app. (Lo consume T5.1.)
+    /// Tareas de desarrollo vivas en toda la app (las auditorías no cuentan).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn live_count(&self) -> usize {
-        self.live().len()
+        self.live().values().filter(|t| t.role == Role::Dev).count()
     }
 
     /// Anota el worktree de una tarea ya reservada (si no existe, no hace nada).
@@ -153,8 +214,9 @@ impl Hooks {
         }
     }
 
-    /// ¿Hay una tarea viva (su `claude` sigue abierto) en este worktree? El registro se
-    /// llena en `task_start` y se vacía cuando termina la sesión del PTY.
+    /// ¿Hay una tarea viva (su `claude` sigue abierto) en este worktree, de desarrollo
+    /// o de auditoría? El registro se llena en `task_start`/`audit_start` y se vacía
+    /// cuando termina la sesión del PTY.
     pub fn worktree_busy(&self, dir: &Path) -> bool {
         self.live().values().any(|t| {
             t.worktree

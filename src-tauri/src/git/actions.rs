@@ -1355,6 +1355,37 @@ mod tests {
     }
 
     #[test]
+    fn mientras_audita_aplicar_descartar_y_rechazar_son_busy() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        put(
+            &wt, "mod.txt", b"cambio
+",
+        );
+        let hooks = t.path().join("h");
+        let h = crate::hooks::Hooks::start(|_| {}).unwrap();
+        let root = Path::new(r.to_str().unwrap());
+        h.reserve_audit("a-1", root, &wt, "a2").unwrap();
+        let busy = |d: &Path| h.worktree_busy(d);
+        let p = r.to_str().unwrap();
+        assert_eq!(
+            reject_file(&busy, &hooks, p, "tarea", "mod.txt"),
+            Err(ChangesError::Busy)
+        );
+        assert_eq!(
+            discard_worktree(&busy, &siempre, &hooks, p, "tarea"),
+            Err(ChangesError::Busy)
+        );
+        assert_eq!(
+            apply_task(&busy, &hooks, p, "tarea", "master"),
+            Err(ChangesError::Busy)
+        );
+        assert!(wt.exists());
+        h.release_task("a-1");
+        assert!(!busy(&wt));
+    }
+
+    #[test]
     fn descartar_con_la_tarea_viva_es_busy_y_no_borra_nada() {
         let t = TempDir::new();
         let (r, wt) = setup(&t);

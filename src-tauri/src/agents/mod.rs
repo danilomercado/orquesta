@@ -2,6 +2,7 @@
 //! Nada del prompt ni del rol se loguea ni se devuelve en los errores.
 
 pub(crate) mod audit;
+pub mod audit_run;
 pub mod command;
 mod exclude;
 
