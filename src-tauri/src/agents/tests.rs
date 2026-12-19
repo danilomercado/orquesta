@@ -1,5 +1,9 @@
-use super::audit_run::{AuditRequest, AuditStartError, AuditStarted, start_audit};
+use super::audit_run::{
+    AuditRequest, AuditStartError, AuditStarted, REAL, Seams, start_audit, start_audit_with,
+};
 use super::*;
+use crate::git::actions::ProjectLocks;
+use crate::git::changes::ChangesError;
 use crate::git::changes::tests::setup as setup_wt;
 use crate::hooks::AuditReserveError;
 use crate::projects::testutil::TempDir;
@@ -986,10 +990,28 @@ fn audit_with(
     Result<AuditStarted, AuditStartError>,
     mpsc::Receiver<PtyEvent>,
 ) {
+    audit_seams(m, &Arc::default(), hooks, t, r, slug, id, &REAL)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_seams(
+    m: &PtyManager,
+    locks: &Arc<ProjectLocks>,
+    hooks: &Arc<Hooks>,
+    t: &TempDir,
+    r: &Path,
+    slug: &str,
+    id: &str,
+    seams: &Seams,
+) -> (
+    Result<AuditStarted, AuditStartError>,
+    mpsc::Receiver<PtyEvent>,
+) {
     let (cb, rx) = channel();
     let env = path_env(&fake_claude_dir_once(t));
-    let res = start_audit(
+    let res = start_audit_with(
         m,
+        locks,
         hooks,
         &t.path().join("datos"),
         Some(&env),
@@ -1001,6 +1023,7 @@ fn audit_with(
             cols: 500,
         },
         cb,
+        seams,
     );
     (res, rx)
 }
@@ -1109,6 +1132,7 @@ fn errores_de_miembro_y_de_tarea_de_la_auditoria() {
     std::fs::create_dir_all(&vacio).unwrap();
     let e = start_audit(
         &m,
+        &Arc::default(),
         &hooks,
         &t.path().join("datos"),
         Some(&path_env(&vacio)),
@@ -1222,6 +1246,84 @@ fn si_falla_despues_de_reservar_no_queda_nada() {
 }
 
 #[test]
+fn con_el_proyecto_tomado_es_project_busy_y_no_queda_nada() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let locks = Arc::new(ProjectLocks::default());
+    // Mismo lock que aplicar/descartar/rechazar: clave = `.git` común canónico.
+    let common = projects::git_common_dir(&root_of(&r)).unwrap();
+    let guard = locks.try_acquire(common.to_str().unwrap()).unwrap();
+    let (res, _rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &REAL);
+    assert_eq!(res.unwrap_err(), AuditStartError::ProjectBusy);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    // Soltado el proyecto, se puede, y el lock no queda tomado mientras audita.
+    drop(guard);
+    let (res, rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &REAL);
+    let ok = res.unwrap();
+    assert!(locks.try_acquire(common.to_str().unwrap()).is_some());
+    echoed(&m, &ok.pty_id, &rx);
+    assert!(esperar(|| !hooks.worktree_busy(&wt)));
+}
+
+#[test]
+fn fallas_despues_de_reservar_no_dejan_nada() {
+    let t = TempDir::new();
+    let (r, wt) = setup_wt(&t);
+    let m = PtyManager::default();
+    let hooks = new_hooks();
+    let locks = Arc::new(ProjectLocks::default());
+    let datos = t.path().join("datos");
+    // `settings::write` falla: "hooks" es un archivo y no se puede crear la carpeta.
+    std::fs::create_dir_all(&datos).unwrap();
+    std::fs::write(datos.join("hooks"), b"x").unwrap();
+    let (res, _rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &REAL);
+    assert_eq!(res.unwrap_err(), AuditStartError::Hooks);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    std::fs::remove_file(datos.join("hooks")).unwrap();
+    // El segundo `locate` da otro worktree.
+    let otro = Seams {
+        relocate: |req| {
+            let mut l = crate::git::changes::locate(req.path, req.slug)?;
+            l.worktree = l.root.clone();
+            Ok(l)
+        },
+        ..REAL
+    };
+    let (res, _rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &otro);
+    assert_eq!(res.unwrap_err(), AuditStartError::TaskGone);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    // El segundo `locate` ya no encuentra la tarea.
+    let ninguno = Seams {
+        relocate: |_| Err(ChangesError::NoWorktree),
+        ..REAL
+    };
+    let (res, _rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &ninguno);
+    assert_eq!(res.unwrap_err(), AuditStartError::TaskGone);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    // Tarea ya aplicada con la limpieza a medias: la carpeta sigue pero sin su `.git`.
+    let git_wt = wt.join(".git");
+    let guardado = std::fs::read(&git_wt).unwrap();
+    std::fs::remove_file(&git_wt).unwrap();
+    let (res, _rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &REAL);
+    assert_eq!(res.unwrap_err(), AuditStartError::TaskGone);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    std::fs::write(&git_wt, guardado).unwrap();
+    // `build_audit_args` falla DESPUÉS de generar el diff (rol inválido): se borra el diff.
+    let rol = Seams {
+        build_args: |_, _, _| Err(CommandError::InvalidRole),
+        ..REAL
+    };
+    let (res, _rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &rol);
+    assert_eq!(res.unwrap_err(), AuditStartError::Member);
+    auditoria_limpia(&t, &hooks, &r, &wt);
+    // Y tras tantas fallas, sin tomar el proyecto, una auditoría normal anda.
+    let (res, rx) = audit_seams(&m, &locks, &hooks, &t, &r, "tarea", "a2", &REAL);
+    echoed(&m, &res.unwrap().pty_id, &rx);
+}
+
+#[test]
 fn se_puede_volver_a_auditar_al_terminar() {
     let t = TempDir::new();
     let (r, wt) = setup_wt(&t);
@@ -1259,6 +1361,7 @@ fn los_json_de_la_auditoria_tienen_exactamente_estos_campos() {
         (AuditStartError::TaskGone, "task_gone"),
         (AuditStartError::MemberBusy, "member_busy"),
         (AuditStartError::AuditBusy, "audit_busy"),
+        (AuditStartError::ProjectBusy, "project_busy"),
         (AuditStartError::ClaudeMissing, "claude_missing"),
         (AuditStartError::TooManyTerminals, "too_many_terminals"),
         (AuditStartError::Pty, "pty"),

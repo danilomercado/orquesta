@@ -57,23 +57,30 @@ impl Drop for ProjectGuard {
     }
 }
 
-/// Corre `action` con el proyecto tomado. Se toma DESPUÉS de validar (`projects::validate`
+/// Toma el proyecto de `path` sin esperar. Se toma DESPUÉS de validar (`projects::validate`
 /// y `git_common_dir` solo leen) y ANTES de cualquier lectura o git de la acción: el estado
 /// que la acción lee (HEAD, rama, índice) no puede cambiar bajo sus pies.
 /// La clave es el `.git` común canónico: dos carpetas de trabajo pueden compartirlo y lo que
-/// se pisa son sus refs y `packed-refs`.
-/// El guard vive hasta que `action` termina. Si está tomado devuelve `ProjectBusy` sin tocar
+/// se pisa son sus refs y `packed-refs`. Si está tomado devuelve `ProjectBusy` sin tocar
 /// nada. No se espera: la pantalla permite una acción a la vez, así que esperar solo
-/// escondería un bloqueo.
+/// escondería un bloqueo. El guard suelta la clave al salir de alcance.
+pub(crate) fn lock_project(
+    locks: &Arc<ProjectLocks>,
+    path: &str,
+) -> Result<ProjectGuard, ChangesError> {
+    let project = projects::validate(path)?;
+    let common = projects::git_common_dir(Path::new(&project.path))?;
+    let key = common.to_str().ok_or(ChangesError::GitError)?;
+    locks.try_acquire(key).ok_or(ChangesError::ProjectBusy)
+}
+
+/// Corre `action` con el proyecto tomado (ver `lock_project`) hasta que `action` termina.
 fn with_project<T>(
     locks: &Arc<ProjectLocks>,
     path: &str,
     action: impl FnOnce() -> Result<T, ChangesError>,
 ) -> Result<T, ChangesError> {
-    let project = projects::validate(path)?;
-    let common = projects::git_common_dir(Path::new(&project.path))?;
-    let key = common.to_str().ok_or(ChangesError::GitError)?;
-    let _guard = locks.try_acquire(key).ok_or(ChangesError::ProjectBusy)?;
+    let _guard = lock_project(locks, path)?;
     action()
 }
 
@@ -2470,6 +2477,38 @@ mod tests {
         drop(abierto);
         desc(&t, &r, "tarea").unwrap(); // después se puede descartar
         assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    /// Tarea ya aplicada cuya limpieza falló: la carpeta queda a medias, SIN su `.git`
+    /// (el worktree deja de ser uno). `audit_start` se apoya en eso para no auditarla.
+    #[cfg(windows)]
+    #[test]
+    fn aplicar_con_limpieza_fallida_deja_el_worktree_sin_su_git() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(
+            &wt,
+            "nuevo.txt",
+            b"n
+",
+        );
+        put(
+            &wt,
+            "sub/abierto.txt",
+            b"a
+",
+        );
+        commit_all(&wt, "trabajo");
+        let abierto = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(wt.join("sub/abierto.txt"))
+            .unwrap();
+        assert_eq!(ap(&t, &r), Ok(Applied { cleaned: false }));
+        assert!(wt.exists() && !wt.join(".git").exists());
+        drop(abierto);
     }
 
     /// Repo con una rama de la tarea que agrega `nuevo.txt` (un commit en el worktree).

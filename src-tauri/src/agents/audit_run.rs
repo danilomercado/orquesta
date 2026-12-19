@@ -5,12 +5,13 @@
 
 use super::audit::{self, AuditError};
 use super::command::{self, CommandError};
-use crate::git::changes::{ChangesError, locate};
+use crate::git::actions::{ProjectLocks, lock_project};
+use crate::git::changes::{ChangesError, Located, locate};
 use crate::hooks::{AuditReserveError, Hooks, HooksState, server::Token, settings};
 use crate::projects::{self, ProjectError, same_path, team};
 use crate::pty::{Launch, OpenError, PtyEvent, PtyManager, claude_env};
 use serde::Serialize;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +45,8 @@ pub enum AuditStartError {
     MemberBusy,
     /// Ya hay una auditoría viva sobre esta tarea.
     AuditBusy,
+    /// Aplicar, descartar o rechazar está en curso sobre este proyecto.
+    ProjectBusy,
     ClaudeMissing,
     TooManyTerminals,
     Pty,
@@ -67,6 +70,7 @@ impl From<ChangesError> for AuditStartError {
             ChangesError::Project { error } => Self::Project { error },
             ChangesError::Slug => Self::Slug,
             ChangesError::NoWorktree => Self::TaskGone,
+            ChangesError::ProjectBusy => Self::ProjectBusy,
             _ => Self::Git,
         }
     }
@@ -140,14 +144,46 @@ pub struct AuditRequest<'a> {
     pub cols: u16,
 }
 
-/// Lógica de `audit_start` sin Tauri.
+/// Las dos llamadas del final que los tests reemplazan para provocar fallas que de otro
+/// modo serían una carrera (otro worktree justo ahí) o no se pueden armar (el equipo
+/// guardado ya viene validado). En producción: `locate` y `build_audit_args`.
+pub(super) struct Seams {
+    pub(super) relocate: fn(&AuditRequest) -> Result<Located, ChangesError>,
+    pub(super) build_args:
+        fn(&team::TeamMember, &Path, &Path) -> Result<Vec<OsString>, CommandError>,
+}
+
+pub(super) const REAL: Seams = Seams {
+    relocate: |req| locate(req.path, req.slug),
+    build_args: command::build_audit_args,
+};
+
+/// Lógica de `audit_start` sin Tauri. `locks` son los de aplicar/descartar/rechazar.
 pub fn start_audit<F>(
     pty: &PtyManager,
+    locks: &Arc<ProjectLocks>,
     hooks: &Arc<Hooks>,
     data_dir: &Path,
     path_env: Option<&OsStr>,
     req: &AuditRequest,
     on_event: F,
+) -> Result<AuditStarted, AuditStartError>
+where
+    F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
+{
+    start_audit_with(pty, locks, hooks, data_dir, path_env, req, on_event, &REAL)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_audit_with<F>(
+    pty: &PtyManager,
+    locks: &Arc<ProjectLocks>,
+    hooks: &Arc<Hooks>,
+    data_dir: &Path,
+    path_env: Option<&OsStr>,
+    req: &AuditRequest,
+    on_event: F,
+    seams: &Seams,
 ) -> Result<AuditStarted, AuditStartError>
 where
     F: Fn(PtyEvent) -> bool + Send + Sync + 'static,
@@ -163,17 +199,24 @@ where
         return Err(AuditStartError::NotAuditor);
     }
     let claude = command::find_claude_exe(path_env)?;
-    let first = locate(req.path, req.slug)?;
 
-    // Reserva atómica (desarrollo terminado, una auditoría por worktree, auditor libre).
+    // El lock del proyecto (el de aplicar/descartar/rechazar) se toma SOLO para ubicar y
+    // reservar, y se suelta apenas hay reserva: desde ahí `worktree_busy` frena esas
+    // acciones, y antes de la reserva ninguna puede estar a medias sobre la tarea.
     let task_id = next_audit_id();
-    hooks
-        .reserve_audit(&task_id, &root, &first.worktree, &member.id)
-        .map_err(|e| match e {
-            AuditReserveError::NotFinished => AuditStartError::NotFinished,
-            AuditReserveError::AuditBusy => AuditStartError::AuditBusy,
-            AuditReserveError::MemberBusy => AuditStartError::MemberBusy,
-        })?;
+    let first = {
+        let _guard = lock_project(locks, req.path)?;
+        let first = locate(req.path, req.slug)?;
+        // Reserva atómica (desarrollo terminado, una auditoría por worktree, auditor libre).
+        hooks
+            .reserve_audit(&task_id, &root, &first.worktree, &member.id)
+            .map_err(|e| match e {
+                AuditReserveError::NotFinished => AuditStartError::NotFinished,
+                AuditReserveError::AuditBusy => AuditStartError::AuditBusy,
+                AuditReserveError::MemberBusy => AuditStartError::MemberBusy,
+            })?;
+        first
+    };
     // Desde acá todo lo deshace `AuditCleanup` (o `release_task` si falla el token).
     let token = hooks.begin_task(&task_id).map_err(|_| {
         hooks.release_task(&task_id);
@@ -198,12 +241,18 @@ where
 
     // El worktree se ubica de nuevo JUSTO antes del diff, sin nada en el medio: tiene
     // que ser el mismo que se reservó (si lo borraron o lo cambiaron, no se audita).
-    let loc = locate(req.path, req.slug)?;
+    let loc = (seams.relocate)(req)?;
     if !same_path(&loc.worktree, &first.worktree) {
         return Err(AuditStartError::TaskGone);
     }
+    // Un worktree de verdad tiene su `.git` (archivo). Si aplicar terminó el merge pero la
+    // limpieza quedó a medias, la carpeta ya no lo tiene y git correría contra la raíz:
+    // el diff mostraría restos como "archivos nuevos". La tarea ya está decidida.
+    if !loc.worktree.join(".git").is_file() {
+        return Err(AuditStartError::TaskGone);
+    }
     let diff_dir = audit::prepare_diff(data_dir, &data_dir.join("empty-hooks"), &loc, &task_id)?;
-    let args = command::build_audit_args(member, &cleanup.file, &diff_dir)?;
+    let args = (seams.build_args)(member, &cleanup.file, &diff_dir)?;
 
     let launch = Launch {
         program: claude,
@@ -224,6 +273,7 @@ pub async fn audit_start(
     app: AppHandle,
     state: State<'_, Arc<PtyManager>>,
     hooks: State<'_, HooksState>,
+    locks: State<'_, Arc<ProjectLocks>>,
     path: String,
     slug: String,
     audit_id: String,
@@ -234,6 +284,7 @@ pub async fn audit_start(
     let dir = projects::data_dir(&app)?;
     let pty = state.inner().clone();
     let hooks = hooks.0.clone().ok_or(AuditStartError::Hooks)?;
+    let locks = locks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let req = AuditRequest {
             path: &path,
@@ -243,9 +294,15 @@ pub async fn audit_start(
             cols,
         };
         let path_env = std::env::var_os("PATH");
-        start_audit(&pty, &hooks, &dir, path_env.as_deref(), &req, move |ev| {
-            on_event.send(ev).is_ok()
-        })
+        start_audit(
+            &pty,
+            &locks,
+            &hooks,
+            &dir,
+            path_env.as_deref(),
+            &req,
+            move |ev| on_event.send(ev).is_ok(),
+        )
     })
     .await
     .map_err(|_| AuditStartError::Interrupted)?
