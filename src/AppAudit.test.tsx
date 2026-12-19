@@ -244,7 +244,7 @@ describe("Auditar en la app", () => {
     });
     expect(fx.auditStart).toHaveBeenCalledTimes(2);
     expect(term.insts).toHaveLength(3);
-    expect(term.insts[1].desmontada).toBe(true);
+    await waitFor(() => expect(term.insts[1].desmontada).toBe(true));
   });
 
   it("un error de Rust (not_finished) no deja la auditoría colgada: se puede reintentar", async () => {
@@ -277,7 +277,7 @@ describe("Auditar en la app", () => {
     await screen.findByRole("dialog");
     fireEvent.click(boton("Cerrar y cambiar"));
     await screen.findByRole("button", { name: "otro" });
-    expect(term.insts.every((i) => i.desmontada)).toBe(true);
+    await waitFor(() => expect(term.insts.every((i) => i.desmontada)).toBe(true));
   });
 
   it("el riel muestra al auditor en vivo con los eventos de su a-N; los ajenos se ignoran", async () => {
@@ -463,7 +463,7 @@ describe("carreras de audit_start", () => {
     await screen.findByRole("dialog");
     fireEvent.click(boton("Cerrar y cambiar"));
     await screen.findByRole("button", { name: "otro" });
-    expect(term.insts.every((i) => i.desmontada)).toBe(true);
+    await waitFor(() => expect(term.insts.every((i) => i.desmontada)).toBe(true));
     await act(async () => {
       responder({ pty_id: "p-tarde", task_id: "a-7" });
       await Promise.all(term.launches);

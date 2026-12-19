@@ -1327,14 +1327,16 @@ mod tests {
         discard_worktree(&nadie, &siempre, &hooks, r.to_str().unwrap(), slug)
     }
 
-    /// `mklink /J`; `false` si no se pudo (el test se omite).
+    /// `mklink /J`; si falla, el test falla (no se saltea en verde).
     fn junction(link: &Path, destino: &Path) -> bool {
-        std::process::Command::new("cmd")
+        let ok = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
             .arg(link)
             .arg(destino)
             .output()
-            .is_ok_and(|o| o.status.success())
+            .is_ok_and(|o| o.status.success());
+        assert!(ok, "mklink /J falló: {link:?}");
+        ok
     }
 
     fn ramas(r: &Path) -> String {
@@ -2769,5 +2771,148 @@ mod tests {
         g(&r, &["checkout", "-q", "-b", "worktree-uso"]);
         assert_eq!(desc(&t, &r, "uso"), Err(ChangesError::Branch));
         assert!(ramas(&r).contains("worktree-uso"));
+    }
+
+    // ---- worktree atado a su propio repo (T4.5) ----
+
+    /// Reescribe el `.git` del worktree como lo haría un agente: `gitdir: <destino>`.
+    fn apuntar_git(wt: &Path, destino: &Path) {
+        let ruta = destino.to_str().unwrap().replace('\\', "/");
+        std::fs::write(wt.join(".git"), format!("gitdir: {ruta}\n")).unwrap();
+    }
+
+    /// HEAD y estado completo de la raíz.
+    fn estado_raiz(r: &Path) -> (String, String) {
+        (
+            salida(r, &["rev-parse", "HEAD"]),
+            salida(r, &["status", "--porcelain"]),
+        )
+    }
+
+    #[test]
+    fn git_hacia_la_raiz_no_es_tarea_y_la_raiz_no_cambia() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        identidad(&r);
+        put(&wt, "mod.txt", b"1\nDOS\n3\n");
+        put(&wt, "nuevo.txt", b"n\n");
+        assert!(locate(r.to_str().unwrap(), "tarea").is_ok());
+        apuntar_git(&wt, &r.join(".git"));
+        let antes = (estado_raiz(&r), raiz(&r), ramas(&r));
+        let p = r.to_str().unwrap();
+        assert_eq!(locate(p, "tarea").err(), Some(ChangesError::NoWorktree));
+        assert_eq!(ap(&t, &r), Err(ChangesError::NoWorktree));
+        assert_eq!(rej(&t, &r, "mod.txt"), Err(ChangesError::NoWorktree));
+        assert_eq!(rej(&t, &r, "nuevo.txt"), Err(ChangesError::NoWorktree));
+        assert_eq!(antes, (estado_raiz(&r), raiz(&r), ramas(&r)));
+        // Descartar no corre git en el worktree: sigue funcionando.
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+    }
+
+    #[test]
+    fn git_hacia_otro_worktree_del_mismo_repo_no_es_tarea() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(
+            &r,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                ".claude/worktrees/otra",
+                "-b",
+                "worktree-otra",
+            ],
+        );
+        let p = r.to_str().unwrap();
+        assert!(locate(p, "otra").is_ok());
+        put(&wt, "nuevo.txt", b"n\n");
+        apuntar_git(&wt, &r.join(".git").join("worktrees").join("otra"));
+        let antes = estado_raiz(&r);
+        assert_eq!(locate(p, "tarea").err(), Some(ChangesError::NoWorktree));
+        assert_eq!(rej(&t, &r, "nuevo.txt"), Err(ChangesError::NoWorktree));
+        assert_eq!(antes, estado_raiz(&r));
+        // La otra tarea sigue intacta y la dañada se descarta.
+        assert!(locate(p, "otra").is_ok());
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && ramas(&r).contains("worktree-otra"));
+    }
+
+    /// Con rutas relativas (`worktree add --relative-paths`, git 2.48+) la tarea se rechaza
+    /// y se aplica normalmente.
+    #[test]
+    fn worktree_con_rutas_relativas_se_rechaza_y_se_aplica() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(&r, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
+        g(&r, &["branch", "-D", "worktree-tarea"]);
+        let out = git_command(&r)
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                "--relative-paths",
+                ".claude/worktrees/tarea",
+                "-b",
+                "worktree-tarea",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "este git no soporta `worktree add --relative-paths` (hace falta 2.48 o mas)"
+        );
+        put(&wt, "nuevo.txt", b"n\n");
+        put(&wt, "mod.txt", b"1\nDOS\n3\n");
+        rej(&t, &r, "nuevo.txt").unwrap();
+        assert!(!wt.join("nuevo.txt").exists());
+        ap(&t, &r).unwrap();
+        assert_eq!(leer(&r.join("mod.txt")), "1\nDOS\n3\n");
+    }
+
+    #[test]
+    fn git_hacia_una_carpeta_inventada_no_es_tarea() {
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        let falsa = t.path().join("falsa");
+        std::fs::create_dir_all(&falsa).unwrap();
+        apuntar_git(&wt, &falsa);
+        assert_eq!(
+            locate(r.to_str().unwrap(), "tarea").err(),
+            Some(ChangesError::NoWorktree)
+        );
+    }
+
+    /// Si falla el borrado de la carpeta, la entrada sigue bloqueada (un `prune` no se la
+    /// lleva) y reintentar completa. Falla si `worktree unlock` vuelve a ir ANTES de borrar.
+    #[test]
+    fn descartar_con_un_archivo_abierto_deja_la_entrada_bloqueada_y_reintentar_completa() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = TempDir::new();
+        let (r, wt) = setup(&t);
+        g(
+            &r,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "claude",
+                wt.to_str().unwrap(),
+            ],
+        );
+        put(&wt, "abierto.txt", b"x\n");
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(wt.join("abierto.txt"))
+            .unwrap();
+        assert_eq!(desc(&t, &r, "tarea"), Err(ChangesError::GitError));
+        assert!(salida(&r, &["worktree", "list", "--porcelain"]).contains("locked"));
+        assert!(wt.exists() && ramas(&r).contains("worktree-tarea"));
+        drop(handle);
+        desc(&t, &r, "tarea").unwrap();
+        assert!(!wt.exists() && !ramas(&r).contains("worktree-tarea"));
+        assert!(!salida(&r, &["worktree", "list", "--porcelain"]).contains("tarea"));
     }
 }
