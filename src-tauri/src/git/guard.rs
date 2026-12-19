@@ -95,7 +95,7 @@ fn has_worktree_config(dir: &Path) -> Result<bool, ChangesError> {
 /// `git_programs` con los nombres (ordenados, sin repetir, sin valores). La config global
 /// y la del sistema no se miran: ahí viven LFS y la firma de Danilo. Con `--local` git no
 /// sigue `include.path`, por eso esas claves también cuentan: podrían traer cualquier cosa.
-pub(super) fn check_programs(dirs: &[&Path]) -> Result<(), ChangesError> {
+pub(crate) fn check_programs(dirs: &[&Path]) -> Result<(), ChangesError> {
     let mut keys = BTreeSet::new();
     for dir in dirs {
         let mut all = config_keys(dir, "--local")?;

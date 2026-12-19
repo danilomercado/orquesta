@@ -6,17 +6,25 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::command::DIFF_FILE;
-use crate::git::changes::Located;
+use crate::git::changes::{ChangesError, Located};
+use crate::git::guard::check_programs;
 use crate::projects::{ProjectError, canonical, git_command, same_path};
 use serde::Serialize;
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// Tope del diff en bytes; si se pasa se corta y se agrega `TRUNCATED`.
 pub const MAX_DIFF: usize = 2 * 1024 * 1024;
 const TRUNCATED: &str = "\n[DIFF TRUNCADO: se superó el tope de tamaño; faltan cambios]\n";
 const MAX_ID: usize = 64;
+/// Tiempo máximo de cada comando git.
+const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Tope de la lista de archivos nuevos.
+const MAX_LIST: usize = 16 * 1024 * 1024;
 const AUDITS: &str = "audits";
 const TMP_INDEX: &str = "index.tmp";
 
@@ -28,6 +36,10 @@ pub enum AuditError {
     InvalidTaskId,
     GitMissing,
     GitError,
+    /// Un comando git pasó el tiempo máximo y se mató.
+    GitTimeout,
+    /// La config local de git define programas que se ejecutarían (filtros, etc.).
+    GitPrograms,
     /// La carpeta de auditoría no es la esperada (junction, symlink o fuera de `audits`).
     UnsafeDir,
     Io,
@@ -57,34 +69,80 @@ fn audits_root(data_dir: &Path, create: bool) -> Result<Option<PathBuf>, AuditEr
     }
 }
 
+/// Límites de una corrida de git: bytes de stdout y tiempo total.
+#[derive(Clone, Copy)]
+struct Limits {
+    max: usize,
+    timeout: Duration,
+}
+
 /// Corre git con el índice temporal y devuelve a lo sumo `max + 1` bytes de stdout.
-fn git_capture(wt: &Path, index: &Path, args: &[&str], max: usize) -> Result<Vec<u8>, AuditError> {
+/// `input` va por stdin. Si pasa `timeout` se mata el proceso (`git_timeout`).
+fn git_capture(
+    wt: &Path,
+    index: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    lim: Limits,
+) -> Result<Vec<u8>, AuditError> {
     let mut cmd = git_command(wt);
     cmd.env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_INDEX_FILE", index)
         .arg("--no-optional-locks")
         .arg("--no-pager")
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    let deadline = Instant::now() + lim.timeout;
     let mut child = spawn(&mut cmd)?;
-    let mut buf = Vec::new();
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        // Los comandos con stdin (`add`) no escriben a stdout: no hay interbloqueo.
+        // Si git ya salió, el error de escritura se ve en su código de salida.
+        let _ = stdin.write_all(data);
+    }
     let mut out = child.stdout.take().ok_or(AuditError::GitError)?;
-    let read = (&mut out).take(max as u64 + 1).read_to_end(&mut buf);
+    let (tx, rx) = mpsc::channel();
+    let max = lim.max;
+    // Hilo lector: así el tiempo máximo se vigila desde acá sin quedar bloqueado.
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let r = (&mut out).take(max as u64 + 1).read_to_end(&mut buf);
+        let _ = tx.send(r.map(|_| buf));
+    });
+    let left = deadline.saturating_duration_since(Instant::now());
+    let Ok(read) = rx.recv_timeout(left) else {
+        return Err(kill_timeout(&mut child));
+    };
     // Si ya hay de más, se corta el proceso: no hace falta el resto.
-    let cut = buf.len() > max;
-    drop(out);
+    let cut = read.as_ref().is_ok_and(|b| b.len() > max);
     if cut {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|_| AuditError::GitError)?;
-    read.map_err(|_| AuditError::GitError)?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return Err(kill_timeout(&mut child)),
+            Err(_) => return Err(AuditError::GitError),
+        }
+    };
+    let buf = read.map_err(|_| AuditError::GitError)?;
     if cut || status.success() {
         Ok(buf)
     } else {
         Err(AuditError::GitError)
     }
+}
+
+fn kill_timeout(child: &mut std::process::Child) -> AuditError {
+    let _ = child.kill();
+    let _ = child.wait();
+    AuditError::GitTimeout
 }
 
 fn spawn(cmd: &mut Command) -> Result<std::process::Child, AuditError> {
@@ -94,27 +152,108 @@ fn spawn(cmd: &mut Command) -> Result<std::process::Child, AuditError> {
     })
 }
 
-/// Diff de todo lo que la tarea cambió contra su base. Truco: un índice temporal
-/// (`GIT_INDEX_FILE`) que parte de la base; `add -A` le suma el estado actual del
-/// árbol (commiteado, sin commitear y archivos nuevos, respetando `.gitignore`);
-/// `diff --cached <base>` compara ambos. El índice real nunca se lee ni se escribe.
-fn make_diff(loc: &Located, index: &Path, max: usize) -> Result<Vec<u8>, AuditError> {
+/// Rutas (cada una terminada en NUL) de los archivos que el índice temporal no conoce:
+/// los sin seguimiento y los que la rama de la tarea agregó respecto de la base.
+fn new_paths(loc: &Located, index: &Path, lim: Limits) -> Result<Vec<u8>, AuditError> {
+    let big = Limits {
+        max: MAX_LIST,
+        ..lim
+    };
     let wt = &loc.worktree;
-    git_capture(wt, index, &["read-tree", &loc.base], max)?;
-    git_capture(wt, index, &["add", "-A"], max)?;
+    // Contra el índice temporal (= base), todo lo que no está en la base es "sin
+    // seguimiento", también lo commiteado en la rama (salvo si lo tapa `.gitignore`).
+    let others = git_capture(
+        wt,
+        index,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        None,
+        big,
+    )?;
+    // Agregados en la rama aunque estén ignorados: se piden aparte.
+    let added = git_capture(
+        wt,
+        index,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--diff-filter=A",
+            "--no-renames",
+            "--no-ext-diff",
+            &loc.base,
+            "HEAD",
+            "--",
+        ],
+        None,
+        big,
+    )?;
+    if others.len() > MAX_LIST || added.len() > MAX_LIST {
+        return Err(AuditError::GitError);
+    }
+    let split = |v: &'_ [u8]| -> Vec<Vec<u8>> {
+        v.split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let mut set: BTreeSet<Vec<u8>> = split(&others).into_iter().collect();
+    for p in split(&added) {
+        // Un agregado que ya no está en el árbol no aparece en el diff: se omite.
+        if std::str::from_utf8(&p).is_ok_and(|s| wt.join(s).symlink_metadata().is_ok()) {
+            set.insert(p);
+        }
+    }
+    let mut out = Vec::new();
+    for p in set {
+        out.extend_from_slice(&p);
+        out.push(0);
+    }
+    Ok(out)
+}
+
+/// Diff de todo lo que la tarea cambió contra su base, sin escribir objetos en el `.git`
+/// del cliente. Índice temporal (`GIT_INDEX_FILE`) con el árbol de la base; los archivos
+/// nuevos se marcan con `add --intent-to-add` (entrada vacía en el índice, "voy a
+/// agregarlo": no guarda el contenido); y `git diff <base>` compara el árbol de trabajo
+/// contra la base calculando los hashes en memoria. El índice real no se toca.
+fn make_diff(loc: &Located, index: &Path, lim: Limits) -> Result<Vec<u8>, AuditError> {
+    // Justo antes de usar git: la config local pudo cambiar desde `locate`.
+    check_programs(&[&loc.root, &loc.worktree]).map_err(|e| match e {
+        ChangesError::GitPrograms { .. } => AuditError::GitPrograms,
+        _ => AuditError::GitError,
+    })?;
+    let (wt, max) = (&loc.worktree, lim.max);
+    git_capture(wt, index, &["read-tree", &loc.base], None, lim)?;
+    let paths = new_paths(loc, index, lim)?;
+    if !paths.is_empty() {
+        git_capture(
+            wt,
+            index,
+            &[
+                "--literal-pathspecs",
+                "add",
+                "--intent-to-add",
+                "--force",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            Some(&paths),
+            lim,
+        )?;
+    }
     let mut diff = git_capture(
         wt,
         index,
         &[
             "diff",
-            "--cached",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
             &loc.base,
             "--",
         ],
-        max,
+        None,
+        lim,
     )?;
     if diff.len() > max {
         diff.truncate(max);
@@ -130,14 +269,18 @@ fn make_diff(loc: &Located, index: &Path, max: usize) -> Result<Vec<u8>, AuditEr
 /// Genera `<datos>/audits/<task_id>/cambios.diff` y devuelve la carpeta canónica
 /// (sin `\\?\`), lista para `build_audit_args`. Si la carpeta existe se reemplaza.
 pub fn prepare_diff(data_dir: &Path, loc: &Located, task_id: &str) -> Result<PathBuf, AuditError> {
-    prepare_with(data_dir, loc, task_id, MAX_DIFF)
+    let lim = Limits {
+        max: MAX_DIFF,
+        timeout: GIT_TIMEOUT,
+    };
+    prepare_with(data_dir, loc, task_id, lim)
 }
 
 fn prepare_with(
     data_dir: &Path,
     loc: &Located,
     task_id: &str,
-    max: usize,
+    lim: Limits,
 ) -> Result<PathBuf, AuditError> {
     if !valid_task_id(task_id) {
         return Err(AuditError::InvalidTaskId);
@@ -151,11 +294,16 @@ fn prepare_with(
         return Err(AuditError::UnsafeDir);
     }
     let index = real.join(TMP_INDEX);
-    let diff = make_diff(loc, &index, max);
+    let res = make_diff(loc, &index, lim)
+        .and_then(|d| std::fs::write(real.join(DIFF_FILE), d).map_err(|_| AuditError::Io));
     // El índice temporal (y su lock, si quedó) no es parte de lo que ve el auditor.
     let _ = std::fs::remove_file(&index);
     let _ = std::fs::remove_file(real.join(format!("{TMP_INDEX}.lock")));
-    std::fs::write(real.join(DIFF_FILE), diff?).map_err(|_| AuditError::Io)?;
+    if let Err(e) = res {
+        // Sin carpeta parcial: se borra con el mismo borrado seguro.
+        let _ = remove_dir(&audits, &dir);
+        return Err(e);
+    }
     Ok(real)
 }
 
@@ -261,7 +409,7 @@ mod tests {
         let (_t, data, loc, wt) = entorno();
         let grande: String = (0..500).map(|i| format!("linea {i}\n")).collect();
         put(&wt, "grande.txt", grande.as_bytes());
-        let dir = prepare_with(&data, &loc, "t-4", 1000).unwrap();
+        let dir = prepare_with(&data, &loc, "t-4", limites(1000)).unwrap();
         let d = texto(&dir);
         assert!(d.ends_with(TRUNCATED));
         assert!(d.len() <= 1000 + TRUNCATED.len());
@@ -355,5 +503,133 @@ mod tests {
         assert_eq!(prepare_diff(&data, &loc, "t-9"), Err(AuditError::UnsafeDir));
         assert_eq!(remove_diff(&data, "t-9"), Err(AuditError::UnsafeDir));
         assert!(afuera.join("t-9").join("dato.txt").exists());
+    }
+
+    fn limites(max: usize) -> Limits {
+        Limits {
+            max,
+            timeout: GIT_TIMEOUT,
+        }
+    }
+
+    fn sueltos(root: &Path) -> u32 {
+        let o = git_command(root)
+            .args(["count-objects", "-v"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("count: "))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn no_escribe_objetos_en_el_git_del_cliente() {
+        let (_t, data, loc, wt) = entorno();
+        put(&wt, "mod.txt", b"cambiado\n");
+        put(&wt, "nuevo_c.txt", b"commiteado\n");
+        commit_all(&wt, "tarea");
+        put(&wt, "sin_seg.txt", b"sin seguimiento\n");
+        put(&wt, "otro/hondo.txt", b"hondo\n");
+        let antes = sueltos(&loc.root);
+        let dir = prepare_diff(&data, &loc, "t-10").unwrap();
+        let d = texto(&dir);
+        assert!(d.contains("+++ b/sin_seg.txt") && d.contains("+++ b/otro/hondo.txt"));
+        assert!(d.contains("+++ b/nuevo_c.txt"));
+        // A lo sumo el blob vacío de `--intent-to-add`.
+        assert!(sueltos(&loc.root) <= antes + 1, "se escribieron blobs");
+    }
+
+    #[test]
+    fn agregado_en_la_rama_e_ignorado_aparece() {
+        let (_t, data, loc, wt) = entorno();
+        put(&wt, ".gitignore", b"*.log\n");
+        put(&wt, "forzado.log", b"forzado\n");
+        g(&wt, &["add", "-f", ".gitignore", "forzado.log"]);
+        g(&wt, &["commit", "-q", "-m", "tarea"]);
+        put(&wt, "ruido.log", b"ruido\n");
+        let d = texto(&prepare_diff(&data, &loc, "t-11").unwrap());
+        assert!(d.contains("+++ b/forzado.log"));
+        assert!(!d.contains("ruido.log"));
+    }
+
+    #[test]
+    fn un_filtro_agregado_despues_de_locate_frena_y_no_corre() {
+        let (t, data, loc, wt) = entorno();
+        put(&wt, ".gitattributes", b"* filter=x\n");
+        put(&wt, "nuevo.txt", b"n\n");
+        let marca = t.path().join("marca.txt");
+        let ruta = marca
+            .to_str()
+            .unwrap()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let clean = format!("echo corrio > '{ruta}' && cat");
+        g(&loc.root, &["config", "filter.x.clean", &clean]);
+        assert_eq!(
+            prepare_diff(&data, &loc, "t-12"),
+            Err(AuditError::GitPrograms)
+        );
+        assert!(!marca.exists(), "el filtro corrió");
+        assert!(!data.join(AUDITS).join("t-12").exists());
+    }
+
+    #[test]
+    fn git_que_se_cuelga_se_mata_con_git_timeout() {
+        let (_t, data, loc, _wt) = entorno();
+        let lim = Limits {
+            max: 100,
+            timeout: Duration::from_millis(300),
+        };
+        let idx = data.join("i.tmp");
+        let t0 = Instant::now();
+        let r = git_capture(
+            &loc.worktree,
+            &idx,
+            &["-c", "alias.dormir=!sleep 20", "dormir"],
+            None,
+            lim,
+        );
+        assert_eq!(r, Err(AuditError::GitTimeout));
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        // Con el tiempo normal el mismo helper anda.
+        let ok = git_capture(&loc.worktree, &idx, &["--version"], None, limites(100));
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn git_que_falla_no_deja_carpeta_ni_restos() {
+        let (_t, data, mut loc, _wt) = entorno();
+        loc.base = "1".repeat(40);
+        assert_eq!(prepare_diff(&data, &loc, "t-13"), Err(AuditError::GitError));
+        let audits = canonical(&data).unwrap().join(AUDITS);
+        assert!(!audits.join("t-13").exists());
+        assert!(std::fs::read_dir(&audits).unwrap().next().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_en_la_carpeta_de_la_tarea_se_rechaza() {
+        let (t, data, loc, _wt) = entorno();
+        let audits = canonical(&data).unwrap().join(AUDITS);
+        std::fs::create_dir_all(&audits).unwrap();
+        let afuera = t.path().join("afuera2");
+        std::fs::create_dir_all(&afuera).unwrap();
+        std::fs::write(afuera.join("dato.txt"), "x").unwrap();
+        let o = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(audits.join("t-14"))
+            .arg(&afuera)
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        assert_eq!(
+            prepare_diff(&data, &loc, "t-14"),
+            Err(AuditError::UnsafeDir)
+        );
+        assert_eq!(remove_diff(&data, "t-14"), Err(AuditError::UnsafeDir));
+        assert!(afuera.join("dato.txt").exists());
     }
 }
