@@ -154,7 +154,7 @@ afterEach(cleanup);
 describe("App (layout vacío)", () => {
   it("muestra la marca y las cuatro zonas", async () => {
     await renderConProyecto();
-    expect(screen.getByText("Orquesta")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Orquesta" })).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Equipo" })).toBeTruthy();
     expect(screen.getByRole("main")).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Auditoría" })).toBeTruthy();

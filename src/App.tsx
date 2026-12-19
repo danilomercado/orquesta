@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import lockup from "../design/logo/orquesta-lockup.svg";
 import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
 import { BloquesDiff } from "./features/changes/BloquesDiff";
@@ -48,28 +49,6 @@ export function etapaActual(t: {
   if (t.auditoria?.estado === "corriendo") return 1;
   if (t.estado === "terminada") return 2;
   return 0;
-}
-
-function Mark() {
-  return (
-    <svg viewBox="0 0 64 64" aria-hidden="true">
-      <mask id="mark-cruce" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-        <rect width="64" height="64" fill="#000" />
-        <circle cx="24" cy="32" r="15" fill="none" stroke="#fff" strokeWidth="9" />
-      </mask>
-      <circle cx="24" cy="32" r="15" fill="none" stroke="var(--agent-orange)" strokeWidth="9" />
-      <circle cx="40" cy="32" r="15" fill="none" stroke="var(--agent-blue)" strokeWidth="9" />
-      <circle
-        cx="40"
-        cy="32"
-        r="15"
-        fill="none"
-        stroke="var(--ink-x)"
-        strokeWidth="9"
-        mask="url(#mark-cruce)"
-      />
-    </svg>
-  );
 }
 
 /** Vertical cuando alto > ancho (DESIGN.md: por orientación, no por breakpoints de ancho). */
@@ -335,8 +314,7 @@ function App() {
     <div className={vertical ? "app portrait" : "app"} data-testid="app">
       <header className="titlebar">
         <div className="brand">
-          <Mark />
-          Orquesta
+          <img src={lockup} alt="Orquesta" />
         </div>
         <ProjectMenu project={project} flow={flow} recientes={recientes} />
       </header>

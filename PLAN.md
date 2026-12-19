@@ -733,8 +733,10 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Estado: hecho
 
 ### T6.4 Avatares, logo y animaciones
-- Detalle: foto o iniciales por agente, logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
-- Estado: pendiente
+- Detalle: iniciales por agente (la foto queda para después: pide formato persistido y Rust), logo de `design/logo/` (texto del logotipo pasado a trazos), pulso solo mientras trabaja, `prefers-reduced-motion`.
+- Hecho: `Avatar.tsx` (iniciales y contraste WCAG) en el equipo y en "Nueva tarea"; lockup SVG en la cabecera; pulso único en `.dot.trabajando` y anillo fijo con movimiento reducido.
+- Anotado: usar `orquesta-appicon.svg` para los íconos de Tauri queda para T7.1.
+- Estado: hecho
 
 ## Fase 7: cierre
 
