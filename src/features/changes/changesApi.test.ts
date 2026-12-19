@@ -9,10 +9,13 @@ import {
   changesDiscard,
   changesErrorMessage,
   changesFile,
+  changesHunks,
   changesList,
   changesReject,
+  changesRejectHunk,
   esApplied,
   esChanges,
+  esFileHunks,
   esFileVersions,
   esVersion,
 } from "./changesApi";
@@ -169,6 +172,8 @@ describe("changesErrorMessage de las acciones", () => {
     "branch_changed",
     "busy",
     "project_busy",
+    "hunk",
+    "too_large",
     "no_worktree",
     "git_error",
     "git_missing",
@@ -259,5 +264,81 @@ describe("limpio", () => {
     expect(r.endsWith("…")).toBe(true);
     expect(r.startsWith("😀".repeat(200))).toBe(true);
     expect(limpio("a".repeat(200))).toBe("a".repeat(200));
+  });
+});
+
+const HK = { id: "ab12-0", old_start: 3, old_lines: 7, new_start: 3, new_lines: 8, fn: "login()" };
+
+describe("esFileHunks", () => {
+  it("acepta la forma de Rust, con fn texto o null", () => {
+    expect(esFileHunks({ whole: false, hunks: [HK, { ...HK, id: "ab12-1", fn: null }] })).toBe(
+      true,
+    );
+    expect(esFileHunks({ whole: true, hunks: [] })).toBe(true);
+  });
+
+  it("ignora campos de más y rechaza campos que faltan o de otro tipo", () => {
+    expect(esFileHunks({ whole: false, hunks: [{ ...HK, extra: 1 }], otro: true })).toBe(true);
+    for (const campo of Object.keys(HK)) {
+      const sin: Record<string, unknown> = { ...HK };
+      delete sin[campo];
+      expect(esFileHunks({ whole: false, hunks: [sin] }), campo).toBe(false);
+    }
+    // `fn` ausente (undefined) no vale: Rust lo manda como null.
+    expect(esFileHunks({ whole: false, hunks: [{ ...HK, fn: undefined }] })).toBe(false);
+  });
+
+  it.each([
+    ["null", null],
+    ["sin whole", { hunks: [] }],
+    ["whole texto", { whole: "si", hunks: [] }],
+    ["hunks no es lista", { whole: false, hunks: {} }],
+    ["id vacío", { whole: false, hunks: [{ ...HK, id: "" }] }],
+    ["id número", { whole: false, hunks: [{ ...HK, id: 3 }] }],
+    ["rango negativo", { whole: false, hunks: [{ ...HK, old_start: -1 }] }],
+    ["rango decimal", { whole: false, hunks: [{ ...HK, new_lines: 1.5 }] }],
+    ["fn número", { whole: false, hunks: [{ ...HK, fn: 5 }] }],
+    ["un hunk nulo", { whole: false, hunks: [null] }],
+  ])("rechaza %s", (_n, v) => expect(esFileHunks(v)).toBe(false));
+});
+
+describe("changesHunks y changesRejectHunk", () => {
+  it("piden los comandos con los argumentos que espera Tauri (hunkId, no hunk_id)", async () => {
+    h.invoke.mockResolvedValueOnce({ whole: false, hunks: [HK] });
+    await expect(changesHunks("C:/p", "s1", "a.ts")).resolves.toEqual({
+      whole: false,
+      hunks: [HK],
+    });
+    expect(h.invoke).toHaveBeenLastCalledWith("changes_hunks", {
+      path: "C:/p",
+      slug: "s1",
+      file: "a.ts",
+    });
+    h.invoke.mockResolvedValueOnce(null);
+    await expect(changesRejectHunk("C:/p", "s1", "a.ts", "ab12-0")).resolves.toBeUndefined();
+    expect(h.invoke).toHaveBeenLastCalledWith("changes_reject_hunk", {
+      path: "C:/p",
+      slug: "s1",
+      file: "a.ts",
+      hunkId: "ab12-0",
+    });
+  });
+
+  it("una respuesta con forma rara es un error", async () => {
+    h.invoke.mockResolvedValueOnce({ whole: false });
+    await expect(changesHunks("C:/p", "s1", "a.ts")).rejects.toEqual({ kind: "forma" });
+  });
+});
+
+describe("mensajes de bloque", () => {
+  it("hunk y too_large tienen texto fijo", () => {
+    expect(changesErrorMessage({ kind: "hunk" }, "rechazar_bloque")).toBe(
+      "El bloque ya no está o no se pudo revertir. Recargá la lista.",
+    );
+    expect(changesErrorMessage({ kind: "too_large" }, "listar")).toMatch(/demasiado grande/);
+    expect(changesErrorMessage({ kind: "git_error" }, "rechazar_bloque")).toMatch(/bloque/);
+    expect(changesErrorMessage({ kind: "x" }, "rechazar_bloque")).toBe(
+      "No se pudo rechazar el bloque.",
+    );
   });
 });

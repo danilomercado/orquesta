@@ -94,6 +94,58 @@ export const changesList = (path: string, slug: string) =>
 export const changesFile = (path: string, slug: string, file: string) =>
   invoke<unknown>("changes_file", { path, slug, file }).then((r) => verificar(r, esFileVersions));
 
+/** Un bloque del diff de un archivo (ver `HunkInfo` en `git/hunks.rs`). `fn` llega `null`, no ausente. */
+export interface Hunk {
+  id: string;
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  fn: string | null;
+}
+
+/** Respuesta de `changes_hunks`. `whole`: el archivo es un solo bloque (todo o nada) y `hunks` va vacía. */
+export interface FileHunks {
+  whole: boolean;
+  hunks: Hunk[];
+}
+
+const natural = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 0;
+
+function esHunk(h: unknown): h is Hunk {
+  if (typeof h !== "object" || h === null) return false;
+  const o = h as Record<string, unknown>;
+  return (
+    typeof o.id === "string" &&
+    o.id !== "" &&
+    natural(o.old_start) &&
+    natural(o.old_lines) &&
+    natural(o.new_start) &&
+    natural(o.new_lines) &&
+    (o.fn === null || typeof o.fn === "string")
+  );
+}
+
+/** Campos de más se ignoran (como en los demás validadores); faltantes o de otro tipo, no. */
+export function esFileHunks(r: unknown): r is FileHunks {
+  if (typeof r !== "object" || r === null) return false;
+  const o = r as Record<string, unknown>;
+  return typeof o.whole === "boolean" && Array.isArray(o.hunks) && o.hunks.every(esHunk);
+}
+
+/** Bloques de `file` (una de las rutas de `changesList`); Rust valida todo y regenera el diff. */
+export const changesHunks = (path: string, slug: string, file: string) =>
+  invoke<unknown>("changes_hunks", { path, slug, file }).then((r) => verificar(r, esFileHunks));
+
+/**
+ * Revierte un bloque en el worktree, sin vuelta atrás. `hunkId` es el `id` tal cual llegó de
+ * `changesHunks`; Tauri espera el argumento como `hunk_id`. Rust busca el id en un diff
+ * recién generado: si ya no está da `hunk` y no toca nada. Para archivos `whole` no sirve
+ * (da `hunk`): se usa `changesReject`.
+ */
+export const changesRejectHunk = (path: string, slug: string, file: string, hunkId: string) =>
+  invoke<unknown>("changes_reject_hunk", { path, slug, file, hunkId }).then(() => undefined);
+
 export function esApplied(r: unknown): r is Applied {
   return (
     typeof r === "object" &&
@@ -117,7 +169,7 @@ export const changesApply = (path: string, slug: string, branch: string) =>
   invoke<unknown>("changes_apply", { path, slug, branch }).then((r) => verificar(r, esApplied));
 
 /** Qué estaba haciendo la app cuando falló: algunos kinds se explican distinto según la acción. */
-export type Accion = "listar" | "rechazar" | "aplicar" | "descartar";
+export type Accion = "listar" | "rechazar" | "rechazar_bloque" | "aplicar" | "descartar";
 
 const TOPE_LISTA = 20;
 
@@ -157,6 +209,10 @@ const POR_ACCION: Record<Accion, { git: string; otro: string }> = {
     git: "git falló al rechazar el archivo. Si sigue fallando, resolvelo a mano.",
     otro: "No se pudo rechazar el archivo.",
   },
+  rechazar_bloque: {
+    git: "git falló al rechazar el bloque. Recargá la lista y revisalo.",
+    otro: "No se pudo rechazar el bloque.",
+  },
   aplicar: {
     git: "git falló al aplicar la tarea. Podés reintentar; si sigue, revisalo con git.",
     otro: "No se pudo aplicar la tarea.",
@@ -185,6 +241,10 @@ export function changesErrorMessage(e: unknown, accion: Accion = "listar"): stri
       return "Ese archivo no está entre los cambiados.";
     case "branch_changed":
       return "La rama de la raíz cambió desde que abriste la lista. Revisala y volvé a confirmar.";
+    case "hunk":
+      return "El bloque ya no está o no se pudo revertir. Recargá la lista.";
+    case "too_large":
+      return "El diff de este archivo es demasiado grande para decidirlo por bloques. Se decide entero.";
     case "busy":
       return "La tarea sigue corriendo. Esperá a que termine.";
     case "project_busy":

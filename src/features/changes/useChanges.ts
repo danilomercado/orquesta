@@ -4,8 +4,10 @@ import { validarEvento } from "../team/useAgentEvents";
 import {
   changesErrorMessage,
   changesFile,
+  changesHunks,
   changesList,
   type Changes,
+  type FileHunks,
   type FileVersions,
 } from "./changesApi";
 
@@ -28,6 +30,14 @@ interface VersionGuardada {
   n: number;
 }
 
+interface HunksGuardados {
+  key: string;
+  file: string;
+  h: FileHunks | null;
+  error: string | null;
+  n: number;
+}
+
 /**
  * Cambios de la tarea (`path` + `slug`) y las dos versiones del archivo elegido.
  * Cada resultado lleva la `key` de lo que se pidió y solo vale si coincide con la actual:
@@ -44,6 +54,7 @@ export function useChanges(
   const key = path !== null && slug !== null ? `${path}\n${slug}` : null;
   const [lista, setLista] = useState<ListaGuardada | null>(null);
   const [version, setVersion] = useState<VersionGuardada | null>(null);
+  const [hunks, setHunks] = useState<HunksGuardados | null>(null);
   const [elegido, setElegido] = useState<{ key: string; file: string } | null>(null);
   const [pedido, setPedido] = useState(0);
   const refrescar = useCallback(() => setPedido((n) => n + 1), []);
@@ -99,6 +110,30 @@ export function useChanges(
     };
   }, [key, path, slug, seleccionado, lecturaDeLista]);
 
+  // Bloques del archivo seleccionado: se releen junto con las versiones y con la misma regla
+  // de descarte. Un diff demasiado grande (`too_large`) se decide entero, como un `whole`.
+  useEffect(() => {
+    if (key === null || path === null || slug === null || seleccionado === null) return;
+    if (lecturaDeLista === null) return;
+    let vivo = true;
+    changesHunks(path, slug, seleccionado).then(
+      (h) => {
+        if (vivo)
+          setHunks((g) => ({ key, file: seleccionado, h, error: null, n: (g?.n ?? 0) + 1 }));
+      },
+      (e) => {
+        if (!vivo) return;
+        const grande = (e as { kind?: unknown } | null)?.kind === "too_large";
+        const h: FileHunks | null = grande ? { whole: true, hunks: [] } : null;
+        const error = grande ? null : changesErrorMessage(e);
+        setHunks((g) => ({ key, file: seleccionado, h, error, n: (g?.n ?? 0) + 1 }));
+      },
+    );
+    return () => {
+      vivo = false;
+    };
+  }, [key, path, slug, seleccionado, lecturaDeLista]);
+
   // Eventos en vivo de la tarea.
   useEffect(() => {
     if (key === null || !taskId || terminada) return;
@@ -138,6 +173,7 @@ export function useChanges(
 
   const v =
     version !== null && version.key === key && version.file === seleccionado ? version : null;
+  const hs = hunks !== null && hunks.key === key && hunks.file === seleccionado ? hunks : null;
   return {
     files,
     truncated: actual?.list?.truncated ?? false,
@@ -153,6 +189,9 @@ export function useChanges(
     /** Cambia con cada lectura nueva de versiones: sirve para resetear el boundary del diff. */
     lecturas: v?.n ?? 0,
     errorVersion: v?.error ?? null,
+    /** Bloques del archivo seleccionado; `null` mientras se leen o si falló. */
+    hunks: hs?.h ?? null,
+    errorHunks: hs?.error ?? null,
     refrescar,
   };
 }
