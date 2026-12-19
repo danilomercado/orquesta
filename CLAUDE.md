@@ -35,7 +35,7 @@ App de escritorio personal (Windows) para orquestar agentes de Claude Code: abr�
 - El worktree lo crea `claude --worktree <slug>`; la app no reimplementa worktrees.
 - Equipo de N agentes por proyecto (nombre, modelo, rol, color). Por tarea: como máximo un "desarrolla" y un "audita".
 - Modelos: lista cerrada `sonnet | opus | haiku` (alias de `claude --model`).
-- El rol "audita" corre siempre con `--permission-mode plan`.
+- El rol "audita" corre siempre con `--permission-mode plan` y `--tools "Read,Grep,Glob"` (sin herramientas de edición ni shell: aceptar el plan por error no le da con qué editar). No corre `git`: la app le genera el diff en un archivo temporal fuera del proyecto y le da lectura con `--add-dir`. Hay un test que verifica las tres cosas (decisión de Danilo, 2026-12-18).
 - Hooks: se pasan con `--settings` a un archivo temporal; nunca se toca `.claude/` del proyecto del cliente.
 - La lógica vive en Rust; el front solo pide acciones por comandos Tauri y muestra estado.
 

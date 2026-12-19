@@ -618,18 +618,47 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 
 ## Fase 5: auditoría
 
-### T5.1 Lanzar el auditor
-- Objetivo: el agente con rol "audita" revisa el diff cuando termina el que desarrolla.
-- Archivos: `src-tauri/src/agents/audit.rs`, botón en `DecisionBar.tsx`.
-- Detalle: `claude --model <modelo> --permission-mode plan` en el mismo worktree, con un prompt fijo de auditoría que pide un bloque JSON final con observaciones (archivo, línea, severidad, texto).
-- Tests: solo se habilita con la tarea de desarrollo terminada; el comando siempre lleva `--permission-mode plan`.
+### Fase 5: decisiones (lote 10, rama `feat/lote-10-auditoria`)
+- Motivo del cambio respecto del plan original: según la documentación de Claude Code, `--permission-mode plan` no es una barrera dura. Al terminar, aceptar el plan (o Shift+Tab en ese aviso) saca a la sesión del modo plan y empieza a editar; y un comando de shell durante el plan puede modificar archivos. `--tools` quita herramientas del contexto del modelo, y las reglas deny valen en todos los modos.
+- Decisiones de Danilo (2026-12-18, "todo lo recomendado"):
+  1. El auditor corre en una terminal interactiva (como quien desarrolla) con `--model <modelo> --permission-mode plan --tools "Read,Grep,Glob"`, con el proceso parado dentro del worktree de la tarea (sin `--worktree`: al reusar un nombre, `claude` puede resetear el worktree si está limpio).
+  2. Sin `git`: Rust genera el diff de la tarea contra su base en un archivo temporal fuera del proyecto (carpeta de datos de la app, una por auditoría, tope de tamaño) y lo habilita con `--add-dir <carpeta>`; el prompt fijo de auditoría dice qué leer. El archivo se borra al terminar la auditoría o al cerrar la tarea. Nunca se loguea su contenido.
+  3. Botón "Auditar" en la barra de decisión, habilitado solo con la tarea de desarrollo terminada (su proceso salió) y sin decidir.
+  4. Si el equipo tiene un solo "audita", se usa ese; si hay varios, se elige en un menú chico.
+  5. El auditor no cuenta para el tope de 3 tareas vivas, pero queda ocupado (`member_busy`) hasta que termine.
+  6. Mientras audita, Rust bloquea aplicar, descartar y rechazar sobre esa tarea (`worktree_busy` incluye al auditor).
+  7. Se puede volver a auditar: la nueva auditoría reemplaza las observaciones. No se persisten (como las tareas).
+  8. Observaciones: severidad (`alta`, `media`, `baja`), archivo, línea y texto; clic abre el diff en esa línea. Si el bloque JSON no es válido o falta: "Ver en la terminal".
+  - El texto final sale del campo `last_assistant_message` del hook `Stop` (documentado; no hace falta leer el transcript).
+- Pendiente con el `claude` real: que `--tools "Read,Grep,Glob"` deje al auditor sin Edit, Write ni Bash (pedirle que edite y ver que no puede), que aceptar el plan no edite, que `--add-dir` le deje leer el diff y que el `Stop` traiga `last_assistant_message`.
+
+### T5.1a Comando del auditor (Rust)
+- Archivos: `src-tauri/src/agents/command.rs` (y tests).
+- Detalle: `build_args` para `audita`: `--model`, `--permission-mode plan`, `--tools "Read,Grep,Glob"`, `--add-dir <carpeta del diff>`, `--settings`, `--` y el prompt fijo de auditoría (en Rust, no viene del front; pide un bloque JSON final con `observaciones: [{archivo, linea, severidad, texto}]`). Sin `--worktree`. El de desarrolla no cambia.
+- Tests: el comando del auditor lleva exactamente un `--permission-mode plan`, un `--tools` con exactamente `Read,Grep,Glob`, un `--add-dir`, y nunca Edit, Write, Bash, `--dangerously-skip-permissions` ni `bypassPermissions`; ruta de `--add-dir` fuera del proyecto; prompt fijo.
 - Estado: pendiente
 
-### T5.2 Panel de observaciones
-- Objetivo: ver las observaciones y saltar a su línea.
-- Archivos: `src-tauri/src/agents/findings.rs`, `src/features/audit/FindingsPanel.tsx`.
-- Detalle: leer el bloque JSON del último mensaje (transcript del hook `Stop`); si no es válido, mostrar "ver en la terminal".
-- Tests: JSON válido, inválido y vacío.
+### T5.1b Diff de la tarea en un archivo temporal (Rust)
+- Archivos: `src-tauri/src/agents/audit.rs` nuevo (y `git/` si hace falta reusar la lectura de cambios).
+- Detalle: genera el diff del worktree contra la base de la tarea (con el `git` instalado, como en `git/changes.rs`) en `<datos de la app>/audits/<task_id>/cambios.diff`, con tope de tamaño (si se pasa, se corta con aviso dentro del archivo); crea y borra la carpeta; nombres creados por la app, nunca del front.
+- Tests: diff con archivos agregados, modificados, borrados y binarios; tope; borrar dos veces; carpeta fuera del proyecto; task_id que la app no creó.
+- Estado: pendiente
+
+### T5.1c Lanzar el auditor y ocupación (Rust)
+- Archivos: `src-tauri/src/agents/mod.rs`, `src-tauri/src/hooks/mod.rs`.
+- Detalle: comando `audit_start(task_id, audit_id)`: valida que la tarea exista, que su desarrollo terminó, que no esté decidida y que el miembro sea `audita`; reserva al auditor (ocupado, sin contar para el tope de 3); genera el diff (T5.1b), arma el comando (T5.1a) y abre la PTY con cwd en el worktree canónico; al salir libera la reserva y borra el diff. `worktree_busy` cuenta al auditor, así que aplicar, descartar y rechazar dan el error de ocupado mientras audita. Errores nuevos con `kind` (`not_finished`, `not_auditor`, `member_busy`, ...).
+- Tests: auditar antes de terminar, tarea decidida, miembro que no es `audita`, auditor ocupado, aplicar mientras audita, liberación al salir y al fallar, re-auditar.
+- Estado: pendiente
+
+### T5.2a Observaciones desde el hook Stop (Rust)
+- Archivos: `src-tauri/src/agents/findings.rs` nuevo, `src-tauri/src/hooks/server.rs` (tomar `last_assistant_message` solo para auditorías, con tope de tamaño).
+- Detalle: extraer el último bloque ```json del texto, validar (lista de hasta N observaciones; `severidad` en lista cerrada; `archivo` relativo, sin `..`, dentro del worktree; `linea` entero positivo; `texto` con tope) y emitir un evento `audit-findings` con `{task_id, estado: "ok" | "invalido", observaciones}`. El texto crudo nunca va al front ni a logs.
+- Tests: JSON válido, inválido, vacío, sin bloque, varios bloques (gana el último), severidad desconocida, ruta absoluta o con `..`, campos de más, topes; JSON exacto del evento.
+- Estado: pendiente
+
+### T5.2b Botón Auditar, terminal y panel de observaciones (pantalla)
+- Archivos: `src/features/audit/auditApi.ts`, `src/features/audit/FindingsPanel.tsx`, `DecisionBar.tsx`/`App.tsx` (botón y segunda terminal). Si no entra, se parte en b1/b2.
+- Detalle: botón "Auditar" (menú si hay varios auditores), la segunda terminal de la tarea muestra al auditor, panel con observaciones por severidad; clic abre el diff en archivo y línea; "Ver en la terminal" si es inválido; aplicar/descartar/rechazar deshabilitados mientras audita.
 - Estado: pendiente
 
 ## Fase 6: voz y pulido
