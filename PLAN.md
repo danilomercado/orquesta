@@ -672,7 +672,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Si `descartadas > 0`, el panel muestra "N observaciones descartadas, ver en la terminal" (con `estado: ok` y la lista de las válidas).
 - Si la auditoría termina sin evento `audit-findings` (p. ej. el `Stop` llegó cuando ya se había cerrado), el panel muestra "Ver en la terminal".
 - Partición (solo pantalla, de corrido): b1 `auditApi.ts` (comando, mensajes por kind, validación de `audit-findings`) y estado de auditoría por tarea en `useTasks.ts` (hecha); b2 botón y menú en `DecisionBar.tsx` con aplicar/descartar/rechazar apagados mientras audita (y el equipo hacia `App` por `TeamPanel.tsx`); b3 segunda terminal por tarea en `App.tsx` y estado "Auditando…" en el riel; b4 `FindingsPanel.tsx`, el evento `audit-findings` y el salto al diff.
-- Estado: b1 hecha; b2, b3 y b4 pendientes
+- Estado: b1 y b2 hechas; b3 y b4 pendientes
 
 ## Fase 6: voz y pulido
 

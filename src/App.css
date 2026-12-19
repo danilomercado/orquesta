@@ -951,3 +951,21 @@ button.crumb {
 .tab-x:disabled {
   opacity: 0.4;
 }
+.audit-pick {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.audit-pick > .btn {
+  width: 100%;
+}
+.audit-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}

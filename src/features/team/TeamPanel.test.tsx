@@ -555,3 +555,18 @@ describe("región de estado", () => {
     expect(screen.getByRole("status").textContent).toBe("Trabajando");
   });
 });
+
+describe("TeamPanel: equipo hacia arriba", () => {
+  it("avisa el equipo leído y no avisa nada si la lectura falla", async () => {
+    const onEquipo = vi.fn();
+    render(<TeamPanel project={PA} onArrancar={() => {}} onEquipo={onEquipo} />);
+    await screen.findByText("Sonnet");
+    expect(onEquipo).toHaveBeenLastCalledWith(DEFAULT);
+    cleanup();
+    onEquipo.mockClear();
+    api.teamGet.mockRejectedValue({ kind: "io" });
+    render(<TeamPanel project={PB} onArrancar={() => {}} onEquipo={onEquipo} />);
+    await screen.findByRole("alert");
+    expect(onEquipo).not.toHaveBeenCalled();
+  });
+});

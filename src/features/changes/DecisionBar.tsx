@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { TeamMember } from "../team/teamApi";
 import { useFocoDevuelto, useModal } from "../../shared/useModal";
 import {
   changesApply,
@@ -124,6 +125,16 @@ interface Props {
   tareaViva?: boolean;
   /** Cuenta los "Actualizar" que hace Danilo a mano (no los refrescos automáticos). */
   refrescoManual?: number;
+  /** El desarrollo de la tarea terminó (su proceso salió): recién ahí se puede auditar. */
+  terminada?: boolean;
+  /** Miembros del equipo que auditan: uno = botón directo; varios = menú para elegir. */
+  auditores?: readonly Pick<TeamMember, "id" | "name">[];
+  /** Hay una auditoría corriendo en esta tarea: aplicar, descartar y rechazar esperan. */
+  auditando?: boolean;
+  /** Ya hubo una auditoría de esta tarea (el botón dice "Auditar de nuevo"). */
+  auditada?: boolean;
+  /** Danilo pidió auditar con ese miembro (Rust valida todo y puede rechazarlo). */
+  onAuditar?: (auditId: string) => void;
   /** La tarea ya se resolvió (aplicada o descartada): ningún botón sirve. */
   decision?: Decision | null;
   /** Lo que la barra recordaba de esta tarea al montarse (vive en `App`, por tarea). */
@@ -151,6 +162,11 @@ export function DecisionBar({
   cargando = false,
   tareaViva = false,
   refrescoManual = 0,
+  terminada = false,
+  auditores = [],
+  auditando = false,
+  auditada = false,
+  onAuditar,
   decision = null,
   inicial,
   onRecordar,
@@ -162,6 +178,7 @@ export function DecisionBar({
   const [ocupado, setOcupado] = useState(false);
   const [fin, setFin] = useState<Fin>(inicial?.sinLimpiar ? "sin_limpiar" : null);
   const [aviso, setAviso] = useState<Aviso | null>(null);
+  const [menu, setMenu] = useState(false);
   // Si la raíz quedó rara tras un error, Aplicar y Rechazar esperan a un "Actualizar" manual.
   const [raizEn, setRaizEn] = useState<number | null>(inicial?.raizEn ?? null);
   // `ocupado` (estado) se actualiza en el próximo render: dos clics seguidos podrían pasar
@@ -187,7 +204,22 @@ export function DecisionBar({
 
   const raizSucia = raizEn !== null && raizEn === refrescoManual;
   const cerrada = decision !== null || fin === "aplicada" || fin === "descartada";
-  const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada;
+  const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada || auditando;
+  // Auditar espera a que termine el desarrollo; con una acción en curso o auditando, tampoco.
+  const puedeAuditar =
+    path !== null &&
+    slug !== null &&
+    terminada &&
+    !tareaViva &&
+    !cerrada &&
+    !ocupado &&
+    !auditando &&
+    auditores.length > 0;
+  const auditar = (id: string) => {
+    setMenu(false);
+    if (puedeAuditar) onAuditar?.(id);
+  };
+  const etiquetaAuditar = auditada ? "Auditar de nuevo" : "Auditar";
   // Con el merge hecho pero sin limpiar, o con la raíz dudosa, solo queda Descartar.
   const soloDescartar = bloqueado || fin === "sin_limpiar" || raizSucia;
   const sinRama = typeof rama !== "string";
@@ -282,6 +314,14 @@ export function DecisionBar({
         <p className="note">El merge se hizo; falta limpiar. Podés descartar el resto.</p>
       )}
       {tareaViva && <p className="note">La tarea sigue corriendo. Esperá a que termine.</p>}
+      {auditando && (
+        <p className="note">
+          Hay una auditoría en curso. Aplicar y descartar esperan a que termine.
+        </p>
+      )}
+      {terminada && !cerrada && !tareaViva && auditores.length === 0 && (
+        <p className="note">El equipo no tiene a nadie que audite.</p>
+      )}
       {!tareaViva && ramaLarga && (
         <p className="note">
           El nombre de la rama de la raíz es demasiado largo para aplicar desde Orquesta.
@@ -296,6 +336,36 @@ export function DecisionBar({
           lista para poder aplicar.
         </p>
       )}
+      <div className="audit-pick" onKeyDown={(e) => e.key === "Escape" && setMenu(false)}>
+        <button
+          type="button"
+          className="btn"
+          disabled={!puedeAuditar}
+          aria-haspopup={auditores.length > 1 ? "menu" : undefined}
+          aria-expanded={auditores.length > 1 ? menu : undefined}
+          onClick={() => {
+            if (auditores.length === 1) auditar(auditores[0].id);
+            else setMenu((m) => !m);
+          }}
+        >
+          {etiquetaAuditar}
+        </button>
+        {menu && puedeAuditar && auditores.length > 1 && (
+          <div role="menu" aria-label="Quién audita" className="audit-menu">
+            {auditores.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitem"
+                className="btn"
+                onClick={() => auditar(m.id)}
+              >
+                {limpio(m.name)}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       <button
         type="button"
         className="btn"
