@@ -80,7 +80,7 @@ fn with_project<T>(
 /// Carpeta vacía y absoluta para `core.hooksPath`: un repo puede tener hooks que
 /// serían código ajeno. Se crea si falta y tiene que estar vacía (mismo patrón que
 /// `project_init`).
-fn check_empty_hooks(dir: &Path) -> Result<(), ChangesError> {
+pub(crate) fn check_empty_hooks(dir: &Path) -> Result<(), ChangesError> {
     if !dir.is_absolute() || std::fs::create_dir_all(dir).is_err() {
         return Err(ChangesError::GitError);
     }
