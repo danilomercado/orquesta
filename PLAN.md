@@ -643,6 +643,8 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
 - Detalle: genera el diff del worktree contra la base de la tarea (con el `git` instalado, como en `git/changes.rs`) en `<datos de la app>/audits/<task_id>/cambios.diff`, con tope de tamaño (si se pasa, se corta con aviso dentro del archivo); crea y borra la carpeta; nombres creados por la app, nunca del front.
 - Tests: diff con archivos agregados, modificados, borrados y binarios; tope; borrar dos veces; carpeta fuera del proyecto; task_id que la app no creó.
 - Estado: hecha (auditada); arreglos de la auditoría: re-chequeo de programas antes de git, diff sin escribir blobs (add -N + árbol contra base), tiempo máximo, limpieza en error; arreglos de la re-auditoría: hooksPath vacío en todo git del diff, Job Object, stdin con plazo, sin carpetas en los agregados, aviso de nombres no UTF-8
+- Anotaciones de la re-auditoría de 55c210e (aprobada; para la limpieza del cierre del lote): carrera mínima entre lanzar git y asignarlo al Job Object (arreglo: CREATE_SUSPENDED o PROC_THREAD_ATTRIBUTE_JOB_LIST); `!m.is_dir()` deja pasar junctions o symlinks a carpetas entre los agregados (test con `mklink /J` o filtrar reparse points); falta un test de que un `core.hooksPath` local del cliente no le gana al `-c`; strings con saltos de línea reales en vez de `
+` y un `status --porcelain` sin assert en los tests.
 
 ### T5.1c Lanzar el auditor y ocupación (Rust)
 - Archivos: `src-tauri/src/agents/mod.rs`, `src-tauri/src/hooks/mod.rs`.
