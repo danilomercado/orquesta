@@ -245,12 +245,6 @@ where
     if !same_path(&loc.worktree, &first.worktree) {
         return Err(AuditStartError::TaskGone);
     }
-    // Un worktree de verdad tiene su `.git` (archivo). Si aplicar terminó el merge pero la
-    // limpieza quedó a medias, la carpeta ya no lo tiene y git correría contra la raíz:
-    // el diff mostraría restos como "archivos nuevos". La tarea ya está decidida.
-    if !loc.worktree.join(".git").is_file() {
-        return Err(AuditStartError::TaskGone);
-    }
     let diff_dir = audit::prepare_diff(data_dir, &data_dir.join("empty-hooks"), &loc, &task_id)?;
     let args = (seams.build_args)(member, &cleanup.file, &diff_dir)?;
 

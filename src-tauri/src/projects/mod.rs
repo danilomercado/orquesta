@@ -127,6 +127,10 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 /// Los comandos de lectura (`rev-parse`) no corren hooks. Los que sí pueden
 /// (`commit`) usan `init::write_git`, que además apunta `core.hooksPath` a una
 /// carpeta vacía.
+///
+/// Si `dir` es un worktree de tarea (`.claude/worktrees/<x>`) se fija
+/// `GIT_CEILING_DIRECTORIES` a la carpeta `worktrees`: sin `<x>/.git`, git falla en
+/// vez de subir hasta el repo de la raíz y operar sobre él.
 pub(crate) fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (k, _) in std::env::vars_os() {
@@ -139,6 +143,9 @@ pub(crate) fn git_command(dir: &Path) -> Command {
         .args(["-c", "core.fsmonitor=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
+    if let Some(ceiling) = worktrees_dir(dir) {
+        cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -146,6 +153,18 @@ pub(crate) fn git_command(dir: &Path) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// `<raíz>\.claude\worktrees` si `dir` está literalmente debajo (es un worktree de tarea).
+fn worktrees_dir(dir: &Path) -> Option<&Path> {
+    let parent = dir.parent()?;
+    let claude = parent.parent()?;
+    let is = |p: &Path, name: &str| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    (is(parent, "worktrees") && is(claude, ".claude")).then_some(parent)
 }
 
 /// Lanza el comando y distingue "git no está instalado" del resto.
