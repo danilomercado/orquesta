@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ChangesList } from "./ChangesList";
 import type { ChangedFile } from "./changesApi";
 
@@ -124,5 +124,23 @@ describe("ChangesList", () => {
     montar(null, { files: null, error: "El worktree de la tarea todavía no existe o ya no está." });
     expect(screen.getByRole("alert").textContent).toMatch(/worktree/);
     expect(screen.queryByText("Sin cambios todavía.")).toBeNull();
+  });
+});
+
+describe("ChangesList: marcas de decisión", () => {
+  it("sin marcaDe no hay marcas", () => {
+    montar();
+    expect(screen.queryAllByRole("img")).toHaveLength(0);
+  });
+
+  it("cada archivo lleva su marca con texto para el lector de pantalla", () => {
+    const marcas = { "src/a.ts": "aceptado", "b.md": "pendiente", "c.png": "sin_abrir" } as const;
+    montar("src/a.ts", { marcaDe: (p) => marcas[p as keyof typeof marcas] });
+    const de = (n: RegExp) => within(screen.getByRole("option", { name: n })).getByRole("img");
+    expect(de(/a\.ts/).getAttribute("aria-label")).toBe("todo aceptado");
+    expect(de(/a\.ts/).className).toContain("done");
+    expect(de(/b\.md/).getAttribute("aria-label")).toBe("bloques por decidir");
+    expect(de(/b\.md/).className).toContain("pend");
+    expect(de(/c\.png/).getAttribute("aria-label")).toBe("sin abrir");
   });
 });

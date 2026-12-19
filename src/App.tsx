@@ -4,7 +4,8 @@ import { DiffBoundary } from "./features/diff/DiffBoundary";
 import { ChangesList } from "./features/changes/ChangesList";
 import { BloquesDiff } from "./features/changes/BloquesDiff";
 import { DecisionBar } from "./features/changes/DecisionBar";
-import { marcasDe, useDecisiones } from "./features/changes/decisiones";
+import { puedeAplicarCon, ResumenDecision } from "./features/changes/ResumenDecision";
+import { marcaArchivo, marcasDe, useDecisiones } from "./features/changes/decisiones";
 import { useChanges } from "./features/changes/useChanges";
 import { useAgentEvents, type EstadoAgente, type TipoEstado } from "./features/team/useAgentEvents";
 import { TeamPanel } from "./features/team/TeamPanel";
@@ -455,6 +456,7 @@ function App() {
                       cambios.elegir(f);
                     }}
                     refrescarApagado={accion}
+                    marcaDe={(f) => marcaArchivo(decisiones.dec, f)}
                     onRefrescar={() => {
                       if (task !== null) cambiar(task.key, { manual: task.manual + 1 });
                       cambios.refrescar();
@@ -568,6 +570,9 @@ function App() {
               onIr={irAObservacion}
             />
           </div>
+          {task?.slug != null && task.decision === null && cambios.files !== null && (
+            <ResumenDecision resumen={decisiones.resumen} />
+          )}
           <DecisionBar
             key={`${project?.path ?? ""}\n${task?.slug ?? ""}`}
             path={project?.path ?? null}
@@ -591,6 +596,8 @@ function App() {
             refrescoManual={task?.manual ?? 0}
             decision={task?.decision ?? null}
             solicitudRechazo={pideRechazo}
+            puedeAplicar={puedeAplicarCon(decisiones.resumen)}
+            otraAccion={accion}
             inicial={{ sinLimpiar: task?.sinLimpiar ?? false, raizEn: task?.raizEn ?? null }}
             onRecordar={(r) => task !== null && cambiar(task.key, r)}
             onHecho={cambios.refrescar}

@@ -153,6 +153,10 @@ interface Props {
    * un archivo de un solo bloque): cada vez que sube, se abre el mismo diálogo.
    */
   solicitudRechazo?: number;
+  /** Otra acción de la pantalla (rechazar un bloque) está corriendo: las tres acciones esperan. */
+  otraAccion?: boolean;
+  /** Todo decidido y al menos un bloque aceptado: sin esto "Aplicar" espera. */
+  puedeAplicar?: boolean;
   /** Se llama al terminar cada acción (bien o mal): la lista se vuelve a leer. */
   onHecho: () => void;
   /** Sube a `App` si hay una acción corriendo: mientras dure no se cambia de proyecto ni de tarea. */
@@ -184,6 +188,8 @@ export function DecisionBar({
   onAuditar,
   decision = null,
   solicitudRechazo = 0,
+  puedeAplicar = true,
+  otraAccion = false,
   inicial,
   onRecordar,
   onHecho,
@@ -222,7 +228,8 @@ export function DecisionBar({
 
   const raizSucia = raizEn !== null && raizEn === refrescoManual;
   const cerrada = decision !== null || fin === "aplicada" || fin === "descartada";
-  const bloqueado = path === null || slug === null || ocupado || tareaViva || cerrada || auditando;
+  const bloqueado =
+    path === null || slug === null || ocupado || otraAccion || tareaViva || cerrada || auditando;
   // Auditar espera a que termine el desarrollo; con una acción en curso o auditando, tampoco.
   const puedeAuditar =
     path !== null &&
@@ -439,7 +446,7 @@ export function DecisionBar({
         <button
           type="button"
           className="btn pri"
-          disabled={soloDescartar || sinRama || ramaLarga}
+          disabled={soloDescartar || sinRama || ramaLarga || !puedeAplicar}
           onClick={() => typeof rama === "string" && abrir({ accion: "aplicar", rama })}
         >
           Aplicar a la rama actual

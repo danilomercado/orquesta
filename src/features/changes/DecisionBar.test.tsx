@@ -82,6 +82,20 @@ describe("DecisionBar", () => {
     });
   });
 
+  describe("puedeAplicar y otraAccion", () => {
+    it("sin todo decidido (puedeAplicar false) solo Aplicar espera", () => {
+      render(<DecisionBar {...props({ puedeAplicar: false })} />);
+      expect(apagado("Aplicar a la rama actual")).toBe(true);
+      expect(apagado("Descartar worktree")).toBe(false);
+      expect(apagado("Rechazar archivo")).toBe(false);
+    });
+
+    it("con otra acción de la pantalla corriendo, las tres esperan", () => {
+      render(<DecisionBar {...props({ otraAccion: true })} />);
+      for (const n of TODOS) expect(apagado(n), n).toBe(true);
+    });
+  });
+
   it("sin archivo seleccionado no se puede rechazar", () => {
     montar(null);
     expect(apagado("Rechazar archivo")).toBe(true);

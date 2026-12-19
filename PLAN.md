@@ -726,7 +726,7 @@ Resuelve las anotaciones pendientes de T1.3b y T1.4 antes de la Fase 2. Decisió
     - Auditoría (048f6da, aprobado con anotaciones). Baja: `-c apply.ignoreWhitespace=no` es una protección sin test que falle si se quita (el parche sale del disco dentro del lock y encaja exacto igual); se podría sacar el armado de argumentos a una función y testearlo. Para T6.3c: con `--check` fallido el error es `hunk` aunque la causa sea otra, así que el texto dice "El bloque ya no está o no se pudo revertir. Recargá la lista.". Si T6.3 suma más Rust, mover el rechazo a `git/hunk_reject.rs`.
   - T6.3c (pantalla): clientes `changesHunks`/`changesRejectHunk`, validador, mensaje del kind `hunk`, `useChanges` relee los hunks con la lista. Estado: hecho
   - T6.3d (pantalla): tarjetas por bloque con Aceptar/Rechazar e "Ir al bloque", decoraciones en Monaco, decisiones en memoria por tarea. Estado: hecho
-  - T6.3e (pantalla): "Aplicar" habilitado solo con todo decidido, resumen "N por decidir", marcas por archivo en la lista; el resumen en un componente aparte (DecisionBar ya tiene 456 líneas). Estado: pendiente
+  - T6.3e (pantalla): "Aplicar" habilitado solo con todo decidido, resumen "N por decidir", marcas por archivo en la lista; el resumen en un componente aparte (DecisionBar ya tiene 456 líneas). Estado: hecho
 - Anotado: tras rechazar bloques, el informe de auditoría (T5.2) cita líneas del diff anterior; mostrar "la auditoría es anterior a tus cambios" queda para después.
 - Estado: en curso
 

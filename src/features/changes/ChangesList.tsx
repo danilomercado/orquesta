@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { ChangedFile, Status } from "./changesApi";
+import type { MarcaArchivo } from "./decisiones";
 
 const LETRA: Record<Status, string> = { added: "A", modified: "M", deleted: "D" };
 const NOMBRE: Record<Status, string> = {
@@ -18,7 +19,15 @@ interface Props {
   onRefrescar: () => void;
   /** Mientras corre una acción de la barra, "Actualizar" espera. */
   refrescarApagado?: boolean;
+  /** Estado de decisión de un archivo: si no llega, la lista no muestra marcas. */
+  marcaDe?: (path: string) => MarcaArchivo;
 }
+
+const MARCA: Record<MarcaArchivo, { clase: string; texto: string }> = {
+  sin_abrir: { clase: "", texto: "sin abrir" },
+  pendiente: { clase: "pend", texto: "bloques por decidir" },
+  aceptado: { clase: "done", texto: "todo aceptado" },
+};
 
 /** ¿El foco está donde se escribe (input, textarea, select, contenteditable, y los contenedores de Monaco y xterm)? */
 function escribiendo(t: EventTarget | null): boolean {
@@ -38,6 +47,7 @@ export function ChangesList({
   onElegir,
   onRefrescar,
   refrescarApagado = false,
+  marcaDe,
 }: Props) {
   const lista = files ?? [];
   const idx = lista.findIndex((f) => f.path === seleccionado);
@@ -77,6 +87,13 @@ export function ChangesList({
               onClick={() => onElegir(f.path)}
               title={f.path}
             >
+              {marcaDe && (
+                <span
+                  className={`mk ${MARCA[marcaDe(f.path)].clase}`}
+                  role="img"
+                  aria-label={MARCA[marcaDe(f.path)].texto}
+                />
+              )}
               <span className={`st st-${f.status}`} aria-label={NOMBRE[f.status]}>
                 {LETRA[f.status]}
               </span>

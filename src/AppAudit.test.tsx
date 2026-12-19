@@ -194,11 +194,32 @@ beforeEach(() => {
 afterEach(cleanup);
 
 /** Tarea "uno" con el desarrollo ya terminado. */
+/**
+ * Acepta cada archivo de la lista (los mocks los devuelven de un solo bloque): para aplicar
+ * hay que haber abierto y decidido todos. Sin esto "Aplicar" espera.
+ */
+async function aceptarArchivo() {
+  const opciones = await screen.findAllByRole("option");
+  for (const o of opciones) {
+    fireEvent.click(o);
+    const b = await screen.findByRole("button", { name: "Aceptar el archivo" });
+    await waitFor(() => expect(b.hasAttribute("disabled")).toBe(false));
+    if (b.getAttribute("aria-pressed") !== "true") fireEvent.click(b);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Aceptar el archivo" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+  }
+  fireEvent.click(opciones[0]);
+}
+
 async function terminada(equipo?: unknown[]) {
   await montar(equipo);
   await arrancar("uno");
   act(() => term.insts[0].onExit?.(0));
   await waitFor(() => expect(cambios.list).toHaveBeenCalled());
+  await aceptarArchivo();
 }
 
 describe("Auditar en la app", () => {
