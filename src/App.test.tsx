@@ -467,8 +467,8 @@ describe("nueva tarea", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cerrar y cambiar" }));
     await screen.findByRole("button", { name: "otro" });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(term.desmontadas).toBe(1);
-    expect(screen.queryByTestId("terminal-activa")).toBeNull();
+    await waitFor(() => expect(term.desmontadas).toBe(1));
+    await waitFor(() => expect(screen.queryByTestId("terminal-activa")).toBeNull());
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
   });
 
@@ -911,7 +911,7 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     fireEvent.click(cruz()[0]);
     expect(screen.getAllByRole("tab")).toHaveLength(1);
     expect(tab(0).getAttribute("aria-selected")).toBe("true"); // sigue la que corre
-    expect(term.desmontadas).toBe(1);
+    await waitFor(() => expect(term.desmontadas).toBe(1));
     expect(cruz()).toHaveLength(0);
   });
 
@@ -923,7 +923,7 @@ describe("varias tareas: pestañas y barra de decisión", () => {
     fireEvent.click(cruz()[0]);
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sin tarea");
-    expect(term.desmontadas).toBe(2);
+    await waitFor(() => expect(term.desmontadas).toBe(2));
   });
 
   it("un arranque rechazado vuelve a la pestaña elegida antes, no a la vecina", async () => {
